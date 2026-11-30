@@ -4,7 +4,9 @@
 //! project shifts (Weeks, Months and Trends of the quarter, Project shifts). All of it comes from
 //! the day store.
 
-use rune::{Color, El, Shape, Tx, canvas, col, el, row, text};
+use rune::{Color, El, Shape, Tx, canvas, col, el, row};
+
+use crate::masked::text;
 use tokprof_browse::render_calendar::cut_amount;
 use tokprof_core::calendar::{Unit, level};
 use tokprof_core::fmt::{count, int, local_time, tokens};
@@ -56,7 +58,10 @@ pub fn axis_step(max: f64) -> f64 {
 
 /// An amount on an axis: `$0`, `$500`, `$1.5k`.
 fn axis_label(v: f64) -> String {
-    if v == 0.0 {
+    // A money axis has no numbers while prices are hidden; its lines stay.
+    if tokprof_core::fmt::prices_hidden() {
+        String::new()
+    } else if v == 0.0 {
         "$0".into()
     } else if v >= 1000.0 {
         let k = v / 1000.0;
@@ -70,7 +75,7 @@ fn axis_label(v: f64) -> String {
 
 /// `$5.1k`, `$412`.
 fn short_usd(v: f64) -> String {
-    if v >= 1000.0 { format!("${:.1}k", v / 1000.0) } else { usd_whole(v) }
+    if v >= 1000.0 { tokprof_core::fmt::money(format!("${:.1}k", v / 1000.0)) } else { usd_whole(v) }
 }
 
 /// The axis's lines and labels for a plot `h` high up to `top` in steps of `step`.
@@ -950,5 +955,10 @@ mod tests {
             assert_eq!(axis_step(max), step, "{max}");
         }
         assert_eq!((axis_label(0.0), axis_label(500.0), axis_label(1_500.0), axis_label(2_000.0)), ("$0".into(), "$500".into(), "$1.5k".into(), "$2k".into()));
+        assert_eq!(
+            tokprof_core::fmt::with_prices_hidden(|| (axis_label(500.0), short_usd(5_100.0))),
+            (String::new(), "$•.•k".into()),
+            "no numbers on a hidden axis"
+        );
     }
 }

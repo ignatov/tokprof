@@ -3,7 +3,9 @@
 //! and `tokprof scan --calls` print them; this lays them out, filters them by the chosen card, and
 //! steps from a call to its request in `Requests`.
 
-use rune::{Color, El, KeyEvent, Tx, col, el, row, spacer, text};
+use rune::{Color, El, KeyEvent, Tx, col, el, row, spacer};
+
+use crate::masked::text;
 use tokprof_browse::render_calls::{CallFilter, CardCells, call_row_cells, calls_line, card_cells, kept_calls};
 use tokprof_browse::render_tools::{ToolCells, failures_line, tool_cells_of};
 use tokprof_core::calllog::CallStatus;

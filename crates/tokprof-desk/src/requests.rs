@@ -3,7 +3,9 @@
 //! card of the selected request or of a range, and the table of the requests. The timeline and
 //! the card stay above the table while it scrolls.
 
-use rune::{Color, Cx, Drag, El, KeyEvent, Phase, Shape, Tx, canvas, col, el, row, spacer, text};
+use rune::{Color, Cx, Drag, El, KeyEvent, Phase, Shape, Tx, canvas, col, el, row, spacer};
+
+use crate::masked::text;
 use tokprof_browse::browser::now_ms;
 use tokprof_core::analysis::Component;
 use tokprof_core::fmt::{count, human_duration, local_time, tokens, usd};

@@ -12,6 +12,7 @@ mod details;
 mod flame;
 mod inspector;
 mod keys;
+mod masked;
 mod menubar;
 mod month;
 mod overlay;
@@ -115,6 +116,9 @@ struct Cli {
     /// Stay in the terminal until the window closes, instead of starting it on its own.
     #[arg(long)]
     wait: bool,
+    /// With --snap or --tree: hide prices, as `$` hides them, to check the frame.
+    #[arg(long, hide = true)]
+    hide_prices: bool,
 }
 
 /// Where the window runs when the command starts.
@@ -790,6 +794,11 @@ fn on_key(s: &mut Desk, e: &KeyEvent, tx: &mut Tx) -> bool {
         tx.close_window();
         return true;
     }
+    // `$` hides prices or shows them on every screen, where it is not typed into a filter.
+    if !s.browser.editing() && matches!(&e.key, RuneKey::Text(t) if t == "$") && plain(e) {
+        s.toggle_prices();
+        return true;
+    }
     // ⌘1 shows Day, ⌘2 Week, ⌘3 Month, ⌘4 Quarter, ⌘5 Year and ⌘0 Sessions.
     if reports::switch_key(s, e) {
         if s.reports.mode == reports::Mode::Sessions {
@@ -995,6 +1004,8 @@ fn desk(cli: &Cli, catalog: Catalog, headless: bool, wake: Wake) -> Result<Desk>
     desk.month.wanted = month_of(cli)?;
     desk.quarter_wanted = quarter_of(cli)?;
     desk.month.args = filter_args(cli);
+    // Each run starts with prices shown; nothing keeps the choice.
+    desk.browser.set_prices_hidden(cli.hide_prices);
     if headless {
         if let Some(t) = colors(cli)? {
             desk.settings = settings::Settings::of_theme(t);

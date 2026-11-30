@@ -354,3 +354,30 @@ fn a_closed_stdout_still_writes_the_file_asked_for() {
     assert!(svg.exists(), "the chart is written though nobody read the report\n{stderr}");
     std::fs::remove_dir_all(&home).unwrap();
 }
+
+/// `--hide-prices` masks every amount of a `--dump` frame and moves nothing, and the help does not
+/// name it (see session-browser, Hide prices for one run).
+#[test]
+fn a_dump_with_hidden_prices_masks_every_amount() {
+    let home = common::temp_home("hidden-prices");
+    let frame = |hide: bool| {
+        let mut cmd = common::tokprof_fixtures(&home, true);
+        cmd.args(["ui", "--dump", "160x45"]);
+        if hide {
+            cmd.arg("--hide-prices");
+        }
+        let out = cmd.output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let (shown, hidden) = (frame(false), frame(true));
+    let amount = |t: &str| t.as_bytes().windows(2).any(|w| w[0] == b'$' && w[1].is_ascii_digit());
+    assert!(amount(&shown), "the fixtures show amounts:\n{shown}");
+    assert!(!amount(&hidden), "no amount shows:\n{hidden}");
+    assert!(hidden.contains("$•") && hidden.contains("prices hidden"), "{hidden}");
+    let widths = |t: &str| t.lines().map(|l| l.chars().count()).collect::<Vec<_>>();
+    assert_eq!(widths(&shown), widths(&hidden), "the mask keeps every line's width");
+    let help = common::tokprof_fixtures(&home, true).args(["ui", "--help"]).output().unwrap();
+    assert!(!String::from_utf8_lossy(&help.stdout).contains("hide-prices"));
+    std::fs::remove_dir_all(&home).unwrap();
+}

@@ -2,7 +2,9 @@
 //! The groups are written from the code that handles the keys, `on_key` and the keys of the
 //! panes, the settings, the palette and the browser, and the tests hold them to it.
 
-use rune::{El, Key as RuneKey, KeyEvent, ScrollSpec, Tx, col, el, row, spacer, text};
+use rune::{El, Key as RuneKey, KeyEvent, ScrollSpec, Tx, col, el, row, spacer};
+
+use crate::masked::text;
 
 use crate::Desk;
 use crate::overlay::{self, R_CARD, R_GROUP};
@@ -35,6 +37,7 @@ pub const GROUPS: &[(&str, &[Keys])] = &[
             k(&["c"], "copy the handoff line"),
             k(&["f"], "write the JFR for IntelliJ"),
             k(&["o"], "write the HTML flame graph, open it"),
+            k(&["$"], "hide prices, show them again"),
             k(&["⌘W"], "close the window"),
             k(&["q", "⌘Q", "Ctrl+C"], "quit; esc never quits"),
         ],

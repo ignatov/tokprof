@@ -4,7 +4,9 @@
 use std::time::Instant;
 
 use rune::prefs::{Prefs, PrefsError};
-use rune::{Color, El, Key as RuneKey, KeyEvent, ScrollSpec, Tx, col, el, row, spacer, text};
+use rune::{Color, El, Key as RuneKey, KeyEvent, ScrollSpec, Tx, col, el, row, spacer};
+
+use crate::masked::text;
 
 use crate::overlay::{self, PILL, R_CARD, R_GROUP, R_TILE};
 use crate::pal::{self, Pal};
@@ -141,15 +143,16 @@ pub enum Part {
     Dark,
     MenuBar,
     Waiting,
+    Prices,
 }
 
 impl Part {
     /// The parts in the order the panel draws them and Tab moves through them: the appearance,
     /// then the grid of the appearance the window was in when the panel opened, then the other,
-    /// then the menu bar countdown and the waiting order last.
-    pub fn order(dark_first: bool) -> [Part; 5] {
+    /// then the menu bar countdown, the waiting order, and hide prices last.
+    pub fn order(dark_first: bool) -> [Part; 6] {
         let (first, second) = if dark_first { (Part::Dark, Part::Light) } else { (Part::Light, Part::Dark) };
-        [Part::Appearance, first, second, Part::MenuBar, Part::Waiting]
+        [Part::Appearance, first, second, Part::MenuBar, Part::Waiting, Part::Prices]
     }
 
     fn step(self, back: bool, dark_first: bool) -> Part {
@@ -218,6 +221,13 @@ impl Desk {
 
     /// Turns the waiting order on or off; off while the list is sorted by waiting sorts it by
     /// time.
+    /// Hides prices or shows them, as the bar's button does; it is not saved.
+    pub fn pick_prices_hidden(&mut self, on: bool) {
+        if self.prices_hidden() != on {
+            self.toggle_prices();
+        }
+    }
+
     pub fn pick_waiting(&mut self, on: bool) {
         self.settings.waiting = on;
         self.browser.set_waiting(on);
@@ -282,6 +292,11 @@ impl Desk {
                 (RuneKey::Right, _) | (_, Some("l")) => self.pick_waiting(true),
                 _ => {}
             },
+            _ if part == Part::Prices => match (&e.key, text) {
+                (RuneKey::Left, _) | (_, Some("h")) => self.pick_prices_hidden(false),
+                (RuneKey::Right, _) | (_, Some("l")) => self.pick_prices_hidden(true),
+                _ => {}
+            },
             _ => {
                 let dark = part == Part::Dark;
                 let list: Vec<&Theme> = themes::of(dark).collect();
@@ -323,6 +338,7 @@ impl Part {
             Part::Dark => "part-dark",
             Part::MenuBar => "part-menu-bar",
             Part::Waiting => "part-waiting",
+            Part::Prices => "part-prices",
         }
     }
 }
@@ -370,6 +386,7 @@ pub fn panel(s: &Desk, panel: Panel, p: &Pal, height: f32) -> El {
             Part::Dark => section(part, "Dark theme", theme_grid(s, true, p), keyboard, p),
             Part::MenuBar => section(part, "Menu bar countdown", menu_bar_choice(s, p), keyboard, p),
             Part::Waiting => section(part, "Waiting order", waiting_choice(s, p), keyboard, p),
+            Part::Prices => section(part, "Hide prices", prices_choice(s, p), keyboard, p),
         })),
     );
     let done = row()
@@ -484,6 +501,21 @@ fn waiting_choice(s: &Desk, p: &Pal) -> El {
         p.panel,
     );
     let about = "A Waiting order in the list: the sessions that wait for you, the longest wait first";
+    row().w_full().gap(GAP).center_y().child(choice).child(text(about).font(pal::SMALL).color(p.ink2).single_line().truncate().shrink().min_w(0.0))
+}
+
+/// `Off` and `On` for hidden prices, with what it does beside them; not saved.
+fn prices_choice(s: &Desk, p: &Pal) -> El {
+    let on = s.prices_hidden();
+    let choice = crate::view::segments(
+        "prices",
+        vec![
+            crate::view::segment("prices-off".into(), "Off", !on, p).on_press(|s: &mut Desk| s.pick_prices_hidden(false)),
+            crate::view::segment("prices-on".into(), "On", on, p).on_press(|s: &mut Desk| s.pick_prices_hidden(true)),
+        ],
+        p.panel,
+    );
+    let about = "Every money amount blurred, for a screen share; until the window quits, also `$` and the eye in the bar";
     row().w_full().gap(GAP).center_y().child(choice).child(text(about).font(pal::SMALL).color(p.ink2).single_line().truncate().shrink().min_w(0.0))
 }
 

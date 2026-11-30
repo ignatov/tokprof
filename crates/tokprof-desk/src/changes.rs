@@ -3,7 +3,9 @@
 //! The rows are those `tokprof share` prints for the period (see `tokprof_core::savings`); a row
 //! split by session opens its top sessions under it, and a session opens in Day.
 
-use rune::{Color, El, Tx, col, el, row, spacer, text};
+use rune::{Color, El, Tx, col, el, row, spacer};
+
+use crate::masked::text;
 use tokprof_browse::browser::now_ms;
 use tokprof_core::fmt::{int, usd};
 use tokprof_core::period::KeyNumbers;

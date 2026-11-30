@@ -2,7 +2,9 @@
 //! day across the window's width, the border that moves, and the details pane under them: the
 //! day summary, or the inspector of the selected session (desk-window, Day layout A).
 
-use rune::{Color, Cursor, Cx, Drag, El, Phase, col, el, row, spacer, text};
+use rune::{Color, Cursor, Cx, Drag, El, Phase, col, el, row, spacer};
+
+use crate::masked::text;
 use tokprof_browse::browser::{Key, now_ms};
 use tokprof_core::fmt::{local_time, usd};
 use tokprof_core::rhythm;
@@ -60,7 +62,9 @@ pub fn view(s: &Desk, cx: &mut Cx<Desk>) -> El {
     // The lanes and the inspector change when what they show does, and with the minute; the
     // list's countdowns tick every second, so the view runs every second while one is on the
     // screen and builds the two again only when they changed.
-    let inspector = |cx: &Cx<Desk>| rune::memo("inspector", crate::inspector::version(s, cx, &theme.id), || crate::inspector::inspector(s, cx, &p));
+    let inspector = |cx: &Cx<Desk>| {
+        rune::memo("inspector", hash_of((crate::inspector::version(s, cx, &theme.id), s.prices_hidden())), || crate::inspector::inspector(s, cx, &p))
+    };
     if s.reports.mode == crate::reports::Mode::Week {
         root = root.child(crate::week::view(s, cx, &p));
     } else if s.reports.mode.period() {
@@ -74,7 +78,7 @@ pub fn view(s: &Desk, cx: &mut Cx<Desk>) -> El {
         // border's place exactly.
         let fixed = s.lanes_share.map(|share| border_h(share, height - BAR_H - 1.0));
         let max_h = fixed.unwrap_or_else(|| lanes_max_h(height));
-        let lanes = rune::memo("lanes", crate::day::version(s, cx, max_h, &theme.id), || crate::day::lanes(s, cx, &p, max_h));
+        let lanes = rune::memo("lanes", hash_of((crate::day::version(s, cx, max_h, &theme.id), s.prices_hidden())), || crate::day::lanes(s, cx, &p, max_h));
         let lanes = col().key("lanes-block").w_full().fill(p.track).on_layout(|s: &mut Desk, r| s.lanes_h = r[3]).child(lanes);
         let lanes = match fixed {
             Some(h) => lanes.h(h),
@@ -82,7 +86,7 @@ pub fn view(s: &Desk, cx: &mut Cx<Desk>) -> El {
         };
         let details = match s.current() {
             Some(_) => inspector(cx),
-            None => rune::memo("day-summary", crate::details::version(s, cx, &theme.id), || crate::details::summary(s, cx, &p)),
+            None => rune::memo("day-summary", hash_of((crate::details::version(s, cx, &theme.id), s.prices_hidden())), || crate::details::summary(s, cx, &p)),
         };
         let details = col().key("details").w_full().grow(1.0).min_h(0.0).child(details);
         root = root.child(lanes).child(border(&p)).child(details);
@@ -293,6 +297,7 @@ fn bar(s: &Desk, cx: &Cx<Desk>, p: &Pal) -> El {
     if s.status_shown() {
         bar = bar.child(text(s.status.0.clone()).key("status").font(pal::BODY).color(p.ink2).single_line().truncate().shrink().min_w(0.0));
     }
+    bar = bar.child(crate::masked::button(s, p));
     if day || sessions || week || period {
         bar = bar.child(filter_field(s, p));
     }

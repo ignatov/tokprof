@@ -1,7 +1,9 @@
 //! How numbers, durations, times and text are written in every report: token counts, dollars,
 //! counts with their word, wrapped and clipped text, tables and terminal styles.
 
+use std::cell::Cell;
 use std::fmt::Write as _;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 pub fn tokens(n: f64) -> String {
     let a = n.abs();
@@ -36,6 +38,11 @@ pub fn count(n: impl Into<u64>, one: &str, many: &str) -> String {
 }
 
 pub fn usd(n: f64) -> String {
+    money(usd_shown(n))
+}
+
+/// Dollars as `usd` writes them while prices show.
+fn usd_shown(n: f64) -> String {
     let n = n + 0.0; // no "-0.00"
     if n.abs() >= 100.0 {
         let whole = format!("{:.0}", n.abs());
@@ -51,6 +58,128 @@ pub fn usd(n: f64) -> String {
         let cents = format!("{:.2}", n.abs());
         format!("{}${cents}", if n < 0.0 && cents != "0.00" { "-" } else { "" })
     }
+}
+
+/// Whether the front ends hide prices now (see hidden-prices): one switch for the process, so
+/// that text rendered on a background thread follows it too. The CLI never turns it on.
+static PRICES_HIDDEN: AtomicBool = AtomicBool::new(false);
+
+thread_local! {
+    /// A test's own switch, which wins over the process's while it is set.
+    static PRICES_HIDDEN_HERE: Cell<Option<bool>> = const { Cell::new(None) };
+}
+
+/// Hides prices or shows them: for the process, or for this thread alone while it has a switch
+/// of its own (a test's, see `with_prices`).
+pub fn set_prices_hidden(hidden: bool) {
+    let own = PRICES_HIDDEN_HERE.with(|h| {
+        let own = h.get().is_some();
+        if own {
+            h.set(Some(hidden));
+        }
+        own
+    });
+    if !own {
+        PRICES_HIDDEN.store(hidden, Ordering::Relaxed);
+    }
+}
+
+pub fn prices_hidden() -> bool {
+    PRICES_HIDDEN_HERE.with(Cell::get).unwrap_or_else(|| PRICES_HIDDEN.load(Ordering::Relaxed))
+}
+
+/// Sets this thread's own switch, which wins over the process's, or clears it with `None`. A
+/// worker whose text is kept and masked when shown (see `mask`) writes prices: `Some(false)`.
+pub fn set_prices_hidden_here(hidden: Option<bool>) {
+    PRICES_HIDDEN_HERE.with(|h| h.set(hidden));
+}
+
+/// Runs `f` with this thread's own switch, prices hidden or not, whatever the process's switch
+/// is; `set_prices_hidden` inside it turns this thread's switch only. For tests, which run side
+/// by side in one process.
+pub fn with_prices<T>(hidden: bool, f: impl FnOnce() -> T) -> T {
+    let before = PRICES_HIDDEN_HERE.with(|h| h.replace(Some(hidden)));
+    struct Restore(Option<bool>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            PRICES_HIDDEN_HERE.with(|h| h.set(self.0));
+        }
+    }
+    let _restore = Restore(before);
+    f()
+}
+
+/// `with_prices(true, f)`.
+pub fn with_prices_hidden<T>(f: impl FnOnce() -> T) -> T {
+    with_prices(true, f)
+}
+
+/// A written amount as the screen shows it: its mask while prices are hidden, else as it is.
+pub fn money(written: String) -> String {
+    if prices_hidden() { mask(&written) } else { written }
+}
+
+/// The mask of every amount in `text`: after a `$` that a digit follows, each digit becomes `•`;
+/// the `,` and `.` between digits and a unit letter `k` or `M` right after them stay, so the text
+/// keeps its width and its look (`$2,065` is `$•,•••`). Text without such a `$` is returned as
+/// it is.
+pub fn mask(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len() + 8);
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        out.push(c);
+        i += 1;
+        if c != '$' || !chars.get(i).is_some_and(char::is_ascii_digit) {
+            continue;
+        }
+        while let Some(&d) = chars.get(i) {
+            if d.is_ascii_digit() {
+                out.push(MASK);
+            } else if matches!(d, ',' | '.') && chars.get(i + 1).is_some_and(char::is_ascii_digit) {
+                out.push(d);
+            } else if matches!(d, 'k' | 'M') && !chars.get(i + 1).is_some_and(|n| n.is_alphanumeric()) {
+                out.push(d);
+                i += 1;
+                break;
+            } else {
+                break;
+            }
+            i += 1;
+        }
+    }
+    out
+}
+
+/// The character that stands for each hidden character of an amount.
+pub const MASK: char = '•';
+
+/// The byte ranges of the masks in `text`: a `$`, a `•`, and the `•`, `,`, `.`, `k` and `M`
+/// after it.
+pub fn masks(text: &str) -> Vec<std::ops::Range<usize>> {
+    let mut out = Vec::new();
+    let mut it = text.char_indices().peekable();
+    while let Some((at, c)) = it.next() {
+        if c != '$' || it.peek().is_none_or(|&(_, n)| n != MASK) {
+            continue;
+        }
+        let mut end = at + 1;
+        while let Some(&(j, n)) = it.peek() {
+            let tail = &text[j + n.len_utf8()..];
+            let ok = n == MASK || (matches!(n, ',' | '.') && tail.starts_with(MASK)) || (matches!(n, 'k' | 'M') && end > at + 1);
+            if !ok {
+                break;
+            }
+            end = j + n.len_utf8();
+            it.next();
+            if matches!(n, 'k' | 'M') {
+                break;
+            }
+        }
+        out.push(at..end);
+    }
+    out
 }
 
 pub fn human_duration(s: f64) -> String {
@@ -210,5 +339,48 @@ mod tests {
     fn the_wrap_keeps_an_estimate_with_its_amount() {
         let line = "The context fills 27% of the window. At 4 requests per prompt, each prompt costs ≈ $0.22 in reads alone.";
         assert_eq!(wrap(line, 82), ["The context fills 27% of the window. At 4 requests per prompt, each prompt costs", "≈ $0.22 in reads alone."]);
+    }
+    #[test]
+    fn a_mask_keeps_the_width_of_the_amount() {
+        assert_eq!(mask("$2,065"), "$•,•••");
+        assert_eq!(mask("-$1.83 and +$216"), "-$•.•• and +$•••");
+        assert_eq!(mask("$1.5k a day"), "$•.•k a day");
+        assert_eq!(mask("cost $4.60."), "cost $•.••.");
+        for s in ["$2,065", "-$1.83", "$1.5k", "spend ↑ $216 (+4%)"] {
+            assert_eq!(mask(s).chars().count(), s.chars().count(), "{s}");
+        }
+    }
+
+    #[test]
+    fn a_mask_leaves_what_is_not_money() {
+        assert_eq!(mask("echo $HOME and $(pwd), 21% of $"), "echo $HOME and $(pwd), 21% of $");
+        assert_eq!(mask("$5 kept, $3kb"), "$• kept, $•kb");
+    }
+
+    #[test]
+    fn usd_is_masked_only_while_prices_are_hidden() {
+        assert_eq!(usd(2065.0), "$2,065");
+        assert_eq!(with_prices_hidden(|| usd(2065.0)), "$•,•••");
+        assert_eq!(with_prices_hidden(|| usd(-1.83)), "-$•.••");
+        assert_eq!(usd(-1.83), "-$1.83", "the switch is back off after the scope");
+    }
+
+    #[test]
+    fn a_thread_s_own_switch_takes_the_turns() {
+        with_prices(false, || {
+            set_prices_hidden(true);
+            assert_eq!(usd(4.6), "$•.••");
+            set_prices_hidden(false);
+            assert_eq!(usd(4.6), "$4.60");
+        });
+        assert!(!PRICES_HIDDEN.load(Ordering::Relaxed), "the process's switch is untouched");
+    }
+
+    #[test]
+    fn masks_are_found_by_their_bytes() {
+        let t = mask("a $4.60, b $12 and $1.5k.");
+        let found: Vec<&str> = masks(&t).into_iter().map(|r| &t[r]).collect();
+        assert_eq!(found, ["$•.••", "$••", "$•.•k"]);
+        assert!(masks("$HOME $").is_empty());
     }
 }

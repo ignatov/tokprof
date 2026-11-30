@@ -414,3 +414,9 @@ fn a_project_new_this_week_compares_with_nothing_spent_not_with_no_logs() {
     assert_eq!((w.totals.usd, w.before.sums().map(|s| s.usd)), (12.0, Some(0.0)), "growth from nothing");
     assert_eq!(w.pace_days, None);
 }
+
+#[test]
+fn hidden_prices_mask_whole_dollars() {
+    assert_eq!(fmt::with_prices_hidden(|| (dollars(2065.4), dollars(0.54))), ("$•,•••".into(), "$•.••".into()));
+    assert_eq!(dollars(2065.4), "$2,065");
+}

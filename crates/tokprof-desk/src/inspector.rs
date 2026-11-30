@@ -2,7 +2,9 @@
 //! read the fields `render_xray.rs` reads and format them with the same helpers, so that a
 //! number here is the number `tokprof scan` prints.
 
-use rune::{Color, Cx, El, ScrollSpec, Tx, col, el, row, spacer, text};
+use rune::{Color, Cx, El, ScrollSpec, Tx, col, el, row, spacer};
+
+use crate::masked::text;
 use tokprof_browse::browser::{Pane, now_ms};
 use tokprof_core::advice::{Topic, Way};
 use tokprof_core::analysis::Component;

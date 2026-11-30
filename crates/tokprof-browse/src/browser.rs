@@ -273,11 +273,36 @@ impl Notify {
     }
 }
 
+/// A kept text as the screen shows it: masked while prices are hidden.
+fn shown_text(raw: &str) -> String {
+    if tokprof_core::fmt::prices_hidden() { tokprof_core::fmt::mask(raw) } else { raw.to_string() }
+}
+
+/// A day's kept parts as the screen shows them: their text masked while prices are hidden.
+fn shown_parts(raw: &Arc<DayParts>) -> Arc<DayParts> {
+    if !tokprof_core::fmt::prices_hidden() {
+        return raw.clone();
+    }
+    let mut parts = DayParts::clone(raw);
+    parts.above = tokprof_core::fmt::mask(&parts.above);
+    parts.below = tokprof_core::fmt::mask(&parts.below);
+    if let Some((strip, _)) = &mut parts.strip {
+        for line in &mut strip.lines {
+            *line = tokprof_core::fmt::mask(line);
+        }
+    }
+    Arc::new(parts)
+}
+
 /// A day the browser computed.
 struct DayText<T> {
     /// The local date it shows.
     date: i64,
+    /// The text as shown, masked while prices are hidden, and as it was written.
     text: T,
+    raw: String,
+    /// The parts as they were written; `parts` holds them as shown.
+    raw_parts: Option<Arc<DayParts>>,
     /// The text above the strip, the strip and its lanes, and the text below; none for a day
     /// that failed.
     parts: Option<Arc<DayParts>>,
@@ -307,6 +332,8 @@ struct Entry<T> {
     /// costing took, so that it takes at most half of a core.
     glance_after: Instant,
     report: Option<T>,
+    /// The report as it was written, before a mask of hidden prices.
+    raw_report: Option<String>,
     /// The X-ray the report was drawn from, for a screen that draws it itself.
     xray: Option<Arc<XRay>>,
     reported: u32,
@@ -316,7 +343,19 @@ struct Entry<T> {
 
 impl<T> Entry<T> {
     fn new(row: SessionRow) -> Entry<T> {
-        Entry { row, version: 1, glance: None, glanced: 0, glancing: false, glance_after: Instant::now(), report: None, xray: None, reported: 0, gone: false }
+        Entry {
+            row,
+            version: 1,
+            glance: None,
+            glanced: 0,
+            glancing: false,
+            glance_after: Instant::now(),
+            report: None,
+            raw_report: None,
+            xray: None,
+            reported: 0,
+            gone: false,
+        }
     }
 
     /// Whether this is the entry of the session with this id: the id its row names, or the one
@@ -736,8 +775,10 @@ impl<T> Browser<T> {
                     e.glance_after = Instant::now() + took;
                 }
                 Note::Report(i, version, text, data, took) => {
+                    let shown = (self.frontend.show)(shown_text(&text));
                     let e = &mut self.entries[i];
-                    e.report = Some((self.frontend.show)(text));
+                    e.report = Some(shown);
+                    e.raw_report = Some(text);
                     e.xray = data;
                     e.reported = version;
                     self.report_after = Instant::now() + took;
@@ -748,8 +789,8 @@ impl<T> Browser<T> {
                 }
                 Note::Status(s) => self.status = s,
                 Note::Day(key, date, changes, size, hour, text, parts, took) => {
-                    let text = (self.frontend.show)(text);
-                    self.days.insert(key, DayText { date, text, parts, changes, size });
+                    let day = self.day_text(date, text, parts, changes, size);
+                    self.days.insert(key, day);
                     self.day_axis.get_or_insert(hour);
                     if self.day_pending.is_some_and(|p| (p.0, p.1, p.2) == (key, changes, size)) {
                         self.day_pending = None;
@@ -954,7 +995,9 @@ impl<T> Browser<T> {
             && tx.send(job).is_err()
         {
             let e = &mut self.entries[i];
-            e.report = Some((self.frontend.show)("error: the worker that computes the X-rays stopped".to_string()));
+            let text = "error: the worker that computes the X-rays stopped".to_string();
+            e.report = Some((self.frontend.show)(text.clone()));
+            e.raw_report = Some(text);
             e.xray = None;
             e.reported = e.version;
         }
@@ -982,8 +1025,8 @@ impl<T> Browser<T> {
         {
             self.day_pending = None;
             let date = key.unwrap_or_else(|| rhythm::date_of(now_ms(), &rhythm::local_offset));
-            let text = (self.frontend.show)("error: the worker that computes the days stopped".to_string());
-            self.days.insert(key, DayText { date, text, parts: None, changes: self.changes, size });
+            let day = self.day_text(date, "error: the worker that computes the days stopped".to_string(), None, self.changes, size);
+            self.days.insert(key, day);
         }
     }
 
@@ -1203,6 +1246,7 @@ impl<T> Browser<T> {
                 self.sort();
             }
             Key::Char('r') => self.sort(),
+            Key::Char('$') => self.set_prices_hidden(!self.prices_hidden()),
             Key::Char('f') => self.export("jfr", false),
             Key::Char('o') => self.export("html", true),
             Key::Char('c') => self.handoff(),
@@ -1407,8 +1451,8 @@ impl<T> Browser<T> {
     /// computes nothing itself.
     #[doc(hidden)]
     pub fn put_day(&mut self, key: Option<i64>, date: i64, parts: DayParts) {
-        let text = (self.frontend.show)(parts.text());
-        self.days.insert(key, DayText { date, text, parts: Some(Arc::new(parts)), changes: self.changes, size: self.pane });
+        let day = self.day_text(date, parts.text(), Some(Arc::new(parts)), self.changes, self.pane);
+        self.days.insert(key, day);
     }
 
     /// Takes this glance for the session with this id, as the costing would give it; for the
@@ -1677,6 +1721,34 @@ impl<T> Browser<T> {
     }
 
     /// The latest status message.
+    /// Whether prices are hidden (see hidden-prices).
+    pub fn prices_hidden(&self) -> bool {
+        tokprof_core::fmt::prices_hidden()
+    }
+
+    /// Hides prices or shows them again, on every screen of this run: the kept X-rays and days
+    /// are shown again from what was written, the rest is written anew each frame.
+    pub fn set_prices_hidden(&mut self, hidden: bool) {
+        tokprof_core::fmt::set_prices_hidden(hidden);
+        let show = self.frontend.show;
+        for e in &mut self.entries {
+            if let Some(raw) = &e.raw_report {
+                e.report = Some(show(shown_text(raw)));
+            }
+        }
+        for d in self.days.values_mut() {
+            d.text = show(shown_text(&d.raw));
+            d.parts = d.raw_parts.as_ref().map(shown_parts);
+        }
+    }
+
+    /// A day's text and parts, kept as written and as shown.
+    fn day_text(&self, date: i64, raw: String, raw_parts: Option<Arc<DayParts>>, changes: u32, size: (u16, u16)) -> DayText<T> {
+        let text = (self.frontend.show)(shown_text(&raw));
+        let parts = raw_parts.as_ref().map(shown_parts);
+        DayText { date, text, raw, raw_parts, parts, changes, size }
+    }
+
     pub fn status(&self) -> &str {
         &self.status
     }
@@ -1692,12 +1764,13 @@ impl<T> Browser<T> {
             _ => String::new(),
         };
         format!(
-            " {} sessions · {} · by {}{waits}{}{} · next = one more request ",
+            " {} sessions · {} · by {}{waits}{}{} · next = one more request{} ",
             self.visible.len(),
             usd(known),
             self.sort.name(),
             if self.out_of_date(now) { ", r re-sorts" } else { "" },
-            if pending > 0 { format!(" · costing {pending}…") } else { String::new() }
+            if pending > 0 { format!(" · costing {pending}…") } else { String::new() },
+            if self.prices_hidden() { " · prices hidden" } else { "" }
         )
     }
 
@@ -1776,14 +1849,14 @@ impl<T> Browser<T> {
     /// The keys the footer names in the view shown.
     pub fn footer_keys(&self) -> &'static str {
         if self.day.is_some() {
-            " ↑↓ PgUp PgDn scroll · ← → days · esc back · f JFR · o HTML · c handoff · q quit"
+            " ↑↓ PgUp PgDn scroll · ← → days · esc back · f JFR · o HTML · c handoff · $ prices · q quit"
         } else if self.zoom {
-            " ↑↓ PgUp PgDn scroll · ← back · f JFR · o HTML · c handoff · q quit · d day"
+            " ↑↓ PgUp PgDn scroll · ← back · f JFR · o HTML · c handoff · $ prices · q quit · d day"
         } else {
             if self.waiting {
-                " ↑↓ move · ⏎ zoom · / filter · s sort: time, cost, next, waiting · r re-sort · f JFR for IntelliJ · o HTML · c handoff · q quit · d day"
+                " ↑↓ move · ⏎ zoom · / filter · s sort: time, cost, next, waiting · r re-sort · f JFR for IntelliJ · o HTML · c handoff · $ prices · q quit · d day"
             } else {
-                " ↑↓ move · ⏎ zoom · / filter · s sort: time, cost, next · r re-sort · f JFR for IntelliJ · o HTML · c handoff · q quit · d day"
+                " ↑↓ move · ⏎ zoom · / filter · s sort: time, cost, next · r re-sort · f JFR for IntelliJ · o HTML · c handoff · $ prices · q quit · d day"
             }
         }
     }
@@ -2592,7 +2665,7 @@ mod tests {
         press(&mut a, Key::Char('d'));
         a.set_pane(FULL);
         day_note(&mut a, None, 100, 0, &vec!["line"; 40].join("\n"));
-        assert_eq!(a.footer_keys(), " ↑↓ PgUp PgDn scroll · ← → days · esc back · f JFR · o HTML · c handoff · q quit");
+        assert_eq!(a.footer_keys(), " ↑↓ PgUp PgDn scroll · ← → days · esc back · f JFR · o HTML · c handoff · $ prices · q quit");
         press(&mut a, Key::Enter);
         assert!(a.zoom && a.showing_day(), "full screen");
         press(&mut a, Key::Down);
@@ -2758,6 +2831,36 @@ mod tests {
             Some(xray::Glance { cost: 2.0, next_warm: Some(0.3), next_cold: Some(3.0), cold_at_ms: i64::MAX, last_ms: last, ..Default::default() });
         let never = a.cells(a.row_of("id1").unwrap(), last + 1);
         assert_eq!((never.warm_until, never.next_usd), (None, Some(0.3)), "never cold: no countdown, the warm cost");
+    }
+
+    #[test]
+    fn the_dollar_key_hides_and_shows_prices() {
+        tokprof_core::fmt::with_prices(false, || {
+            let mut a = app(&["~/a"]);
+            let version = a.entries[0].version;
+            a.entries[0].glance = Some(xray::Glance { cost: 2065.0, cold_at_ms: i64::MAX, ..Default::default() });
+            a.notify.tx.send(Note::Report(0, version, "spend $27.37 · rent $5.21 · $HOME".into(), None, Duration::ZERO)).unwrap();
+            a.absorb();
+            day_note(&mut a, None, 20_000, 0, "6 cold returns, $3.57 in their first requests");
+            assert!(a.list_title(0).contains("$2,065"));
+            press(&mut a, Key::Char('$'));
+            assert!(a.prices_hidden());
+            assert!(a.list_title(0).contains("$•,•••") && a.list_title(0).ends_with(" · prices hidden "), "{}", a.list_title(0));
+            assert!(matches!(a.report(), Pane::Text(t) if t == "spend $••.•• · rent $•.•• · $HOME"), "the kept X-ray is masked");
+            assert_eq!(a.days[&None].text, "6 cold returns, $•.•• in their first requests", "and the kept day");
+            // An X-ray that arrives while prices are hidden is masked too.
+            a.notify.tx.send(Note::Report(0, version + 1, "cost $8.53".into(), None, Duration::ZERO)).unwrap();
+            a.absorb();
+            assert!(matches!(a.report(), Pane::Text(t) if t == "cost $•.••"));
+            press(&mut a, Key::Char('$'));
+            assert!(!a.prices_hidden() && !a.list_title(0).contains("prices hidden"));
+            assert!(matches!(a.report(), Pane::Text(t) if t == "cost $8.53"), "shown again from what was written");
+            // Typed into a filter, `$` is a character of it.
+            for c in "/$".chars() {
+                press(&mut a, Key::Char(c));
+            }
+            assert!(!a.prices_hidden() && a.filter() == "$");
+        });
     }
 
     #[test]

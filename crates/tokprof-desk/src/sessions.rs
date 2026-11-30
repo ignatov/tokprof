@@ -10,7 +10,9 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use rune::{Color, Cx, El, GrowthSpec, Key as RuneKey, KeyEvent, PopupMenu, ScrollSpec, Tx, col, el, row, spacer, text};
+use rune::{Color, Cx, El, GrowthSpec, Key as RuneKey, KeyEvent, PopupMenu, ScrollSpec, Tx, col, el, row, spacer};
+
+use crate::masked::text;
 use tokprof_browse::browser::{Key, QuickFilters, Sort, now_ms};
 use tokprof_core::calendar::SessionDays;
 use tokprof_core::fmt::{human_duration, int, local_time, usd};
@@ -510,7 +512,9 @@ pub fn view(s: &Desk, cx: &Cx<Desk>, p: &Pal) -> El {
             glance_version(s),
             cx.layout_size(PANE).map(|sz| sz[0].to_bits()),
         ));
-        body = body.child(el().w(1.0).h_full().fill(p.line)).child(rune::memo("sessions-inspector", version, || inspector(s, cx, p)));
+        body =
+            body.child(el().w(1.0).h_full().fill(p.line))
+                .child(rune::memo("sessions-inspector", crate::view::hash_of((version, s.prices_hidden())), || inspector(s, cx, p)));
     }
     col().key("sessions").w_full().grow(1.0).min_h(0.0).child(toolbar(s, p)).child(el().w_full().h(1.0).fill(p.line)).child(body)
 }

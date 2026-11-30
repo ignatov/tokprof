@@ -718,6 +718,15 @@ mod tests {
     }
 
     #[test]
+    fn hidden_prices_mask_the_dollars_of_a_sentence_and_keep_its_tokens() {
+        let p = points();
+        assert_eq!(
+            crate::fmt::with_prices_hidden(|| sentence(&p[1])),
+            "This request read 5.0k from the cache ($•.••) and wrote 6.7k ($•.••) as the context grew by 6.7k; its output was 100 ($•.••)."
+        );
+    }
+
+    #[test]
     fn three_failed_results_in_a_row_make_a_streak_and_a_refused_one_does_not_break_it() {
         let mut s = Session::new(crate::testing::claude(), "s".into());
         let results: Vec<usize> =

@@ -5,7 +5,9 @@
 //! `You` counts the sessions whose agents worked at each moment. The day's `sittings`, `agents`,
 //! `answers`, `queue` and `cache` lines are the day summary's cards.
 
-use rune::{Color, Cx, El, ScrollSpec, Shape, canvas, col, el, row, spacer, text};
+use rune::{Color, Cx, El, ScrollSpec, Shape, canvas, col, el, row, spacer};
+
+use crate::masked::text;
 use tokprof_browse::browser::now_ms;
 use tokprof_browse::render_rhythm::DayParts;
 use tokprof_core::fmt::local_time;
@@ -231,7 +233,7 @@ fn header(s: &Desk, p: &Pal) -> El {
         Some(r) => format!("{name}: {r}"),
         None => name.clone(),
     };
-    let caption = rune::rich(shown, vec![rune::Span::new(0, name.len()).color(p.ink).weight(700.0)])
+    let caption = crate::masked::rich(shown, vec![rune::Span::new(0, name.len()).color(p.ink).weight(700.0)])
         .key("day-caption")
         .font(pal::BODY)
         .color(p.ink2)

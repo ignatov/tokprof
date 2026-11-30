@@ -1,7 +1,9 @@
 //! What the cards over the window draw alike, the settings panel, the command palette and the key
 //! help: the scrim that dims and blurs the window, the card, and keys drawn as keycaps.
 
-use rune::{Color, El, col, el, row, text};
+use rune::{Color, El, col, el, row};
+
+use crate::masked::text;
 
 use crate::Desk;
 use crate::pal::{self, Pal};

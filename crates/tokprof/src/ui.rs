@@ -49,13 +49,15 @@ fn lines(text: &Text<'static>) -> usize {
     text.lines.len()
 }
 
-pub fn run(catalog: Arc<Catalog>, pricing: Pricing, dump: Option<(u16, u16)>, select: Query, waiting: bool) -> Result<()> {
+pub fn run(catalog: Arc<Catalog>, pricing: Pricing, dump: Option<(u16, u16)>, select: Query, waiting: bool, hide_prices: bool) -> Result<()> {
     // A job of the background work that panics shows as its error, and says nothing on stderr.
     tokprof_browse::contain::install_hook();
     // The terminal draws at least every 100 ms, so the background work needs not wake it, and a
     // wait on the screen is redrawn as it grows.
     let mut app = Browser::start(catalog, pricing, select, dump.is_none(), Arc::new(|| {}), terminal())?;
     app.set_waiting(waiting);
+    // Each run starts with prices shown; `$` hides them, and nothing keeps the choice.
+    app.set_prices_hidden(hide_prices);
     if let Some((width, height)) = dump {
         return dump_frame(&mut app, width, height);
     }

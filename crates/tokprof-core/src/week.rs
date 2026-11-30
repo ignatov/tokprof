@@ -105,7 +105,7 @@ pub fn dollars(v: f64) -> String {
     if v.abs() < 1.0 {
         return fmt::usd(v);
     }
-    format!("{}${}", if v < 0.0 { "-" } else { "" }, fmt::int(v.abs().round() as u64))
+    fmt::money(format!("{}${}", if v < 0.0 { "-" } else { "" }, fmt::int(v.abs().round() as u64)))
 }
 
 /// What the store holds of a window, for the totals, the tiles and the rhythm lines.

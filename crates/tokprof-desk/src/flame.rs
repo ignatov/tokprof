@@ -5,7 +5,9 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use rune::{Color, Cx, El, KeyEvent, col, el, row, spacer, text};
+use rune::{Color, Cx, El, KeyEvent, col, el, row, spacer};
+
+use crate::masked::text;
 use tokprof_core::fmt::{tokens, usd};
 use tokprof_core::profile::{Measure, Stacks, Tint};
 use tokprof_core::xray::XRay;

@@ -6,7 +6,9 @@
 
 use std::sync::Arc;
 
-use rune::{Color, Cx, El, Key as RuneKey, KeyEvent, ScrollSpec, Shape, Span, Tx, canvas, col, el, rich, row, spacer, text};
+use rune::{Color, Cx, El, Key as RuneKey, KeyEvent, ScrollSpec, Shape, Span, Tx, canvas, col, el, row, spacer};
+
+use crate::masked::{rich, text};
 use tokprof_browse::browser::{Key, now_ms};
 use tokprof_browse::week::{Key as WeekKey, Read, WeekLogs, Weeks};
 use tokprof_core::compare::{self, Sense, Verdict};
@@ -504,7 +506,8 @@ pub fn bar_controls(s: &Desk, cx: &Cx<Desk>, p: &Pal) -> Vec<El> {
     // The room between Today and what the bar holds on its right; the summary is the first part
     // of the bar to give way, so that the filter keeps its width.
     let today = cx.layout_with("today", |r| (r[0] + r[2]).round());
-    let right = if s.status_shown() { cx.layout_with("status", |r| r[0].round()) } else { cx.layout_with("filter", |r| r[0].round()) };
+    // The eye of hidden prices is left of the filter, right of the status.
+    let right = if s.status_shown() { cx.layout_with("status", |r| r[0].round()) } else { cx.layout_with("prices", |r| r[0].round()) };
     let room = today.zip(right).map(|(a, b)| b - a - 3.0 * BAR_GAP);
     if let Some(t) = fitting_summary(s, room) {
         out.push(text(t).key("week-summary").font(pal::BODY).color(p.ink2).single_line().truncate().shrink().min_w(0.0));
@@ -560,7 +563,11 @@ pub fn view(s: &Desk, cx: &Cx<Desk>, p: &Pal) -> El {
         (&s.theme.get().id, cx.system_dark(), width, s.browser.filter(), s.browser.relisted(), s.browser.len()),
     ));
     let window_w = width as f32;
-    col().key(PANE).w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec { stick_bottom: false }).child(rune::memo("week-body", version, || body(s, p, window_w)))
+    col().key(PANE).w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec { stick_bottom: false }).child(rune::memo(
+        "week-body",
+        crate::view::hash_of((version, s.prices_hidden())),
+        || body(s, p, window_w),
+    ))
 }
 
 /// The room the days take in a window `window_w` wide, and the width of a strip.

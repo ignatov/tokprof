@@ -1221,8 +1221,8 @@ fn the_key_help_names_the_keys_the_window_handles() {
         ["Anywhere", "Lanes", "The day", "Palette", "Settings", "Sessions", "Inspector", "Flame", "Requests", "Week", "Month and Quarter", "Year"]
     );
     for k in [
-        "⌘K", "⌘,", "⌘0", "?", "Tab", "⇧Tab", "⏎", "esc", "⌫", "[", "]", "t", "/", "s", "r", "c", "f", "o", "q", "⌘Q", "⌘W", "Ctrl+C", "↑", "↓", "←", "→", "j",
-        "k", "h", "l", "g", "G", "PgUp", "PgDn", "Home", "End", "1–9", "Space", "Ctrl+P", "Ctrl+N", "⌘1", "⌘2", "⌘3", "⌘4", "⌘5", "0", "⇧←", "⇧→",
+        "⌘K", "⌘,", "⌘0", "?", "$", "Tab", "⇧Tab", "⏎", "esc", "⌫", "[", "]", "t", "/", "s", "r", "c", "f", "o", "q", "⌘Q", "⌘W", "Ctrl+C", "↑", "↓", "←", "→",
+        "j", "k", "h", "l", "g", "G", "PgUp", "PgDn", "Home", "End", "1–9", "Space", "Ctrl+P", "Ctrl+N", "⌘1", "⌘2", "⌘3", "⌘4", "⌘5", "0", "⇧←", "⇧→",
     ] {
         assert!(named.contains(&k), "the key help names {k}");
     }
@@ -1259,13 +1259,15 @@ fn the_key_help_names_the_keys_the_window_handles() {
     }
     // Every character the browser does something with is named; c, f and o copy and write
     // files, so they are only named above, and the window keeps `d` from the browser.
-    let fingerprint = |b: &Book| (b.selected(), b.zoomed(), b.editing(), b.sort_order(), b.day_noon(), b.day_is_latest(), b.status().to_string());
+    let fingerprint =
+        |b: &Book| (b.selected(), b.zoomed(), b.editing(), b.sort_order(), b.day_noon(), b.day_is_latest(), b.status().to_string(), b.prices_hidden());
     for c in (' '..='~').filter(|c| !"cfod".contains(*c)) {
         let mut desk = desk_of(3);
         desk.browser.select_row(1);
         let view = desk.viewport();
         let before = fingerprint(&desk.browser);
-        let go_on = desk.browser.on_key(Key::Char(c), view);
+        // `$` turns this thread's switch only, not the one the other tests read.
+        let go_on = tokprof_core::fmt::with_prices(false, || desk.browser.on_key(Key::Char(c), view));
         if !go_on || fingerprint(&desk.browser) != before {
             assert!(
                 named.contains(&c.to_string().as_str()) || (c == ' ' && named.contains(&"Space")),
@@ -1696,7 +1698,9 @@ fn the_menu_bar_countdown_is_picked_in_the_settings_and_a_frame_makes_no_item() 
     click(&mut rt, "menu-bar-on");
     assert!(rt.state.settings.menu_bar, "a click picks On");
     press(&mut rt, RuneKey::Tab);
-    assert_eq!(part(&rt), Some(settings::Part::Waiting), "the waiting order comes last");
+    assert_eq!(part(&rt), Some(settings::Part::Waiting), "the waiting order after the menu bar countdown");
+    press(&mut rt, RuneKey::Tab);
+    assert_eq!(part(&rt), Some(settings::Part::Prices), "hide prices comes last");
     press(&mut rt, RuneKey::Tab);
     assert_eq!(part(&rt), Some(settings::Part::Appearance), "Tab goes round");
 }
@@ -1780,7 +1784,7 @@ fn the_waiting_order_is_a_setting_off_by_default() {
     for _ in 0..3 {
         press(&mut rt, RuneKey::Tab);
     }
-    assert_eq!(part(&rt), Some(settings::Part::Waiting), "last, after the menu bar countdown");
+    assert_eq!(part(&rt), Some(settings::Part::Waiting), "after the menu bar countdown");
     press(&mut rt, RuneKey::Right);
     assert!(rt.state.settings.waiting, "→ picks On");
     assert_eq!(rt.state.prefs.get::<String>("waiting").as_deref(), Some("on"));
@@ -1851,3 +1855,64 @@ mod period_view;
 
 #[path = "tools_tests.rs"]
 mod tools_view;
+
+/// Whether a text holds an amount: a `$` and a digit.
+fn has_amount(t: &str) -> bool {
+    t.as_bytes().windows(2).any(|w| w[0] == b'$' && w[1].is_ascii_digit())
+}
+
+#[test]
+fn dollar_the_eye_the_palette_and_settings_hide_prices_for_this_run() {
+    tokprof_core::fmt::with_prices(false, || {
+        let mut desk = desk_of(3);
+        desk.browser.put_glance("id0", tokprof_core::xray::Glance { cost: 2065.0, cold_at_ms: i64::MAX, ..Default::default() });
+        let mut rt = runtime(desk, (1400.0, 900.0));
+        rt.update(crate::sessions::show);
+        settle(&mut rt);
+        assert!(!rt.state.prices_hidden(), "each run starts with prices shown");
+        let eye = |rt: &Runtime<Desk>| rt.elements().into_iter().find(|e| e.key.as_deref() == Some("prices")).and_then(|e| e.label);
+        assert_eq!(eye(&rt).as_deref(), Some("Hide prices"));
+        assert!(texts(&rt).iter().any(|t| has_amount(t)), "amounts show: {:?}", texts(&rt));
+
+        typed(&mut rt, "$");
+        assert!(rt.state.prices_hidden(), "$ hides prices");
+        assert_eq!(eye(&rt).as_deref(), Some("Show prices"));
+        assert!(!texts(&rt).iter().any(|t| has_amount(t)), "no amount shows: {:?}", texts(&rt));
+        let masked: Vec<_> = rt.elements().into_iter().filter(|e| e.text.as_deref().is_some_and(|t| t.trim().starts_with("$•"))).collect();
+        assert!(!masked.is_empty() && masked.iter().all(|e| e.blur > 0.0), "a cost alone is blurred");
+
+        click(&mut rt, "prices");
+        settle(&mut rt);
+        assert!(!rt.state.prices_hidden(), "the eye shows them again");
+
+        // Typed into the filter, `$` is a character of it.
+        typed(&mut rt, "/$");
+        assert!(!rt.state.prices_hidden() && rt.state.browser.filter() == "$");
+        press(&mut rt, RuneKey::Escape);
+
+        assert!(palette::entries(&rt.state, "hide").iter().any(|e| e.title == "Hide prices"));
+        assert!(!palette::entries(&rt.state, "show prices").iter().any(|e| e.title == "Show prices"), "only what it does now");
+
+        command(&mut rt, ',');
+        let part = |rt: &Runtime<Desk>| rt.state.panel.map(|p| p.resolve(rt.state.theme.get().dark()).0);
+        for _ in 0..4 {
+            press(&mut rt, RuneKey::Tab);
+        }
+        assert_eq!(part(&rt), Some(settings::Part::Prices), "last in the panel");
+        press(&mut rt, RuneKey::Right);
+        assert!(rt.state.prices_hidden(), "Settings hides them too");
+        press(&mut rt, RuneKey::Left);
+        assert!(!rt.state.prices_hidden(), "and shows them again");
+        click(&mut rt, "prices-on");
+        assert!(rt.state.prices_hidden(), "a click on On too");
+        assert_eq!(rt.state.prefs.get::<String>("prices"), None, "and keeps nothing");
+    });
+}
+
+#[test]
+fn hide_prices_is_a_hidden_flag_of_the_frames() {
+    assert!(Cli::parse_from(["tokprof-desk", "--hide-prices"]).hide_prices);
+    assert!(!Cli::parse_from(["tokprof-desk"]).hide_prices, "each run starts with prices shown");
+    use clap::CommandFactory;
+    assert!(!Cli::command().render_help().to_string().contains("hide-prices"), "the help does not name it");
+}

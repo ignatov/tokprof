@@ -8,7 +8,9 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use rune::{Color, El, Key as RuneKey, KeyEvent, Tx, col, el, row, spacer, text};
+use rune::{Color, El, Key as RuneKey, KeyEvent, Tx, col, el, row, spacer};
+
+use crate::masked::text;
 use tokprof_browse::render_calendar::{amount, cut_amount, day_name, days_with, naive, weekday_plural, with_unit};
 use tokprof_core::analysis::cache::Cause;
 use tokprof_core::calendar::{Day, Metric, level};

@@ -9,7 +9,9 @@
 
 use std::sync::Arc;
 
-use rune::{Color, Cx, El, Key as RuneKey, KeyEvent, ScrollSpec, Span, TextStyle, Tx, col, el, rich, row, spacer, text};
+use rune::{Color, Cx, El, Key as RuneKey, KeyEvent, ScrollSpec, Span, TextStyle, Tx, col, el, row, spacer};
+
+use crate::masked::{rich, text};
 use tokprof_browse::browser::{Key as BrowserKey, now_ms};
 use tokprof_browse::period::{Key, Periods};
 use tokprof_browse::reports::{Progress, Report, Reports};
@@ -741,7 +743,7 @@ pub fn bar_controls(s: &Desk, cx: &Cx<Desk>, p: &Pal) -> Vec<El> {
         view::button("today", "Today", !current, p.panel, p).on_press_tx(|s: &mut Desk, tx| this_period(s, tx)),
     ];
     let today = cx.layout_with("today", |r| (r[0] + r[2]).round());
-    let right = if s.status_shown() { cx.layout_with("status", |r| r[0].round()) } else { cx.layout_with("filter", |r| r[0].round()) };
+    let right = if s.status_shown() { cx.layout_with("status", |r| r[0].round()) } else { cx.layout_with("prices", |r| r[0].round()) };
     let room = today.zip(right).map(|(a, b)| b - a - 3.0 * BAR_GAP);
     if let Some(t) = fitting_span(s, room) {
         out.push(text(t).key("period-span").font(pal::BODY).color(p.ink2).single_line().truncate().shrink().min_w(0.0));
@@ -838,7 +840,11 @@ pub fn view(s: &Desk, cx: &Cx<Desk>, p: &Pal) -> El {
     ));
     let window_w = width as f32;
     // The memo takes its id as its key, so the viewport is outside it, keyed for the scrolls.
-    col().key(PANE).w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec { stick_bottom: false }).child(rune::memo("reports-body", version, || body(s, p, window_w)))
+    col().key(PANE).w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec { stick_bottom: false }).child(rune::memo(
+        "reports-body",
+        view::hash_of((version, s.prices_hidden())),
+        || body(s, p, window_w),
+    ))
 }
 
 /// The width of the pane's content in a window `window_w` wide.

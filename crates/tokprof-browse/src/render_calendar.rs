@@ -150,7 +150,7 @@ pub fn days_with(m: Metric) -> &'static str {
 /// A cut of the legend: whole dollars from $10 up.
 pub fn cut_amount(v: f64, unit: Unit) -> String {
     match unit {
-        Unit::Usd if v >= 10.0 => format!("${}", fmt::int(v.round() as u64)),
+        Unit::Usd if v >= 10.0 => fmt::money(format!("${}", fmt::int(v.round() as u64))),
         _ => amount(v, unit),
     }
 }
@@ -291,5 +291,11 @@ mod tests {
         assert_eq!((amount(8550.0, Unit::Minutes), amount(1234.0, Unit::Count), amount(812.4, Unit::Usd)), ("142.5h".into(), "1,234".into(), "$812".into()));
         let empty = Calendar { empty: true, ..Calendar::default() };
         assert_eq!(text(&empty, Metric::Messages, &Style::with_color(false)), "tokprof · calendar · messages\nNo requests and no messages in this time.\n");
+    }
+
+    #[test]
+    fn hidden_prices_mask_the_cuts_of_the_legend() {
+        let cuts = fmt::with_prices_hidden(|| (cut_amount(812.4, Unit::Usd), cut_amount(3.5, Unit::Usd), cut_amount(90.0, Unit::Minutes)));
+        assert_eq!(cuts, ("$•••".into(), "$•.••".into(), "1.5h".into()));
     }
 }

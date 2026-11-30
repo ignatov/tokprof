@@ -43,9 +43,18 @@ pub fn contained() -> bool {
 }
 
 /// A pool of `threads` threads for contained work, one per core for 0; `None` when the threads
-/// cannot be started.
+/// cannot be started. Its threads write prices whatever the switch of hidden prices is: the
+/// browser keeps what they write and masks it when it shows it.
 pub fn pool(threads: usize) -> Option<ThreadPool> {
-    rayon::ThreadPoolBuilder::new().num_threads(threads).start_handler(|_| mark(true)).build().ok()
+    rayon::ThreadPoolBuilder::new()
+        .num_threads(threads)
+        .start_handler(|_| {
+            mark(true);
+            // What contained work writes is kept and masked when shown, so it writes prices.
+            tokprof_core::fmt::set_prices_hidden_here(Some(false));
+        })
+        .build()
+        .ok()
 }
 
 /// The pool most contained work runs on, with as many threads as rayon's own pool, in its place:

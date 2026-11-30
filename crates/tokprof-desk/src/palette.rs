@@ -3,7 +3,9 @@
 
 use std::collections::BTreeMap;
 
-use rune::{Color, El, Key as RuneKey, KeyEvent, ScrollSpec, Span, TextStyle, Tx, col, el, rich, row, spacer, text};
+use rune::{Color, El, Key as RuneKey, KeyEvent, ScrollSpec, Span, TextStyle, Tx, col, el, row, spacer};
+
+use crate::masked::{rich, text};
 use tokprof_browse::browser::{Key, Sort, now_ms};
 use tokprof_core::fmt::{local_time, usd};
 use tokprof_core::rhythm;
@@ -94,12 +96,14 @@ pub enum Action {
     BackToLanes,
     ToLanes,
     ToInspector,
+    HidePrices,
+    ShowPrices,
     CloseWindow,
     Quit,
 }
 
 impl Action {
-    pub const ALL: [Action; 41] = [
+    pub const ALL: [Action; 43] = [
         Action::Settings,
         Action::KeyHelp,
         Action::DayView,
@@ -139,6 +143,8 @@ impl Action {
         Action::BackToLanes,
         Action::ToLanes,
         Action::ToInspector,
+        Action::HidePrices,
+        Action::ShowPrices,
         Action::CloseWindow,
         Action::Quit,
     ];
@@ -186,6 +192,8 @@ impl Action {
             Action::BackToLanes => "Back to the lanes",
             Action::ToLanes => "Keyboard to the lanes",
             Action::ToInspector => "Keyboard to the inspector",
+            Action::HidePrices => "Hide prices",
+            Action::ShowPrices => "Show prices",
             Action::CloseWindow => "Close the window",
             Action::Quit => "Quit",
         }
@@ -219,6 +227,7 @@ impl Action {
             Action::FullSize => &["⏎"],
             Action::BackToLanes => &["esc"],
             Action::ToLanes | Action::ToInspector => &["Tab"],
+            Action::HidePrices | Action::ShowPrices => &["$"],
             Action::CloseWindow => &["⌘W"],
             Action::Quit => &["⌘Q"],
         }
@@ -254,6 +263,8 @@ impl Action {
                     | Action::Handoff
                     | Action::Jfr
                     | Action::Html
+                    | Action::HidePrices
+                    | Action::ShowPrices
                     | Action::CloseWindow
                     | Action::Quit
             )
@@ -265,6 +276,8 @@ impl Action {
         match self {
             Action::ClearFilter => !s.browser.filter().is_empty(),
             Action::SortWaiting => s.browser.waiting(),
+            Action::HidePrices => !s.prices_hidden(),
+            Action::ShowPrices => s.prices_hidden(),
             // The full-size inspector has the keyboard; with no session selected there is none
             // to show full size.
             Action::FullSize => !zoomed && s.current().is_some(),
@@ -678,6 +691,7 @@ impl Desk {
         let key = |c: char| Key::Char(c);
         match a {
             Action::Settings => self.toggle_settings(),
+            Action::HidePrices | Action::ShowPrices => self.toggle_prices(),
             Action::KeyHelp => self.open_help(),
             Action::DayView => crate::reports::show(self, Mode::Day),
             Action::Sessions => crate::sessions::show(self, tx),

@@ -120,6 +120,9 @@ enum Command {
         /// Render one frame as text, e.g. 160x45, instead of running in the terminal.
         #[arg(long, hide = true)]
         dump: Option<String>,
+        /// Start with prices hidden, as `$` hides them: to check the mask in a `--dump` frame.
+        #[arg(long, hide = true)]
+        hide_prices: bool,
     },
     /// List session logs on this machine, newest first by last activity.
     Sessions {
@@ -441,7 +444,7 @@ fn main() -> Result<()> {
             }
             return Ok(());
         }
-        Command::Ui { dump, waiting } => {
+        Command::Ui { dump, waiting, hide_prices } => {
             let size = match dump {
                 Some(d) => {
                     let size = d.split_once('x').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)));
@@ -449,7 +452,7 @@ fn main() -> Result<()> {
                 }
                 None => None,
             };
-            return ui::run(std::sync::Arc::new(catalog), pricing, size, select, *waiting);
+            return ui::run(std::sync::Arc::new(catalog), pricing, size, select, *waiting, *hide_prices);
         }
         _ => {}
     }

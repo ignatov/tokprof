@@ -7,7 +7,9 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use rune::{Color, Cx, El, Key as RuneKey, KeyEvent, ScrollSpec, Span, Tx, col, el, rich, row, spacer, text};
+use rune::{Color, Cx, El, Key as RuneKey, KeyEvent, ScrollSpec, Span, Tx, col, el, row, spacer};
+
+use crate::masked::{rich, text};
 use tokprof_browse::browser::now_ms;
 use tokprof_core::calendar::{SessionKey, Spend, day_bounds, spend_between};
 use tokprof_core::daystore::Entry;

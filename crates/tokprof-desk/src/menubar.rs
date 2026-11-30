@@ -440,6 +440,14 @@ mod tests {
     }
 
     #[test]
+    fn hidden_prices_mask_the_title_and_the_menu_and_keep_the_countdowns() {
+        let w = warm("a", 0, 4 * 60_000, 3.4);
+        let (shown, menu) = tokprof_core::fmt::with_prices_hidden(|| (title(Some(&w), NOW), rows(&[&w], NOW)));
+        assert_eq!(shown, format!("{GLYPH} 4:00 · $•.••"));
+        assert_eq!(menu[0].text, "Session a  4:00 · $•.•• cold");
+    }
+
+    #[test]
     fn the_title_counts_down_and_adds_the_price_in_the_last_five_minutes() {
         let w = warm("a", 0, 12 * 60_000 + 40_000, 7.19);
         assert_eq!(title(Some(&w), NOW), format!("{GLYPH} 12:40"));
