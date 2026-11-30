@@ -5,6 +5,7 @@
 
 use rune::{Color, El, Tx, col, el, row, spacer};
 
+use crate::masked::Ink;
 use crate::masked::text;
 use tokprof_browse::browser::now_ms;
 use tokprof_core::fmt::{int, usd};
@@ -138,7 +139,7 @@ pub fn cards(s: &Desk, c: &Changes, p: &Pal, narrow: bool) -> El {
 /// The head of a card's columns.
 fn head(cols: &[(&str, f32)], p: &Pal) -> El {
     row().w_full().h(22.0).px(6.0).gap(10.0).center_y().children(cols.iter().map(|(t, w)| {
-        let t = text(t.to_string()).font(pal::SMALL_STRONG).color(p.ink2).single_line();
+        let t = text(t.to_string()).font(pal::SMALL_STRONG).ink(p.ink2).single_line();
         match *w {
             0.0 => row().grow(1.0).min_w(0.0).child(t),
             w => row().w(w).justify_end().child(t),
@@ -147,7 +148,7 @@ fn head(cols: &[(&str, f32)], p: &Pal) -> El {
 }
 
 fn amount_cell(t: String, w: f32, color: Color, font: rune::TextStyle) -> El {
-    row().w(w).justify_end().child(text(t).font(font).color(color).single_line())
+    row().w(w).justify_end().child(text(t).font(font).ink(color).single_line())
 }
 
 /// A row with its bar, its amounts and the advice under it, and its sessions under that while it
@@ -176,8 +177,8 @@ fn money_row(s: &Desk, c: &Changes, part: Part, at: usize, r: &Row, first: f64, 
         .px(6.0)
         .gap(10.0)
         .center_y()
-        .child(row().w(12.0).child(text(chevron).font(pal::SMALL).color(p.ink3).single_line()))
-        .child(text(r.name.clone()).key("label").font(pal::BODY).color(p.ink).single_line().truncate().w(if rate { NAME_W } else { HABIT_W } - 22.0))
+        .child(row().w(12.0).child(text(chevron).font(pal::SMALL).ink(p.ink3).single_line()))
+        .child(text(r.name.clone()).key("label").font(pal::BODY).ink(p.ink).single_line().truncate().w(if rate { NAME_W } else { HABIT_W } - 22.0))
         .child(crate::overlay::meter(r.usd / first.max(1e-9), p.accent.alpha(0.75), p, 6.0))
         .child(amount_cell(format!("{:.1}%", 100.0 * r.share), 52.0, p.ink2, pal::BODY_NUM))
         .child(amount_cell(usd(r.usd), 70.0, p.accent, pal::STRONG_NUM));
@@ -202,7 +203,7 @@ fn money_row(s: &Desk, c: &Changes, part: Part, at: usize, r: &Row, first: f64, 
     let mut out = col().w_full().gap(1.0).child(line);
     // A tool hint's name is its sentence already.
     if let Some(h) = c.hint(&r.name).filter(|_| !r.name.starts_with("tool hint: ")) {
-        out = out.child(text(h.to_string()).key("hint").w_full().wrap().pl(28.0).pr(6.0).pb(4.0).font(pal::SMALL).color(p.ink3));
+        out = out.child(text(h.to_string()).key("hint").w_full().wrap().pl(28.0).pr(6.0).pb(4.0).font(pal::SMALL).ink(p.ink3));
     }
     let mut used = 1;
     if open && let Some(list) = c.sessions_of(&r.name) {
@@ -241,8 +242,8 @@ pub fn session_line(s: &Desk, part: Part, at: usize, x: &SessionCost, p: &Pal) -
         .gap(10.0)
         .center_y()
         .child(el().w(6.0).h(6.0).radius(R_MARK).fill(p.accent.alpha(0.6)))
-        .child(text(title).key("session-title").font(pal::BODY).color(color).single_line().truncate().shrink().min_w(0.0))
-        .child(text(project).font(pal::SMALL).color(p.ink3).single_line().truncate().shrink().min_w(0.0))
+        .child(text(title).key("session-title").font(pal::BODY).ink(color).single_line().truncate().shrink().min_w(0.0))
+        .child(text(project).font(pal::SMALL).ink(p.ink3).single_line().truncate().shrink().min_w(0.0))
         .child(spacer().grow(1.0))
         .child(amount_cell(usd(x.usd), 70.0, p.ink, pal::BODY_NUM));
     reports::cursor_row(line, part, at, s, p).role("button").label(x.session.clone()).on_press_tx(move |s: &mut Desk, tx| open_session(s, &target, tx))
@@ -252,7 +253,7 @@ fn saved(s: &Desk, c: &Changes, p: &Pal) -> El {
     let before = crate::deltas::causes_before(s);
     let gone = crate::deltas::gone_rows(s, p);
     if c.saved.is_empty() && gone.is_empty() {
-        return text("No cache misses that could have been saved.").font(pal::BODY).color(p.ink2).single_line();
+        return text("No cache misses that could have been saved.").font(pal::BODY).ink(p.ink2).single_line();
     }
     let first = c.saved.first().map_or(0.0, |r| r.usd);
     let mut cols = vec![("cause", 0.0), ("share", 52.0), ("avoidable", 70.0), ("per active hour", 104.0)];
@@ -277,7 +278,7 @@ fn saved(s: &Desk, c: &Changes, p: &Pal) -> El {
                 .gap(10.0)
                 .center_y()
                 .child(row().w(12.0))
-                .child(text(name).key("label").font(pal::BODY).color(p.ink2).single_line().truncate().w(NAME_W - 22.0))
+                .child(text(name).key("label").font(pal::BODY).ink(p.ink2).single_line().truncate().w(NAME_W - 22.0))
                 .child(crate::overlay::meter(0.0, p.accent.alpha(0.75), p, 6.0))
                 .child(amount_cell("0.0%".into(), 52.0, p.ink3, pal::BODY_NUM))
                 .child(amount_cell(usd(0.0), 70.0, p.ink3, pal::STRONG_NUM))
@@ -290,14 +291,14 @@ fn saved(s: &Desk, c: &Changes, p: &Pal) -> El {
             .pl(6.0)
             .pt(4.0)
             .font(pal::SMALL)
-            .color(p.ink3)
+            .ink(p.ink3)
             .single_line(),
     )
 }
 
 fn habits(s: &Desk, c: &Changes, p: &Pal) -> El {
     if c.habits.is_empty() {
-        return text("No habits to show.").font(pal::BODY).color(p.ink2).single_line();
+        return text("No habits to show.").font(pal::BODY).ink(p.ink2).single_line();
     }
     let first = c.habits.first().map_or(0.0, |r| r.usd);
     let mut out = col().w_full().gap(2.0).child(head(&[("habit", 0.0), ("share", 52.0), ("cost", 70.0)], p));
@@ -313,13 +314,13 @@ fn habits(s: &Desk, c: &Changes, p: &Pal) -> El {
 /// The ways to come back after a cold break, the cheapest marked, and the rhythm's advice.
 fn ways(s: &Desk, c: &Changes, p: &Pal) -> El {
     if c.ways.is_empty() || c.returns == 0 {
-        return text("No cold returns to replay.").font(pal::BODY).color(p.ink2).single_line();
+        return text("No cold returns to replay.").font(pal::BODY).ink(p.ink2).single_line();
     }
     let cheapest = c.cheapest().map(|w| w.name.clone());
     let mut out = col().w_full().gap(2.0).child(head(&[("way", 0.0), ("cost", 70.0), ("of resume", 70.0), ("cheapest in", 96.0)], p));
     for (i, w) in c.ways.iter().enumerate() {
         let best = cheapest.as_deref() == Some(w.name.as_str());
-        let mut name = row().grow(1.0).min_w(0.0).gap(8.0).center_y().child(text(w.name.clone()).key("label").font(pal::BODY).color(p.ink).single_line());
+        let mut name = row().grow(1.0).min_w(0.0).gap(8.0).center_y().child(text(w.name.clone()).key("label").font(pal::BODY).ink(p.ink).single_line());
         if best {
             name = name.child(
                 row()
@@ -329,7 +330,7 @@ fn ways(s: &Desk, c: &Changes, p: &Pal) -> El {
                     .center_y()
                     .radius(crate::overlay::PILL)
                     .fill(p.accent.alpha(0.16))
-                    .child(text("cheapest").font(pal::SMALL_STRONG).color(p.accent).single_line()),
+                    .child(text("cheapest").font(pal::SMALL_STRONG).ink(p.accent).single_line()),
             );
         }
         let line = row()
@@ -346,6 +347,6 @@ fn ways(s: &Desk, c: &Changes, p: &Pal) -> El {
     }
     let resume = &c.ways[0];
     let line = format!("{} cold returns cost {} as resumed.", int(c.returns), usd(resume.usd));
-    out.child(text(line).key("ways-line").pl(6.0).pt(6.0).font(pal::SMALL_STRONG).color(p.ink2).single_line())
-        .child(text(RETURNS_HINT).key("hint").w_full().wrap().px(6.0).font(pal::SMALL).color(p.ink3))
+    out.child(text(line).key("ways-line").pl(6.0).pt(6.0).font(pal::SMALL_STRONG).ink(p.ink2).single_line())
+        .child(text(RETURNS_HINT).key("hint").w_full().wrap().px(6.0).font(pal::SMALL).ink(p.ink3))
 }

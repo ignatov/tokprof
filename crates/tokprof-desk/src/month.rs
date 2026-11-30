@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex};
 
 use rune::{Color, El, Key as RuneKey, KeyEvent, TextStyle, Tx, col, el, row, spacer};
 
+use crate::masked::Ink;
 use crate::masked::text;
 use tokprof_browse::render_month::{big_numbers, cache, delta_cells, facts, headline, next_month_plain, weeks};
 use tokprof_core::calendar::level;
@@ -308,7 +309,7 @@ pub fn view(card: &Card, p: &Pal) -> El {
             .hover(if primary { p.accent.alpha(0.88) } else { p.hover })
             .role("button")
             .label(label.to_string())
-            .child(text(label.to_string()).font(pal::STRONG).color(if primary { p.on_accent } else { p.ink }).single_line())
+            .child(text(label.to_string()).font(pal::STRONG).ink(if primary { p.on_accent } else { p.ink }).single_line())
     };
     let status = card.status.clone().unwrap_or_else(|| "← → another month · s saves the image · esc closes".into());
     let buttons = row()
@@ -319,7 +320,7 @@ pub fn view(card: &Card, p: &Pal) -> El {
         .child(button("month-save", "Save image", true).on_press(save))
         .child(button("month-close", "Close", false).on_press(|s: &mut Desk| s.month.card = None))
         .child(spacer().grow(1.0))
-        .child(text(status).key("month-status").font(pal::SMALL).color(p.ink2).single_line().truncate().shrink().min_w(0.0));
+        .child(text(status).key("month-status").font(pal::SMALL).ink(p.ink2).single_line().truncate().shrink().min_w(0.0));
     crate::overlay::scrim("month-scrim", p, |s| s.month.card = None).center().child(
         col()
             .gap(14.0)
@@ -335,20 +336,20 @@ pub fn card_el(m: &Month, p: &Pal, rounded: bool) -> El {
     let head = row()
         .w_full()
         .center_y()
-        .child(text("TOKPROF").font(BRAND).color(p.accent).single_line())
+        .child(text("TOKPROF").font(BRAND).ink(p.accent).single_line())
         .child(spacer().grow(1.0))
-        .child(text("from local agent logs · nothing uploaded").font(RULE).color(p.ink3).single_line());
+        .child(text("from local agent logs · nothing uploaded").font(RULE).ink(p.ink3).single_line());
     let name = m.ym.map_or_else(String::new, |ym| ym.name());
     let sub = headline(m).trim_start_matches(name.as_str()).trim().to_string();
     let title = row()
         .gap(10.0)
         .items_end()
-        .child(text(name).key("month-headline").font(HEADLINE).color(p.ink).single_line())
-        .child(text(sub).font(SUB).color(p.ink2).single_line().pb(4.0));
+        .child(text(name).key("month-headline").font(HEADLINE).ink(p.ink).single_line())
+        .child(text(sub).font(SUB).ink(p.ink2).single_line().pb(4.0));
     let radius = if rounded { R_CARD } else { 0.0 };
     let mut body = col().key("month-card").w(CARD.0).h(CARD.1).padding(PAD).gap(11.0).radius(radius).fill(p.bg).clip_rounded(radius).child(head).child(title);
     if !m.any() {
-        return body.child(text("No requests and no messages in this month.").font(SUB).color(p.ink2).single_line());
+        return body.child(text("No requests and no messages in this month.").font(SUB).ink(p.ink2).single_line());
     }
     // The title, as a badge with its rule beside it.
     if let Some(t) = &m.title {
@@ -365,16 +366,16 @@ pub fn card_el(m: &Month, p: &Pal, rounded: bool) -> El {
                         .center_y()
                         .radius(PILL)
                         .fill(p.accent)
-                        .child(text(t.name.to_uppercase()).font(BADGE).color(p.on_accent).single_line()),
+                        .child(text(t.name.to_uppercase()).font(BADGE).ink(p.on_accent).single_line()),
                 )
-                .child(text(t.rule.clone()).key("month-rule").grow(1.0).min_w(0.0).wrap().max_lines(2).font(RULE).color(p.ink2)),
+                .child(text(t.rule.clone()).key("month-rule").grow(1.0).min_w(0.0).wrap().max_lines(2).font(RULE).ink(p.ink2)),
         );
     }
     // The big numbers, three by two.
     let third = (CARD.0 - 2.0 * PAD - 20.0) / 3.0;
     let big = big_numbers(m);
     let big_cell = |(v, what): &(String, &'static str)| {
-        col().w(third).gap(0.0).child(text(v.clone()).font(BIG).color(p.ink).single_line()).child(text(*what).font(LABEL).color(p.ink2).single_line())
+        col().w(third).gap(0.0).child(text(v.clone()).font(BIG).ink(p.ink).single_line()).child(text(*what).font(LABEL).ink(p.ink2).single_line())
     };
     let grid = col()
         .key("month-big")
@@ -386,9 +387,10 @@ pub fn card_el(m: &Month, p: &Pal, rounded: bool) -> El {
     // The days of the month beside the facts.
     let (sq, gap) = (18.0, 4.0);
     let mut cal = col().key("month-days").gap(gap);
-    cal = cal.child(row().gap(gap).children(
-        ["M", "T", "W", "T", "F", "S", "S"].iter().map(|d| row().w(sq).justify_center().child(text(*d).font(FACT_HEAD).color(p.ink3).single_line())),
-    ));
+    cal =
+        cal.child(row().gap(gap).children(
+            ["M", "T", "W", "T", "F", "S", "S"].iter().map(|d| row().w(sq).justify_center().child(text(*d).font(FACT_HEAD).ink(p.ink3).single_line())),
+        ));
     let busiest = m.busiest_day.map(|b| b.0);
     for week in weeks(m) {
         cal = cal.child(row().gap(gap).children(week.iter().map(|slot| match slot {
@@ -406,20 +408,20 @@ pub fn card_el(m: &Month, p: &Pal, rounded: bool) -> El {
         row()
             .gap(3.0)
             .center_y()
-            .child(text("spend per day · less").font(RULE).color(p.ink3).single_line().pr(2.0))
+            .child(text("spend per day · less").font(RULE).ink(p.ink3).single_line().pr(2.0))
             .children((0..5).map(swatch))
-            .child(text("more").font(RULE).color(p.ink3).single_line().pl(2.0)),
+            .child(text("more").font(RULE).ink(p.ink3).single_line().pl(2.0)),
     );
     if let Some(c) = m.cuts {
         let cut = |v: f64| tokprof_browse::render_calendar::cut_amount(v, tokprof_core::calendar::Unit::Usd);
-        key = key.child(text(format!("cuts at {}, {}, {}", cut(c[0]), cut(c[1]), cut(c[2]))).font(RULE).color(p.ink3).single_line());
+        key = key.child(text(format!("cuts at {}, {}, {}", cut(c[0]), cut(c[1]), cut(c[2]))).font(RULE).ink(p.ink3).single_line());
     }
     cal = cal.child(key);
     let fact_line = |label: &str, value: String| {
         col()
             .gap(1.0)
-            .child(text(label.to_uppercase()).font(FACT_HEAD).color(p.ink3).single_line())
-            .child(text(value).w_full().wrap().max_lines(2).font(if label == "top model" { FACT_PLAIN } else { FACT }).color(p.ink))
+            .child(text(label.to_uppercase()).font(FACT_HEAD).ink(p.ink3).single_line())
+            .child(text(value).w_full().wrap().max_lines(2).font(if label == "top model" { FACT_PLAIN } else { FACT }).ink(p.ink))
     };
     let mut side = col().key("month-facts").grow(1.0).min_w(0.0).gap(5.0);
     for (label, value) in facts(m) {
@@ -430,9 +432,9 @@ pub fn card_el(m: &Month, p: &Pal, rounded: bool) -> El {
     let quarter = |n: usize| (CARD.0 - 2.0 * PAD - 12.0 * (n as f32 - 1.0)) / n as f32;
     let stats = |key: &'static str, head: String, cells: Vec<(String, String)>| {
         let w = quarter(cells.len().max(1));
-        col().key(key).w_full().gap(5.0).child(text(head).font(FACT_HEAD).color(p.ink3).single_line()).child(row().w_full().gap(12.0).children(
+        col().key(key).w_full().gap(5.0).child(text(head).font(FACT_HEAD).ink(p.ink3).single_line()).child(row().w_full().gap(12.0).children(
             cells.into_iter().map(move |(v, what)| {
-                col().w(w).gap(0.0).child(text(v).font(STAT).color(p.ink).single_line()).child(text(what).font(RULE).color(p.ink2).w_full().wrap().max_lines(2))
+                col().w(w).gap(0.0).child(text(v).font(STAT).ink(p.ink).single_line()).child(text(what).font(RULE).ink(p.ink2).w_full().wrap().max_lines(2))
             }),
         ))
     };
@@ -470,13 +472,13 @@ pub fn card_el(m: &Month, p: &Pal, rounded: bool) -> El {
                 .gap(2.0)
                 .radius(12.0)
                 .fill(pal::mix_srgb(p.bg, p.accent, 0.12))
-                .child(text("FOR NEXT MONTH").font(FACT_HEAD).color(p.accent).single_line())
-                .child(text(line).w_full().wrap().max_lines(2).font(NEXT).color(p.ink)),
+                .child(text("FOR NEXT MONTH").font(FACT_HEAD).ink(p.accent).single_line())
+                .child(text(line).w_full().wrap().max_lines(2).font(NEXT).ink(p.ink)),
         );
     }
     // The footnotes: what the month cannot say, and the requests without a price.
     for (k, n) in tokprof_browse::render_month::notes(m).into_iter().chain(note).enumerate() {
-        body = body.child(text(n).key(format!("month-note-{k}")).font(RULE).color(p.ink3).single_line());
+        body = body.child(text(n).key(format!("month-note-{k}")).font(RULE).ink(p.ink3).single_line());
     }
     body
 }
@@ -489,20 +491,20 @@ pub fn year_card_el(y: &Year, p: &Pal, rounded: bool) -> El {
     let head = row()
         .w_full()
         .center_y()
-        .child(text("TOKPROF").font(BRAND).color(p.accent).single_line())
+        .child(text("TOKPROF").font(BRAND).ink(p.accent).single_line())
         .child(spacer().grow(1.0))
-        .child(text("from local agent logs · nothing uploaded").font(RULE).color(p.ink3).single_line());
+        .child(text("from local agent logs · nothing uploaded").font(RULE).ink(p.ink3).single_line());
     let sub = if y.sums.complete { "with agents" } else { "with agents, so far" };
     let title = row()
         .gap(10.0)
         .items_end()
-        .child(text(format!("{}", y.year)).key("year-headline").font(HEADLINE).color(p.ink).single_line())
-        .child(text(sub).font(SUB).color(p.ink2).single_line().pb(4.0));
+        .child(text(format!("{}", y.year)).key("year-headline").font(HEADLINE).ink(p.ink).single_line())
+        .child(text(sub).font(SUB).ink(p.ink2).single_line().pb(4.0));
     let radius = if rounded { R_CARD } else { 0.0 };
     let frame = el().key("year-card").w(CARD.0).h(CARD.1).radius(radius).fill(p.bg).clip_rounded(radius);
     let mut body = col().w(CARD.0).h(CARD.1).padding(PAD).gap(10.0).child(head).child(title);
     if !y.any() {
-        return frame.child(body.child(text("No requests and no messages in this year.").font(SUB).color(p.ink2).single_line()));
+        return frame.child(body.child(text("No requests and no messages in this year.").font(SUB).ink(p.ink2).single_line()));
     }
     let m = &y.sums.span;
     if let Some(t) = &y.title {
@@ -519,15 +521,15 @@ pub fn year_card_el(y: &Year, p: &Pal, rounded: bool) -> El {
                         .center_y()
                         .radius(PILL)
                         .fill(p.accent)
-                        .child(text(t.name.to_uppercase()).font(BADGE).color(p.on_accent).single_line()),
+                        .child(text(t.name.to_uppercase()).font(BADGE).ink(p.on_accent).single_line()),
                 )
-                .child(text(t.rule.clone()).key("year-rule").grow(1.0).min_w(0.0).wrap().max_lines(2).font(RULE).color(p.ink2)),
+                .child(text(t.rule.clone()).key("year-rule").grow(1.0).min_w(0.0).wrap().max_lines(2).font(RULE).ink(p.ink2)),
         );
     }
     let third = (CARD.0 - 2.0 * PAD - 20.0) / 3.0;
     let big = big_numbers(m);
     let big_cell = |(v, what): &(String, &'static str)| {
-        col().w(third).gap(0.0).child(text(v.clone()).font(BIG).color(p.ink).single_line()).child(text(*what).font(LABEL).color(p.ink2).single_line())
+        col().w(third).gap(0.0).child(text(v.clone()).font(BIG).ink(p.ink).single_line()).child(text(*what).font(LABEL).ink(p.ink2).single_line())
     };
     body = body.child(
         col()
@@ -552,10 +554,10 @@ pub fn year_card_el(y: &Year, p: &Pal, rounded: bool) -> El {
         };
         let letter = r.ym.month_name()[..1].to_string();
         strip = strip.child(
-            col().w(bw).gap(4.0).items_center().child(col().h(bar_h).justify_end().child(bar)).child(text(letter).font(FACT_HEAD).color(p.ink3).single_line()),
+            col().w(bw).gap(4.0).items_center().child(col().h(bar_h).justify_end().child(bar)).child(text(letter).font(FACT_HEAD).ink(p.ink3).single_line()),
         );
     }
-    let strip = col().gap(4.0).child(strip).child(text("spend per month").font(RULE).color(p.ink3).single_line());
+    let strip = col().gap(4.0).child(strip).child(text("spend per month").font(RULE).ink(p.ink3).single_line());
     let mut side = col().key("year-facts").grow(1.0).min_w(0.0).gap(8.0).pt(6.0);
     for (label, value) in year_facts(y) {
         side = side.child(
@@ -563,17 +565,17 @@ pub fn year_card_el(y: &Year, p: &Pal, rounded: bool) -> El {
                 .w_full()
                 .gap(8.0)
                 .items_start()
-                .child(row().w(104.0).pt(1.5).child(text(label.to_uppercase()).font(FACT_HEAD).color(p.ink3).single_line()))
-                .child(text(value).grow(1.0).min_w(0.0).single_line().truncate().font(FACT).color(p.ink)),
+                .child(row().w(104.0).pt(1.5).child(text(label.to_uppercase()).font(FACT_HEAD).ink(p.ink3).single_line()))
+                .child(text(value).grow(1.0).min_w(0.0).single_line().truncate().font(FACT).ink(p.ink)),
         );
     }
     body = body.child(row().w_full().gap(22.0).items_start().child(strip).child(side));
     let quarter = |n: usize| (CARD.0 - 2.0 * PAD - 12.0 * (n as f32 - 1.0)) / n as f32;
     let stats = |key: &'static str, head: String, cells: Vec<(String, String)>| {
         let w = quarter(cells.len().max(1));
-        col().key(key).w_full().gap(5.0).child(text(head).font(FACT_HEAD).color(p.ink3).single_line()).child(row().w_full().gap(12.0).children(
+        col().key(key).w_full().gap(5.0).child(text(head).font(FACT_HEAD).ink(p.ink3).single_line()).child(row().w_full().gap(12.0).children(
             cells.into_iter().map(move |(v, what)| {
-                col().w(w).gap(0.0).child(text(v).font(STAT).color(p.ink).single_line()).child(text(what).font(RULE).color(p.ink2).w_full().wrap().max_lines(2))
+                col().w(w).gap(0.0).child(text(v).font(STAT).ink(p.ink).single_line()).child(text(what).font(RULE).ink(p.ink2).w_full().wrap().max_lines(2))
             }),
         ))
     };
@@ -611,24 +613,24 @@ pub fn year_card_el(y: &Year, p: &Pal, rounded: bool) -> El {
                 .gap(2.0)
                 .radius(12.0)
                 .fill(pal::mix_srgb(p.bg, p.accent, 0.12))
-                .child(text("FOR NEXT YEAR").font(FACT_HEAD).color(p.accent).single_line())
-                .child(text(line).w_full().wrap().max_lines(2).font(NEXT).color(p.ink)),
+                .child(text("FOR NEXT YEAR").font(FACT_HEAD).ink(p.accent).single_line())
+                .child(text(line).w_full().wrap().max_lines(2).font(NEXT).ink(p.ink)),
         );
     }
     let mut notes: Vec<String> = y.ready.since_text().into_iter().collect();
     notes.extend(tokprof_browse::render_year::notes(y));
     notes.extend(unpriced);
     if !notes.is_empty() {
-        body = body.child(text(notes.join(" · ")).key("year-notes").w_full().wrap().max_lines(2).font(RULE).color(p.ink3));
+        body = body.child(text(notes.join(" · ")).key("year-notes").w_full().wrap().max_lines(2).font(RULE).ink(p.ink3));
     }
     body = body.child(
         row()
             .key("year-brand")
             .w_full()
             .center_y()
-            .child(text(format!("tokprof year {}", y.year)).font(RULE).color(p.ink2).single_line())
+            .child(text(format!("tokprof year {}", y.year)).font(RULE).ink(p.ink2).single_line())
             .child(spacer().grow(1.0))
-            .child(text("API-equivalent dollars").font(RULE).color(p.ink3).single_line()),
+            .child(text("API-equivalent dollars").font(RULE).ink(p.ink3).single_line()),
     );
     if y.ready.ready {
         return frame.child(body);
@@ -644,13 +646,13 @@ pub fn year_card_el(y: &Year, p: &Pal, rounded: bool) -> El {
         .fill(p.panel)
         .border(1.0, p.row_line)
         .shadow(12.0, 30.0, Color::BLACK.alpha(0.16))
-        .child(text(y.ready.ready_on_text().map_or("No logs".to_string(), |d| format!("Ready on {d}"))).font(SUB).color(p.ink).single_line())
+        .child(text(y.ready.ready_on_text().map_or("No logs".to_string(), |d| format!("Ready on {d}"))).font(SUB).ink(p.ink).single_line())
         .child(
             text(format!("{}. The card opens at the end of the year, or once the year holds 90 days of logs.", y.ready.logs_text(y.year)))
                 .w_full()
                 .wrap()
                 .font(FACT)
-                .color(p.ink2),
+                .ink(p.ink2),
         );
     frame.child(body.dim(0.4)).child(band.absolute(PAD, CARD.1 * 0.42))
 }

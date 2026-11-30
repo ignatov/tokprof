@@ -1,9 +1,14 @@
 //! Hidden prices in the window (see hidden-prices): the text of the window is made here, so that
-//! every mask of an amount in it is drawn hidden. A text that is all one mask, as a cost cell or a
-//! tile's number, is blurred; a mask inside running text, which Rune cannot blur alone, is drawn
-//! as a soft mark of its width. The mask holds no digit, so neither can be read back.
+//! every mask of an amount in it is drawn blurred. A text that is all one mask, as a cost cell or
+//! a tile's number, is blurred whole. Rune blurs only whole elements, so a mask inside running
+//! text keeps its place with its glyphs not drawn, and the layer the text is in draws a blurred
+//! copy of the mask over that place, where the laid-out text put it. The mask holds no digit, so
+//! no blur can be undone into an amount.
 
-use rune::{Color, El, Icon, Span, icon, oklcha, row};
+use std::cell::RefCell;
+
+use rune::text::TextHighlight;
+use rune::{Color, El, Icon, Span, TextStyle, icon, row};
 use tokprof_core::fmt;
 
 use crate::Desk;
@@ -16,14 +21,134 @@ pub const BLUR: f32 = 3.0;
 /// What a screen reader reads for a text that is all one mask.
 pub const HIDDEN: &str = "price hidden";
 
-/// The mark that stands for a mask inside running text: a soft rounded fill of its width, its
-/// glyphs not drawn.
-fn mark(at: std::ops::Range<usize>) -> Span {
+/// A mask inside running text: its glyphs keep their place and are not drawn.
+fn unseen(at: std::ops::Range<usize>) -> Span {
     let mut s = Span::new(at.start, at.end);
     s.color = Some(Color::TRANSPARENT);
-    s.bg = Some(oklcha(0.62, 0.0, 0.0, 0.38));
-    s.bg_pad = 1.0;
     s
+}
+
+/// The open layers, innermost last, and the masks of running text each took: the highlight key
+/// that finds the mask's place, the mask, and the color its own span gives it, if any.
+struct Open {
+    key: String,
+    masks: Vec<(String, String, Option<Color>)>,
+}
+
+thread_local! {
+    static OPEN: RefCell<Vec<Open>> = const { RefCell::new(Vec::new()) };
+    /// The masks the last text made took: its layer's depth and their indices there.
+    static LAST: std::cell::Cell<Option<(usize, std::ops::Range<usize>)>> = const { std::cell::Cell::new(None) };
+}
+
+/// `El::color` for the window's text: a text's masks in running text are drawn blurred in its
+/// color too. Call it right on the text, before another text is made.
+pub trait Ink {
+    fn ink(self, color: Color) -> El;
+}
+
+impl Ink for El {
+    fn ink(self, color: Color) -> El {
+        if let Some((depth, at)) = LAST.take() {
+            OPEN.with_borrow_mut(|open| {
+                if open.len() == depth
+                    && let Some(top) = open.last_mut()
+                {
+                    for m in top.masks.get_mut(at).into_iter().flatten() {
+                        m.2.get_or_insert(color);
+                    }
+                }
+            });
+        }
+        self.color(color)
+    }
+}
+
+/// A layer over a part of the window, open while that part is built: the masks in running text
+/// built meanwhile are drawn blurred by [`Layer::over`]. Open one where the part scrolls or is
+/// kept by a memo, so that the blurred copies scroll, clip and are kept with their text.
+#[must_use]
+pub struct Layer(usize);
+
+/// Opens a layer whose element will have `key`.
+pub fn layer(key: &str) -> Layer {
+    OPEN.with_borrow_mut(|open| {
+        open.push(Open { key: key.to_string(), masks: Vec::new() });
+        Layer(open.len())
+    })
+}
+
+/// The key of the next mask of running text in the innermost layer, which takes it; none outside
+/// every layer.
+fn take(mask: &str, color: Option<Color>) -> Option<String> {
+    OPEN.with_borrow_mut(|open| {
+        let top = open.last_mut()?;
+        let key = format!("{}/$mask{}", top.key, top.masks.len());
+        top.masks.push((key.clone(), mask.to_string(), color));
+        Some(key)
+    })
+}
+
+impl Layer {
+    /// Closes the layer: `el`, which has the layer's key and is no text, takes a blurred copy of
+    /// each of the layer's masks over its place, read from the last layout, in its span's color
+    /// or else in `ink`. A mask whose place is outside `el` (a part built with the pane but shown
+    /// above it) goes to the layer around this one. A mask not laid out yet is not drawn until
+    /// the next frame, which its read asks for.
+    pub fn over(self, el: El, ink: Color) -> El {
+        let Open { key, masks } = OPEN.with_borrow_mut(|open| {
+            debug_assert_eq!(open.len(), self.0, "layers close innermost first");
+            open.pop().expect("an open layer")
+        });
+        let at = rune::memo::layout(&key);
+        let mut copies = Vec::new();
+        let mut outside = Vec::new();
+        for (k, mask, color) in masks {
+            match (rune::memo::layout(&k), at) {
+                (Some(r), Some(at)) if inside(r, at) => copies.push(copy(&mask, r[2], r[3], color.unwrap_or(ink)).absolute(r[0] - at[0], r[1] - at[1])),
+                (Some(_), _) => outside.push((k, mask, color)),
+                (None, _) => {}
+            }
+        }
+        OPEN.with_borrow_mut(|open| {
+            if let Some(around) = open.last_mut() {
+                around.masks.extend(outside);
+            }
+        });
+        el.children(copies)
+    }
+}
+
+/// Whether the rect `r` is within `at`, both `[x, y, w, h]`.
+fn inside(r: [f32; 4], at: [f32; 4]) -> bool {
+    const SLACK: f32 = 0.5;
+    r[0] >= at[0] - SLACK && r[1] >= at[1] - SLACK && r[0] + r[2] <= at[0] + at[2] + SLACK && r[1] + r[3] <= at[1] + at[3] + SLACK
+}
+
+/// The blurred copy of a mask, `w` by `h`, in the text's size its line height gives.
+fn copy(mask: &str, w: f32, h: f32, ink: Color) -> El {
+    let style = TextStyle::new((h / 1.25).max(1.0), 500.0);
+    rune::text(mask).font(style).color(ink).single_line().w(w).h(h).blur(BLUR).label(HIDDEN).inert()
+}
+
+/// Each mask of running text: its glyphs not drawn, and its place taken by the innermost layer,
+/// which draws it blurred; the spans to add, and the highlights that find each place. Outside
+/// every layer its glyphs are drawn, which hold no digit.
+fn hide_in_running_text(content: &str, masks: Vec<std::ops::Range<usize>>, colored: &[Span]) -> (Vec<Span>, Vec<TextHighlight>) {
+    let mut spans = Vec::new();
+    let mut places = Vec::new();
+    let (depth, first) = OPEN.with_borrow(|open| (open.len(), open.last().map_or(0, |top| top.masks.len())));
+    for at in masks {
+        let color = colored.iter().rev().find(|s| (s.start as usize..s.end as usize).contains(&at.start)).and_then(|s| s.color);
+        if let Some(key) = take(&content[at.clone()], color) {
+            places.push(TextHighlight::new(at.clone(), Color::TRANSPARENT).key(key));
+            spans.push(unseen(at));
+        }
+    }
+    if !places.is_empty() {
+        LAST.set(Some((depth, first..first + places.len())));
+    }
+    (spans, places)
 }
 
 /// Whether the text is one mask and nothing else but spaces.
@@ -55,6 +180,7 @@ fn moved(before: &str, after: &str, at: u32) -> u32 {
 
 /// `rune::text`, with its masks hidden.
 pub fn text(content: impl Into<String>) -> El {
+    LAST.set(None);
     let content = shown(content.into());
     let masks = fmt::masks(&content);
     if masks.is_empty() {
@@ -62,13 +188,14 @@ pub fn text(content: impl Into<String>) -> El {
     } else if all_mask(&content, &masks) {
         rune::text(content).blur(BLUR).label(HIDDEN)
     } else {
-        let spans: Vec<Span> = masks.into_iter().map(mark).collect();
-        rune::text(content).spans(spans)
+        let (spans, places) = hide_in_running_text(&content, masks, &[]);
+        rune::text(content).spans(spans).text_highlights(places)
     }
 }
 
 /// `rune::rich`, with its masks hidden over its own spans.
 pub fn rich(content: impl Into<String>, mut spans: Vec<Span>) -> El {
+    LAST.set(None);
     let written = content.into();
     let content = shown(written.clone());
     if content != written {
@@ -83,8 +210,9 @@ pub fn rich(content: impl Into<String>, mut spans: Vec<Span>) -> El {
     if all_mask(&content, &masks) {
         return rune::rich(content, spans).blur(BLUR).label(HIDDEN);
     }
-    spans.extend(masks.into_iter().map(mark));
-    rune::rich(content, spans)
+    let (more, places) = hide_in_running_text(&content, masks, &spans);
+    spans.extend(more);
+    rune::rich(content, spans).text_highlights(places)
 }
 
 /// The eye of the bar's button while prices show.
@@ -161,12 +289,20 @@ mod tests {
     }
 
     #[test]
-    fn a_mask_in_running_text_is_marked_over_the_other_spans() {
+    fn a_mask_in_running_text_is_taken_by_the_innermost_layer() {
         let t = fmt::mask("≈ $2.62 once cold");
         let at = fmt::masks(&t)[0].clone();
-        let s = mark(at.clone());
+        let s = unseen(at.clone());
         assert_eq!((s.start as usize, s.end as usize), (at.start, at.end));
         assert_eq!(s.color, Some(Color::TRANSPARENT), "its glyphs are not drawn");
-        assert!(s.bg.is_some());
+        assert_eq!(take("$•", None), None, "outside every layer");
+        let outer = layer("outer");
+        let inner = layer("inner");
+        assert_eq!(take("$•", None).as_deref(), Some("inner/$mask0"));
+        assert_eq!(take("$•", None).as_deref(), Some("inner/$mask1"));
+        let _ = inner.over(rune::col(), Color::BLACK);
+        assert_eq!(take("$•", None).as_deref(), Some("outer/$mask0"));
+        let _ = outer.over(rune::col(), Color::BLACK);
+        assert_eq!(take("$•", None), None);
     }
 }

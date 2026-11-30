@@ -4,6 +4,7 @@
 
 use rune::{Color, Cx, El, ScrollSpec, Tx, col, el, row, spacer};
 
+use crate::masked::Ink;
 use crate::masked::text;
 use tokprof_browse::browser::{Pane, now_ms};
 use tokprof_core::advice::{Topic, Way};
@@ -143,12 +144,16 @@ pub(crate) fn cursor_row(n: Option<usize>) {
 }
 
 pub fn inspector(s: &Desk, cx: &Cx<Desk>, p: &Pal) -> El {
+    // Masks in running text are drawn blurred by the scrolling pane, or by the inspector when
+    // they are above it.
+    let around = crate::masked::layer("inspector");
     ROWS.set((0, keyboard(s).then_some(s.cursor)));
     // The pane's padding and a card's.
     let pane_w = cx.layout_size(view::PANE).map(|sz| sz[0]).unwrap_or_else(|| view::window_size(s, cx).0);
     ROOM.set(pane_w - 36.0 - 28.0);
     // What stays above the scrolling pane: the request timeline and its card.
     let mut pinned = None;
+    let masks = crate::masked::layer("pane-body");
     let body = match s.browser.xray() {
         Some(x) => match s.tab {
             Tab::Summary => summary(s, x, cx, p),
@@ -213,7 +218,7 @@ pub fn inspector(s: &Desk, cx: &Cx<Desk>, p: &Pal) -> El {
                     s.show_tab(t, tx);
                     s.pane = crate::Focus::Inspector;
                 })
-                .child(text(t.name()).font(pal::HEAD).color(if on { if keyboard(s) { p.accent } else { p.ink } } else { p.ink2 }).single_line())
+                .child(text(t.name()).font(pal::HEAD).ink(if on { if keyboard(s) { p.accent } else { p.ink } } else { p.ink2 }).single_line())
                 .children((digits && keyboard(s)).then(|| overlay::keycap_on(&((i + 1) % 10).to_string(), p.panel, p).key("tab-digit")));
             overlay::ring(tab, on && ring_tab, p)
         }),
@@ -227,9 +232,12 @@ pub fn inspector(s: &Desk, cx: &Cx<Desk>, p: &Pal) -> El {
         .scroll(ScrollSpec { stick_bottom: false })
         .on_scroll_offset(move |at| offset.set(at.offset[1]))
         .on_layout(|s: &mut Desk, r| s.pane_height = r[3])
-        .child(col().key("pane-body").w_full().px(18.0).pt(14.0).pb(26.0).gap(14.0).children(body));
+        .child(masks.over(col().key("pane-body").w_full().px(18.0).pt(14.0).pb(26.0).gap(14.0).children(body), p.ink2));
     let pinned = pinned.map(|t| col().key("pinned").w_full().px(18.0).pt(14.0).child(t));
-    col().key("inspector").grow(1.0).h_full().min_w(0.0).min_h(0.0).child(tabs).child(el().w_full().h(1.0).fill(p.line)).children(pinned).child(pane)
+    around.over(
+        col().key("inspector").grow(1.0).h_full().min_w(0.0).min_h(0.0).child(tabs).child(el().w_full().h(1.0).fill(p.line)).children(pinned).child(pane),
+        p.ink2,
+    )
 }
 
 /// The width of `‹ The day` with its keycap.
@@ -255,13 +263,13 @@ fn back_button(p: &Pal) -> El {
             s.deselect(tx);
             s.pane = crate::Focus::Lanes;
         })
-        .child(text("‹ The day").font(pal::STRONG).color(p.ink).single_line())
+        .child(text("‹ The day").font(pal::STRONG).ink(p.ink).single_line())
         .child(spacer().grow(1.0))
         .child(overlay::keycap_on("esc", p.panel, p))
 }
 
 pub(crate) fn note(s: impl Into<String>, p: &Pal) -> El {
-    text(s.into()).w_full().wrap().font(pal::BODY).color(p.ink2).selectable(true)
+    text(s.into()).w_full().wrap().font(pal::BODY).ink(p.ink2).selectable(true)
 }
 
 /// The width of a tab's digit as a keycap.
@@ -283,9 +291,9 @@ pub fn tab_fit(pane_w: f32) -> (f32, bool) {
 
 /// A card: its title and a note at its right over a soft group, as Month draws its cards.
 pub(crate) fn boxed(key: &str, title: &str, aside: Option<String>, body: El, p: &Pal) -> El {
-    let mut head = row().w_full().gap(8.0).center_y().child(text(title.to_string()).font(pal::HEAD).color(p.ink2).single_line());
+    let mut head = row().w_full().gap(8.0).center_y().child(text(title.to_string()).font(pal::HEAD).ink(p.ink2).single_line());
     if let Some(a) = aside {
-        head = head.child(spacer().grow(1.0)).child(text(a).key("aside").font(pal::SMALL).color(p.ink3).single_line().truncate().shrink().min_w(0.0));
+        head = head.child(spacer().grow(1.0)).child(text(a).key("aside").font(pal::SMALL).ink(p.ink3).single_line().truncate().shrink().min_w(0.0));
     }
     let group = col().w_full().min_w(0.0).grow(1.0).padding(14.0).gap(9.0).radius(R_GROUP).fill(p.bar).child(body);
     col().key(key.to_string()).w_full().min_w(0.0).gap(10.0).child(head).child(group)
@@ -298,9 +306,9 @@ pub(crate) fn bar_rows(rows: &[(String, f64, String, String)], color: Color, p: 
     // A note goes under its label, so that every bar has the same track and the numbers end at
     // the card's edge.
     col().w_full().gap(4.0).children(rows.iter().enumerate().map(|(i, (label, share, value, note))| {
-        let mut head = col().w(190.0).gap(1.0).child(text(label.clone()).font(pal::BODY).color(p.ink).single_line().truncate().w(190.0));
+        let mut head = col().w(190.0).gap(1.0).child(text(label.clone()).font(pal::BODY).ink(p.ink).single_line().truncate().w(190.0));
         if !note.is_empty() {
-            head = head.child(text(note.clone()).key("note").font(pal::SMALL).color(p.ink3).single_line().truncate().w(190.0));
+            head = head.child(text(note.clone()).key("note").font(pal::SMALL).ink(p.ink3).single_line().truncate().w(190.0));
         }
         let line = row()
             .w_full()
@@ -310,8 +318,8 @@ pub(crate) fn bar_rows(rows: &[(String, f64, String, String)], color: Color, p: 
             .center_y()
             .child(head)
             .child(crate::overlay::meter(share / max, color, p, 6.0).key(format!("bar-{i}")))
-            .child(row().w(50.0).justify_end().child(text(format!("{:.1}%", 100.0 * share)).font(pal::BODY_NUM).color(p.ink2).single_line()))
-            .child(row().w(64.0).justify_end().child(text(value.clone()).font(pal::STRONG_NUM).color(p.ink).single_line()));
+            .child(row().w(50.0).justify_end().child(text(format!("{:.1}%", 100.0 * share)).font(pal::BODY_NUM).ink(p.ink2).single_line()))
+            .child(row().w(64.0).justify_end().child(text(value.clone()).font(pal::STRONG_NUM).ink(p.ink).single_line()));
         numbered(line, p)
     }))
 }
@@ -364,7 +372,7 @@ pub(crate) fn table_open(cols: &[Column], rows: Vec<Vec<(String, Option<Color>)>
     let cell = |t: String, c: &Column, color: Color, font| {
         // A path keeps its start and its end.
         let path = !c.2 && t.contains('/');
-        let t = text(t).font(font).color(color).single_line().min_w(0.0);
+        let t = text(t).font(font).ink(color).single_line().min_w(0.0);
         let t = if path { t.truncate_middle() } else { t.truncate() };
         match (c.1, c.2) {
             (0.0, _) => row().grow(1.0).min_w(TEXT_MIN).child(t),
@@ -431,11 +439,11 @@ fn spend_box(x: &XRay, p: &Pal) -> El {
             .gap(8.0)
             .center_y()
             .child(el().w(10.0).h(10.0).radius(R_MARK).fill(component_color(*c, p)))
-            .child(text(c.name()).font(pal::BODY).color(p.ink).single_line().grow(1.0).min_w(0.0))
-            .child(text(format!("{:.1}%", 100.0 * share)).font(pal::BODY_NUM).color(p.ink2).single_line())
-            .child(row().w(56.0).justify_end().child(text(v.clone()).font(pal::STRONG_NUM).color(p.ink).single_line()))
+            .child(text(c.name()).font(pal::BODY).ink(p.ink).single_line().grow(1.0).min_w(0.0))
+            .child(text(format!("{:.1}%", 100.0 * share)).font(pal::BODY_NUM).ink(p.ink2).single_line())
+            .child(row().w(56.0).justify_end().child(text(v.clone()).font(pal::STRONG_NUM).ink(p.ink).single_line()))
     }));
-    let head = text(total(x)).key("spend-total").font(pal::KPI).color(p.ink).single_line();
+    let head = text(total(x)).key("spend-total").font(pal::KPI).ink(p.ink).single_line();
     boxed(
         "spend",
         "Spend",
@@ -463,20 +471,20 @@ fn header(s: &Desk, x: &XRay, p: &Pal) -> El {
         .w_full()
         .gap(16.0)
         .center_y()
-        .child(row().gap(6.0).center_y().child(dot(agent, 7.0)).child(text(x.agent.name().to_string()).font(pal::STRONG).color(agent).single_line()))
+        .child(row().gap(6.0).center_y().child(dot(agent, 7.0)).child(text(x.agent.name().to_string()).font(pal::STRONG).ink(agent).single_line()))
         .child(
             text(x.project.clone())
                 .font(pal::STRONG)
-                .color(p.ink)
+                .ink(p.ink)
                 .single_line()
                 .truncate_head()
                 .min_w(pal::text_w(&x.project, pal::STRONG).min(320.0))
                 .max_w(320.0),
         )
-        .child(text(x.short_id.clone()).font(pal::BODY_NUM).color(p.ink2).single_line().selectable(true));
+        .child(text(x.short_id.clone()).font(pal::BODY_NUM).ink(p.ink2).single_line().selectable(true));
     if !x.models.is_empty() {
         let models = x.models.iter().map(|(m, n)| format!("{m} ×{n}")).collect::<Vec<_>>().join(", ");
-        facts = facts.child(text(models).font(pal::BODY).color(p.ink2).single_line().truncate().shrink().min_w(0.0));
+        facts = facts.child(text(models).font(pal::BODY).ink(p.ink2).single_line().truncate().shrink().min_w(0.0));
     }
     let mut what = count(x.requests, "request", "requests");
     if let Some(r) = &x.rhythm {
@@ -490,16 +498,16 @@ fn header(s: &Desk, x: &XRay, p: &Pal) -> El {
         .grow(1.0)
         .min_w(0.0)
         .gap(5.0)
-        .child(text(title).key("title").w_full().wrap().max_lines(2).font(pal::TITLE).color(p.ink).selectable(true))
+        .child(text(title).key("title").w_full().wrap().max_lines(2).font(pal::TITLE).ink(p.ink).selectable(true))
         .child(facts);
     if let Some(folder) = folder_line(x) {
-        lines = lines.child(text(folder).key("folder").w_full().font(pal::BODY).color(p.ink2).single_line().truncate_head().selectable(true));
+        lines = lines.child(text(folder).key("folder").w_full().font(pal::BODY).ink(p.ink2).single_line().truncate_head().selectable(true));
     }
     row()
         .key("header")
         .w_full()
         .gap(14.0)
-        .child(lines.child(text(what).key("what").font(pal::BODY).color(p.ink2).single_line().truncate().selectable(true)))
+        .child(lines.child(text(what).key("what").font(pal::BODY).ink(p.ink2).single_line().truncate().selectable(true)))
         .child(view::button("handoff", "Copy handoff line", true, p.bar, p).pr(5.0).child(overlay::keycap_on("c", p.panel, p)).on_press(|s: &mut Desk| {
             let view = s.viewport();
             s.browser.on_key(tokprof_browse::browser::Key::Char('c'), view);
@@ -576,7 +584,7 @@ pub fn cache_band(axis: &Axis, width: f32, p: &Pal) -> El {
         band = band.child(el().key("cold-span").absolute(x0, 1.0).w((xs(axis.now) - x0).max(1.0)).h(BAND_H - 2.0).radius(2.0).fill(p.cold.alpha(0.6)));
     }
     if axis.broken() {
-        band = band.child(text("//").key("axis-break").font(pal::HOURS).color(p.ink2).single_line().absolute(axis.break_at() * width - 5.0, -6.0));
+        band = band.child(text("//").key("axis-break").font(pal::HOURS).ink(p.ink2).single_line().absolute(axis.break_at() * width - 5.0, -6.0));
     }
     band
 }
@@ -591,7 +599,7 @@ pub fn axis_times(marks: Vec<(f32, String, &'static str)>, now_at: f32, p: &Pal)
     for (x0, t, what) in marks {
         let w = pal::text_w(&t, pal::SMALL_STRONG).max(pal::text_w(what, pal::SMALL)) + 4.0;
         let label =
-            |c: El| c.child(text(t.clone()).font(pal::SMALL_STRONG).color(p.ink).single_line()).child(text(what).font(pal::SMALL).color(p.ink2).single_line());
+            |c: El| c.child(text(t.clone()).font(pal::SMALL_STRONG).ink(p.ink).single_line()).child(text(what).font(pal::SMALL).ink(p.ink2).single_line());
         let clear = |a: f32, b: f32| a >= 0.0 && placed.iter().all(|&(pa, pb)| b + 12.0 <= pa || a >= pb + 12.0);
         if clear(x0, x0 + w) {
             out.push(label(col().absolute(x0, 3.0 + BAND_H)));
@@ -630,8 +638,8 @@ pub fn now_el(now: i64, last: i64, width: f32, p: &Pal) -> El {
         .absolute(width - w, 3.0 + BAND_H)
         .w(w)
         .items_end()
-        .child(text(time).font(pal::SMALL_STRONG).color(p.ink).single_line())
-        .child(text(what).font(pal::SMALL).color(p.ink2).single_line())
+        .child(text(time).font(pal::SMALL_STRONG).ink(p.ink).single_line())
+        .child(text(what).font(pal::SMALL).ink(p.ink2).single_line())
 }
 
 /// The height of the cache band under an axis.
@@ -672,7 +680,7 @@ fn request_track(s: &Desk, x: &XRay, cx: &Cx<Desk>, p: &Pal, tall: f32) -> Optio
         let c = if cold { p.cold } else { p.warm };
         let x0 = xs(now);
         if height(n) > tall {
-            track = track.child(text("▲").key("next-clipped").font(pal::HOURS).color(c).single_line().absolute(x0 - 4.0, 19.0));
+            track = track.child(text("▲").key("next-clipped").font(pal::HOURS).ink(c).single_line().absolute(x0 - 4.0, 19.0));
         }
         track = track
             .child(
@@ -685,14 +693,14 @@ fn request_track(s: &Desk, x: &XRay, cx: &Cx<Desk>, p: &Pal, tall: f32) -> Optio
                     .border(1.4, c)
                     .border_dash(3.0, 2.5),
             )
-            .child(text(usd(n)).key("next-value").font(pal::SMALL_STRONG).color(c).single_line().absolute(x0 - 40.0, 0.0));
+            .child(text(usd(n)).key("next-value").font(pal::SMALL_STRONG).ink(c).single_line().absolute(x0 - 40.0, 0.0));
         next_label = Some((x0 - 40.0, label_w(&usd(n))));
     }
     if let Some(dear) = x.points.iter().max_by(|a, b| a.usd.total_cmp(&b.usd)) {
         let t = usd(dear.usd);
         let y = (tall - height(dear.usd)).max(0.0);
         if let Some(at) = dear_label_x(xs(dear.ts_ms), label_w(&t), y, next_label) {
-            track = track.child(text(t).key("dear-value").font(pal::SMALL_STRONG).color(p.ink).single_line().absolute(at, y));
+            track = track.child(text(t).key("dear-value").font(pal::SMALL_STRONG).ink(p.ink).single_line().absolute(at, y));
         }
     }
     // The times under the axis, each where there is room.
@@ -735,7 +743,7 @@ fn next_box(s: &Desk, x: &XRay, p: &Pal) -> El {
         let body = col()
             .w_full()
             .gap(6.0)
-            .children(t.next_usd.map(|n| text(usd(n)).font(pal::KPI).color(p.ink).single_line()))
+            .children(t.next_usd.map(|n| text(usd(n)).font(pal::KPI).ink(p.ink).single_line()))
             .child(note(format!("Compacted at {}; the next request re-builds ~{}.", local_time(t.at_ms, "%H:%M"), tokens(t.estimate_tokens)), p));
         return boxed("next", "Next request", None, body, p);
     }
@@ -756,7 +764,7 @@ fn next_box(s: &Desk, x: &XRay, p: &Pal) -> El {
     };
     let mut body = col().w_full().gap(7.0);
     if let Some(n) = next {
-        body = body.child(text(usd(n)).key("next-cost").font(pal::KPI).color(if cold { p.cold } else { p.warm }).single_line());
+        body = body.child(text(usd(n)).key("next-cost").font(pal::KPI).ink(if cold { p.cold } else { p.warm }).single_line());
     }
     if !line.is_empty() {
         body = body.child(note(line, p));
@@ -767,7 +775,7 @@ fn next_box(s: &Desk, x: &XRay, p: &Pal) -> El {
             row().w_full().gap(8.0).center_y().child(crate::overlay::meter(share, p.neutral, p, 6.0)).child(
                 text(format!("{}{} of {}", if c.approx { "~" } else { "" }, tokens(c.size_tokens as f64), tokens(w as f64)))
                     .font(pal::SMALL_NUM)
-                    .color(p.ink2)
+                    .ink(p.ink2)
                     .single_line(),
             ),
         );
@@ -816,11 +824,11 @@ fn ways_box(x: &XRay, p: &Pal) -> El {
                 .radius(R_ROW)
                 .fill(if best { p.sel } else { Color::TRANSPARENT })
                 .child(
-                    col().grow(1.0).min_w(0.0).gap(1.0).child(text(name).font(pal::STRONG).color(p.ink).single_line()).child(
-                        text(if best { format!("{what}, the cheapest") } else { what.to_string() }).font(pal::SMALL).color(p.ink2).single_line().truncate(),
+                    col().grow(1.0).min_w(0.0).gap(1.0).child(text(name).font(pal::STRONG).ink(p.ink).single_line()).child(
+                        text(if best { format!("{what}, the cheapest") } else { what.to_string() }).font(pal::SMALL).ink(p.ink2).single_line().truncate(),
                     ),
                 )
-                .child(text(usd(*cost)).key("way-cost").font(pal::STRONG_NUM).color(if best { p.warm } else { p.ink }).single_line())
+                .child(text(usd(*cost)).key("way-cost").font(pal::STRONG_NUM).ink(if best { p.warm } else { p.ink }).single_line())
         }));
     boxed("ways", "Ways to continue", None, body, p)
 }
@@ -835,8 +843,8 @@ fn tips(x: &XRay, p: &Pal) -> Option<El> {
         row()
             .w_full()
             .gap(8.0)
-            .child(text("▸").font(pal::BODY).color(p.accent).single_line())
-            .child(text(t.replace('`', "")).font(pal::BODY).color(p.ink).wrap().grow(1.0).min_w(0.0).selectable(true))
+            .child(text("▸").font(pal::BODY).ink(p.accent).single_line())
+            .child(text(t.replace('`', "")).font(pal::BODY).ink(p.ink).wrap().grow(1.0).min_w(0.0).selectable(true))
     }));
     Some(boxed("tips", "Tips", None, body, p))
 }
@@ -880,7 +888,7 @@ pub fn summary_column(s: &Desk, x: &XRay, cx: &Cx<Desk>, p: &Pal) -> Vec<El> {
             .w_full()
             .wrap()
             .font(pal::SMALL)
-            .color(p.ink3),
+            .ink(p.ink3),
     );
     out
 }
@@ -895,27 +903,27 @@ fn narrow_header(s: &Desk, x: &XRay, p: &Pal) -> El {
         .w_full()
         .gap(10.0)
         .center_y()
-        .child(row().gap(6.0).center_y().child(dot(agent, 7.0)).child(text(x.agent.name().to_string()).font(pal::STRONG).color(agent).single_line()))
-        .child(text(x.project.clone()).font(pal::STRONG).color(p.ink).single_line().truncate_head().shrink().min_w(0.0))
-        .child(text(x.short_id.clone()).font(pal::BODY_NUM).color(p.ink2).single_line().selectable(true));
+        .child(row().gap(6.0).center_y().child(dot(agent, 7.0)).child(text(x.agent.name().to_string()).font(pal::STRONG).ink(agent).single_line()))
+        .child(text(x.project.clone()).font(pal::STRONG).ink(p.ink).single_line().truncate_head().shrink().min_w(0.0))
+        .child(text(x.short_id.clone()).font(pal::BODY_NUM).ink(p.ink2).single_line().selectable(true));
     let mut lines = col()
         .key("header")
         .w_full()
         .gap(5.0)
-        .child(text(title).key("title").w_full().wrap().max_lines(3).font(pal::DAY).color(p.ink).selectable(true))
+        .child(text(title).key("title").w_full().wrap().max_lines(3).font(pal::DAY).ink(p.ink).selectable(true))
         .child(facts);
     if let Some(folder) = folder_line(x) {
-        lines = lines.child(text(folder).key("folder").w_full().font(pal::BODY).color(p.ink2).single_line().truncate_head().selectable(true));
+        lines = lines.child(text(folder).key("folder").w_full().font(pal::BODY).ink(p.ink2).single_line().truncate_head().selectable(true));
     }
     if !x.models.is_empty() {
         let models = x.models.iter().map(|(m, n)| format!("{m} ×{n}")).collect::<Vec<_>>().join(", ");
-        lines = lines.child(text(models).key("models").w_full().wrap().font(pal::BODY).color(p.ink2));
+        lines = lines.child(text(models).key("models").w_full().wrap().font(pal::BODY).ink(p.ink2));
     }
     let mut what = count(x.requests, "request", "requests");
     if let Some((a, b)) = x.span_ms {
         what = format!("{} to {}, {}; {what}", local_time(a, "%m-%d %H:%M"), local_time(b, "%H:%M"), human_duration((b - a) as f64 / 1000.0));
     }
-    lines.child(text(what).key("what").w_full().wrap().font(pal::BODY).color(p.ink2).selectable(true))
+    lines.child(text(what).key("what").w_full().wrap().font(pal::BODY).ink(p.ink2).selectable(true))
 }
 
 /// The cache of the selected session, as its row counts it: its cold returns, and its avoidable
@@ -923,14 +931,14 @@ fn narrow_header(s: &Desk, x: &XRay, p: &Pal) -> El {
 fn cache_line(s: &Desk, p: &Pal) -> Option<El> {
     let g = s.browser.selected().and_then(|r| s.browser.glance(r))?;
     let returns = match g.cold_returns {
-        0 => text("No cold returns").key("cache-returns").font(pal::STRONG).color(p.ink2).single_line(),
-        n => text(count(n, "cold return", "cold returns")).key("cache-returns").font(pal::STRONG).color(p.cold).single_line(),
+        0 => text("No cold returns").key("cache-returns").font(pal::STRONG).ink(p.ink2).single_line(),
+        n => text(count(n, "cold return", "cold returns")).key("cache-returns").font(pal::STRONG).ink(p.cold).single_line(),
     };
     let avoidable = if g.avoidable >= 0.005 {
         let share = if g.cost > 0.0 { format!(" ({:.1}% of its cost)", 100.0 * g.avoidable / g.cost) } else { String::new() };
-        text(format!("{} avoidable on cache misses{share}", usd(g.avoidable))).key("cache-avoidable").w_full().wrap().font(pal::BODY).color(p.cold)
+        text(format!("{} avoidable on cache misses{share}", usd(g.avoidable))).key("cache-avoidable").w_full().wrap().font(pal::BODY).ink(p.cold)
     } else {
-        text("Nothing avoidable on cache misses").key("cache-avoidable").w_full().wrap().font(pal::BODY).color(p.ink2)
+        text("Nothing avoidable on cache misses").key("cache-avoidable").w_full().wrap().font(pal::BODY).ink(p.ink2)
     };
     Some(boxed("cache-line", "Cache", None, col().w_full().gap(5.0).child(returns).child(avoidable), p))
 }
@@ -1145,7 +1153,7 @@ fn cache(x: &XRay, p: &Pal) -> Vec<El> {
         Column("chain", 120.0, false),
     ];
     let color = if misses.is_empty() { p.ink } else { p.cold };
-    let body = col().w_full().gap(8.0).child(text(head).w_full().wrap().font(pal::STRONG).color(color).selectable(true)).child(table_dropping(
+    let body = col().w_full().gap(8.0).child(text(head).w_full().wrap().font(pal::STRONG).ink(color).selectable(true)).child(table_dropping(
         &cols,
         rows,
         &["chain"],

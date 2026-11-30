@@ -12,6 +12,7 @@ use std::sync::Arc;
 
 use rune::{Color, Cx, El, GrowthSpec, Key as RuneKey, KeyEvent, PopupMenu, ScrollSpec, Tx, col, el, row, spacer};
 
+use crate::masked::Ink;
 use crate::masked::text;
 use tokprof_browse::browser::{Key, QuickFilters, Sort, now_ms};
 use tokprof_core::calendar::SessionDays;
@@ -449,7 +450,7 @@ pub fn bar_button(s: &Desk, p: &Pal) -> El {
         .label("Sessions")
         .checked(on)
         .on_press_tx(|s: &mut Desk, tx| show(s, tx))
-        .child(text("Sessions").font(pal::STRONG).color(if on { p.on_accent } else { p.ink }).single_line())
+        .child(text("Sessions").font(pal::STRONG).ink(if on { p.on_accent } else { p.ink }).single_line())
 }
 
 /// Shows Sessions with the selected row on the screen, as ⌘0 and the button do.
@@ -480,8 +481,8 @@ pub fn bar_controls(s: &Desk, p: &Pal) -> Vec<El> {
         since = format!("since {} · {since}", local_time(first, fmt));
     }
     vec![
-        text("All sessions").key("all-sessions").font(pal::DAY).color(p.ink).single_line().pl(4.0),
-        text(since).key("all-since").font(pal::BODY).color(p.ink2).single_line().truncate().shrink().min_w(0.0),
+        text("All sessions").key("all-sessions").font(pal::DAY).ink(p.ink).single_line().pl(4.0),
+        text(since).key("all-since").font(pal::BODY).ink(p.ink2).single_line().truncate().shrink().min_w(0.0),
         view::button("today", "Today", true, p.panel, p).on_press_tx(|s: &mut Desk, tx| today(s, tx)),
     ]
 }
@@ -552,11 +553,11 @@ fn pill_named(key: String, label: &str, named: bool, count: Option<usize>, agent
         pill = pill.help(label.to_string());
     } else {
         pill = pill.child(
-            text(label.to_string()).key("pill-label").font(if on { pal::STRONG } else { pal::BODY }).color(if on { p.on_accent } else { p.ink }).single_line(),
+            text(label.to_string()).key("pill-label").font(if on { pal::STRONG } else { pal::BODY }).ink(if on { p.on_accent } else { p.ink }).single_line(),
         );
     }
     if let Some(n) = count {
-        pill = pill.child(text(int(n as u64)).key("pill-count").font(pal::SMALL_NUM).color(if on { p.on_accent.alpha(0.8) } else { p.ink3 }).single_line());
+        pill = pill.child(text(int(n as u64)).key("pill-count").font(pal::SMALL_NUM).ink(if on { p.on_accent.alpha(0.8) } else { p.ink3 }).single_line());
     }
     pill
 }
@@ -659,7 +660,7 @@ fn toolbar(s: &Desk, p: &Pal) -> El {
     } else {
         format!("one list, by {}", b.sort_order().name())
     };
-    bar.child(spacer().grow(1.0)).child(text(what).key("sessions-note").font(pal::SMALL).color(p.ink3).single_line().truncate().shrink().min_w(0.0))
+    bar.child(spacer().grow(1.0)).child(text(what).key("sessions-note").font(pal::SMALL).ink(p.ink3).single_line().truncate().shrink().min_w(0.0))
 }
 
 /// The project picker: `Project: any`, or the project picked; a click opens the projects of the
@@ -694,13 +695,13 @@ fn picker(s: &Desk, p: &Pal) -> El {
             text(label)
                 .key("picker-label")
                 .font(if on { pal::STRONG } else { pal::BODY })
-                .color(if on { p.on_accent } else { p.ink })
+                .ink(if on { p.on_accent } else { p.ink })
                 .single_line()
                 .truncate()
                 .shrink()
                 .min_w(0.0),
         )
-        .child(text("▾").font(pal::SMALL).color(if on { p.on_accent } else { p.ink3 }).single_line())
+        .child(text("▾").font(pal::SMALL).ink(if on { p.on_accent } else { p.ink3 }).single_line())
 }
 
 /// The picker's menu: `any`, then each project by its name with its count, by its path where
@@ -815,7 +816,7 @@ fn header_row(s: &Desk, cols: &[(Col, f32)], p: &Pal) -> El {
                 tx.scroll_to_y(TABLE, 0.0);
                 reveal(s, tx);
             })
-            .child(text(label).key("head-text").font(pal::SMALL_STRONG).color(color).single_line().truncate().min_w(0.0));
+            .child(text(label).key("head-text").font(pal::SMALL_STRONG).ink(color).single_line().truncate().min_w(0.0));
         cell(c, w, if c == Col::Model { head.pl(MODEL_PAD) } else { head })
     }))
 }
@@ -839,7 +840,7 @@ fn slot_el(s: &Desk, i: usize) -> El {
         Some(Slot::Row(r)) if r < s.browser.len() => session_row(s, r, &layout, &p),
         Some(Slot::Day(date)) => day_header(date, layout.today, layout.headers.get(&date).copied().unwrap_or_default(), &p),
         Some(Slot::Label(label)) => {
-            row().w_full().h(ROW).px(PAD + 2.0).center_y().fill(p.bg).child(text(label).key("group-label").font(pal::SMALL_STRONG).color(p.ink2).single_line())
+            row().w_full().h(ROW).px(PAD + 2.0).center_y().fill(p.bg).child(text(label).key("group-label").font(pal::SMALL_STRONG).ink(p.ink2).single_line())
         }
         Some(Slot::Project(g)) => match layout.groups.get(g) {
             Some(group) => project_row(s, group, &layout, &p),
@@ -873,10 +874,10 @@ fn day_header(date: i64, today: i64, h: Header, p: &Pal) -> El {
             reports::open_day(s, date, tx);
             s.deselect(tx);
         })
-        .child(text(label).key("day-label").font(pal::SMALL_STRONG).color(p.ink2).single_line())
-        .children(near.then(|| text(local_time(noon, "%a %-d %b")).key("day-date").font(pal::SMALL).color(p.ink3).single_line()))
+        .child(text(label).key("day-label").font(pal::SMALL_STRONG).ink(p.ink2).single_line())
+        .children(near.then(|| text(local_time(noon, "%a %-d %b")).key("day-date").font(pal::SMALL).ink(p.ink3).single_line()))
         .child(spacer().grow(1.0))
-        .child(text(total).key("day-total").font(pal::SMALL_NUM).color(p.ink3).single_line())
+        .child(text(total).key("day-total").font(pal::SMALL_NUM).ink(p.ink3).single_line())
 }
 
 /// A project's cell: its name as the lanes label it, cut at its end where it does not fit.
@@ -886,7 +887,7 @@ fn project_text(project: &str, p: &Pal) -> El {
 
 /// A text of a cell: in `font` and `color`, cut at its end where it does not fit.
 fn t(key: &'static str, s: impl Into<String>, font: rune::TextStyle, color: Color) -> El {
-    text(s.into()).key(key).font(font).color(color).single_line().truncate().min_w(0.0)
+    text(s.into()).key(key).font(font).ink(color).single_line().truncate().min_w(0.0)
 }
 
 /// A session's row. Its handlers find the session by its id: the row may hold another one by
@@ -1037,7 +1038,7 @@ fn footer(s: &Desk, cols: &[(Col, f32)], p: &Pal) -> El {
         cols.iter().filter(|c| !matches!(c.0, Col::Last | Col::Agent | Col::Project)).map(|&(c, w)| {
             let content = match c {
                 // `Total` and the set take the room of the columns left of the numbers.
-                Col::Title => row().w_full().gap(10.0).center_y().child(text("Total").key("foot-label").font(pal::BODY).color(p.ink3).single_line()).child(t(
+                Col::Title => row().w_full().gap(10.0).center_y().child(text("Total").key("foot-label").font(pal::BODY).ink(p.ink3).single_line()).child(t(
                     "foot-title",
                     what.clone(),
                     pal::STRONG,
@@ -1112,6 +1113,8 @@ pub fn kept_by(s: &Desk) -> String {
 /// The inspector: `Open in Day`, `Copy handoff line` and close on top, the selected session's
 /// Summary in one column under them.
 fn inspector(s: &Desk, cx: &Cx<Desk>, p: &Pal) -> El {
+    // Masks in running text are drawn blurred by the scrolling pane, or by the inspector.
+    let around = crate::masked::layer("sessions-inspector");
     let keys = s.sessions.keys_inspector && !s.browser.editing();
     let open = row()
         .key("open-in-day")
@@ -1131,7 +1134,7 @@ fn inspector(s: &Desk, cx: &Cx<Desk>, p: &Pal) -> El {
                 open_in_day(s, &id, tx);
             }
         })
-        .child(text("Open in Day").font(pal::STRONG).color(p.on_accent).single_line())
+        .child(text("Open in Day").font(pal::STRONG).ink(p.on_accent).single_line())
         .child(overlay::keycap_on("⏎", p.accent, p));
     let handoff = view::button("handoff", "Copy handoff line", true, p.bar, p).pr(5.0).child(overlay::keycap_on("c", p.panel, p)).on_press(|s: &mut Desk| {
         let view = s.viewport();
@@ -1153,12 +1156,13 @@ fn inspector(s: &Desk, cx: &Cx<Desk>, p: &Pal) -> El {
         .child(overlay::keycap_on("esc", p.panel, p));
     let head =
         row().key("inspector-head").w_full().h(view::HEAD_H).px(12.0).gap(8.0).center_y().child(open).child(handoff).child(spacer().grow(1.0)).child(close);
+    let masks = crate::masked::layer("sessions-pane-body");
     let body = match s.browser.xray() {
         Some(x) => crate::inspector::summary_column(s, x, cx, p),
         None => vec![match s.browser.report() {
-            tokprof_browse::browser::Pane::Text(t) => text(t.text.clone()).w_full().wrap().font(pal::BODY).color(p.ink2),
-            tokprof_browse::browser::Pane::Computing(n) => text(n).key("computing").w_full().wrap().font(pal::BODY).color(p.ink2),
-            tokprof_browse::browser::Pane::Empty(n) => text(n).w_full().wrap().font(pal::BODY).color(p.ink2),
+            tokprof_browse::browser::Pane::Text(t) => text(t.text.clone()).w_full().wrap().font(pal::BODY).ink(p.ink2),
+            tokprof_browse::browser::Pane::Computing(n) => text(n).key("computing").w_full().wrap().font(pal::BODY).ink(p.ink2),
+            tokprof_browse::browser::Pane::Empty(n) => text(n).w_full().wrap().font(pal::BODY).ink(p.ink2),
         }],
     };
     let offset = s.sessions.pane_offset.clone();
@@ -1169,9 +1173,9 @@ fn inspector(s: &Desk, cx: &Cx<Desk>, p: &Pal) -> El {
         .min_h(0.0)
         .scroll(ScrollSpec { stick_bottom: false })
         .on_scroll_offset(move |at| offset.set(at.offset[1]))
-        .child(col().key("sessions-pane-body").w_full().px(14.0).pt(12.0).pb(24.0).gap(12.0).children(body));
+        .child(masks.over(col().key("sessions-pane-body").w_full().px(14.0).pt(12.0).pb(24.0).gap(12.0).children(body), p.ink2));
     let pane = overlay::ring_at(pane, keys, -2.0, p);
-    col()
+    let inspector = col()
         .key("sessions-inspector")
         .w(INSPECTOR_W)
         .h_full()
@@ -1179,7 +1183,8 @@ fn inspector(s: &Desk, cx: &Cx<Desk>, p: &Pal) -> El {
         .on_press(|s: &mut Desk| s.sessions.keys_inspector = true)
         .child(head)
         .child(el().w_full().h(1.0).fill(p.line))
-        .child(pane)
+        .child(pane);
+    around.over(inspector, p.ink2)
 }
 
 /// Selects a session's row, as a click does: the inspector opens on its Summary from the top, and

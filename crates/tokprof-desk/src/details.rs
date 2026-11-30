@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use rune::{Color, Cx, El, Key as RuneKey, KeyEvent, ScrollSpec, Span, Tx, col, el, row, spacer};
 
+use crate::masked::Ink;
 use crate::masked::{rich, text};
 use tokprof_browse::browser::now_ms;
 use tokprof_core::calendar::{SessionKey, Spend, day_bounds, spend_between};
@@ -256,6 +257,8 @@ pub fn version(s: &Desk, cx: &Cx<Desk>, theme: &str) -> u64 {
 
 /// The day summary: its head, and under it in a pane that scrolls the cards and the lists.
 pub fn summary(s: &Desk, cx: &Cx<Desk>, p: &Pal) -> El {
+    // Masks in running text are drawn blurred by the scrolling pane, or by the summary.
+    let around = crate::masked::layer("day-summary");
     let b = &s.browser;
     let keys = has_keys(s);
     let width = view::window_size(s, cx).0;
@@ -266,19 +269,20 @@ pub fn summary(s: &Desk, cx: &Cx<Desk>, p: &Pal) -> El {
         .px(PAD)
         .gap(10.0)
         .center_y()
-        .child(text("The day").key("day-title").font(pal::HEAD).color(if keys { p.accent } else { p.ink }).single_line())
-        .child(text(local_time(b.day_noon(), "%A, %-d %B")).key("day-date").font(pal::BODY).color(p.ink2).single_line())
+        .child(text("The day").key("day-title").font(pal::HEAD).ink(if keys { p.accent } else { p.ink }).single_line())
+        .child(text(local_time(b.day_noon(), "%A, %-d %B")).key("day-date").font(pal::BODY).ink(p.ink2).single_line())
         .child(spacer().grow(1.0))
         .child(
             text("Click a lane, or press ↓ in the lanes, to see a session")
                 .key("day-hint")
                 .font(pal::SMALL)
-                .color(p.ink3)
+                .ink(p.ink3)
                 .single_line()
                 .truncate()
                 .shrink()
                 .min_w(0.0),
         );
+    let masks = crate::masked::layer("day-body");
     let body = match b.day_parts() {
         Some(parts) => {
             let spend = day_spend(s);
@@ -304,7 +308,7 @@ pub fn summary(s: &Desk, cx: &Cx<Desk>, p: &Pal) -> El {
                 .child(right);
             vec![cards(s, parts, spend.as_ref(), width, p), lists]
         }
-        None => vec![text(format!("computing the day of {}…", local_time(b.day_noon(), "%Y-%m-%d"))).key("day-computing").font(pal::BODY).color(p.ink2)],
+        None => vec![text(format!("computing the day of {}…", local_time(b.day_noon(), "%Y-%m-%d"))).key("day-computing").font(pal::BODY).ink(p.ink2)],
     };
     let offset = s.pane_offset.clone();
     let pane = col()
@@ -315,8 +319,8 @@ pub fn summary(s: &Desk, cx: &Cx<Desk>, p: &Pal) -> El {
         .scroll(ScrollSpec { stick_bottom: false })
         .on_scroll_offset(move |at| offset.set(at.offset[1]))
         .on_layout(|s: &mut Desk, r| s.pane_height = r[3])
-        .child(col().key("day-body").w_full().px(PAD).pt(14.0).pb(26.0).gap(16.0).children(body));
-    col()
+        .child(masks.over(col().key("day-body").w_full().px(PAD).pt(14.0).pb(26.0).gap(16.0).children(body), p.ink2));
+    let summary = col()
         .key("day-summary")
         .w_full()
         .grow(1.0)
@@ -324,24 +328,25 @@ pub fn summary(s: &Desk, cx: &Cx<Desk>, p: &Pal) -> El {
         .on_press(|s: &mut Desk| s.pane = Focus::Inspector)
         .child(head)
         .child(el().w_full().h(1.0).fill(p.line))
-        .child(pane)
+        .child(pane);
+    around.over(summary, p.ink2)
 }
 
 /// A card: its label with a note at its right, the large number, and what follows it.
 fn card(key: &'static str, label: &str, aside: Option<String>, big: El, body: Vec<El>, w: f32, p: &Pal) -> El {
-    let mut head = row().w_full().gap(6.0).center_y().child(text(label.to_string()).key("card-label").font(pal::SMALL_STRONG).color(p.ink2).single_line());
+    let mut head = row().w_full().gap(6.0).center_y().child(text(label.to_string()).key("card-label").font(pal::SMALL_STRONG).ink(p.ink2).single_line());
     if let Some(a) = aside {
-        head = head.child(spacer().grow(1.0)).child(text(a).key("card-aside").font(pal::SMALL).color(p.ink3).single_line().truncate().shrink().min_w(0.0));
+        head = head.child(spacer().grow(1.0)).child(text(a).key("card-aside").font(pal::SMALL).ink(p.ink3).single_line().truncate().shrink().min_w(0.0));
     }
     col().key(key).w(w).min_w(0.0).px(12.0).py(10.0).gap(4.0).radius(R_TILE).fill(p.bar).child(head).child(big).children(body)
 }
 
 fn big(t: impl Into<String>, color: Color) -> El {
-    text(t.into()).key("card-value").font(pal::CARD).color(color).single_line()
+    text(t.into()).key("card-value").font(pal::CARD).ink(color).single_line()
 }
 
 fn small(t: impl Into<String>, p: &Pal) -> El {
-    text(t.into()).key("card-text").w_full().wrap().font(pal::SMALL).color(p.ink2).selectable(true)
+    text(t.into()).key("card-text").w_full().wrap().font(pal::SMALL).ink(p.ink2).selectable(true)
 }
 
 /// The six cards, six in a row, or three in a row in a window narrower than 1,200 points.
@@ -370,7 +375,7 @@ fn cards(s: &Desk, parts: &tokprof_browse::render_rhythm::DayParts, spend: Optio
                 }
                 at += run.len();
             }
-            rich(rest.clone(), spans).key("card-text").w_full().font(pal::SMALL).color(p.ink2).selectable(true)
+            rich(rest.clone(), spans).key("card-text").w_full().font(pal::SMALL).ink(p.ink2).selectable(true)
         } else {
             small(rest.clone(), p)
         };
@@ -395,7 +400,7 @@ fn spend_card(s: &Desk, spend: Option<&Result<Arc<DaySpend>, String>>, w: f32, p
                     Some(at) => format!("vs {} by {} yesterday", usd(before), local_time(at, "%H:%M")),
                     None => format!("vs {} the day before", usd(before)),
                 };
-                body.push(text(line).key("spend-before").font(pal::SMALL).color(p.ink2).single_line().truncate().min_w(0.0));
+                body.push(text(line).key("spend-before").font(pal::SMALL).ink(p.ink2).single_line().truncate().min_w(0.0));
             }
             let bars = hour_bars(&d.day.hours);
             if !bars.is_empty() {
@@ -410,7 +415,7 @@ fn spend_card(s: &Desk, spend: Option<&Result<Arc<DaySpend>, String>>, w: f32, p
         None => "…".to_string(),
     };
     if s.calendar.client_ignored {
-        body.push(text("every client: the day store has no client").key("spend-client").font(pal::SMALL).color(p.ink3).single_line().truncate().min_w(0.0));
+        body.push(text("every client: the day store has no client").key("spend-client").font(pal::SMALL).ink(p.ink3).single_line().truncate().min_w(0.0));
     }
     card("card-spend", "Spend", Some("by hour".into()), big(value, p.ink), body, w, p)
 }
@@ -429,18 +434,18 @@ fn hour_chart(bars: &[(i64, f64)], w: f32, p: &Pal) -> El {
         let bar = el().key(format!("hour-{}", local_time(at, "%H"))).w_full().h(h).radius(2.0).fill(p.read);
         cols = cols.child(col().grow(1.0).min_w(0.0).h(H).justify_end().help(name).child(bar));
         let label = if i % every == 0 { local_time(at, "%-H") } else { String::new() };
-        labels = labels.child(row().grow(1.0).min_w(0.0).center().child(text(label).font(pal::HOURS).color(p.ink3).single_line()));
+        labels = labels.child(row().grow(1.0).min_w(0.0).center().child(text(label).font(pal::HOURS).ink(p.ink3).single_line()));
     }
     col().w_full().pt(4.0).gap(2.0).child(cols).child(labels)
 }
 
 /// A list of the summary: its title with a note at its right, over a soft group of rows.
 fn section(key: &'static str, title: &str, aside: Option<&str>, rows: Vec<El>, p: &Pal) -> El {
-    let mut head = row().w_full().gap(8.0).center_y().child(text(title.to_string()).key("list-title").font(pal::HEAD).color(p.ink2).single_line());
+    let mut head = row().w_full().gap(8.0).center_y().child(text(title.to_string()).key("list-title").font(pal::HEAD).ink(p.ink2).single_line());
     if let Some(a) = aside {
         head = head
             .child(spacer().grow(1.0))
-            .child(text(a.to_string()).key("list-aside").font(pal::SMALL).color(p.ink3).single_line().truncate().shrink().min_w(0.0));
+            .child(text(a.to_string()).key("list-aside").font(pal::SMALL).ink(p.ink3).single_line().truncate().shrink().min_w(0.0));
     }
     let group = col().w_full().min_w(0.0).px(6.0).py(6.0).gap(1.0).radius(R_GROUP).fill(p.bar).children(rows);
     col().key(key).w_full().gap(8.0).child(head).child(group)
@@ -478,8 +483,8 @@ fn who(s: &Desk, session: Option<&str>, project: Option<&str>, id: &str, p: &Pal
     };
     vec![
         dot(color, 7.0).key("agent"),
-        text(head).key("project").font(pal::STRONG).color(p.ink).single_line().truncate().max_w(140.0),
-        text(rest).key("title").font(pal::BODY).color(p.ink2).single_line().truncate().grow(1.0).shrink().min_w(0.0),
+        text(head).key("project").font(pal::STRONG).ink(p.ink).single_line().truncate().max_w(140.0),
+        text(rest).key("title").font(pal::BODY).ink(p.ink2).single_line().truncate().grow(1.0).shrink().min_w(0.0),
     ]
 }
 
@@ -496,7 +501,7 @@ fn top_box(s: &Desk, spend: Option<&Result<Arc<DaySpend>, String>>, first: usize
                 "day-top",
                 "Top sessions of the day",
                 aside,
-                vec![text(e.clone()).key("top-reading").w_full().wrap().font(pal::BODY).color(p.ink2).padding(8.0)],
+                vec![text(e.clone()).key("top-reading").w_full().wrap().font(pal::BODY).ink(p.ink2).padding(8.0)],
                 p,
             );
         }
@@ -508,7 +513,7 @@ fn top_box(s: &Desk, spend: Option<&Result<Arc<DaySpend>, String>>, first: usize
             "day-top",
             "Top sessions of the day",
             aside,
-            vec![text("No spend this day.").key("top-none").font(pal::BODY).color(p.ink2).padding(8.0)],
+            vec![text("No spend this day.").key("top-none").font(pal::BODY).ink(p.ink2).padding(8.0)],
             p,
         );
     }
@@ -527,7 +532,7 @@ fn top_box(s: &Desk, spend: Option<&Result<Arc<DaySpend>, String>>, first: usize
             line_row(format!("top-{i}"), first + i, id.clone(), ring, p)
                 .children(who(s, id.as_deref(), project, main, p))
                 .child(overlay::meter(v / max, p.read, p, 6.0).key("top-bar").w(bar_w).min_w(bar_w).grow(0.0))
-                .child(row().w(64.0).justify_end().child(text(usd(*v)).key("top-spend").font(pal::STRONG_NUM).color(p.ink).single_line()))
+                .child(row().w(64.0).justify_end().child(text(usd(*v)).key("top-spend").font(pal::STRONG_NUM).ink(p.ink).single_line()))
                 .child(row().w(72.0).justify_end().child(next)),
         );
     }
@@ -542,9 +547,9 @@ fn top_box(s: &Desk, spend: Option<&Result<Arc<DaySpend>, String>>, first: usize
                 .px(8.0)
                 .gap(8.0)
                 .center_y()
-                .child(text(count(n as u64, "more session", "more sessions")).key("top-more-text").font(pal::BODY).color(p.ink3).single_line())
+                .child(text(count(n as u64, "more session", "more sessions")).key("top-more-text").font(pal::BODY).ink(p.ink3).single_line())
                 .child(spacer().grow(1.0))
-                .child(row().w(64.0).justify_end().child(text(usd(rest)).key("top-more-spend").font(pal::BODY_NUM).color(p.ink3).single_line()))
+                .child(row().w(64.0).justify_end().child(text(usd(rest)).key("top-more-spend").font(pal::BODY_NUM).ink(p.ink3).single_line()))
                 .child(el().w(72.0)),
         );
     }
@@ -561,7 +566,7 @@ fn returns_box(s: &Desk, parts: &tokprof_browse::render_rhythm::DayParts, first:
             "day-returns",
             "Cold returns of the day",
             aside,
-            vec![text("No cold returns.").key("returns-none").font(pal::BODY).color(p.ink2).padding(8.0)],
+            vec![text("No cold returns.").key("returns-none").font(pal::BODY).ink(p.ink2).padding(8.0)],
             p,
         );
     }
@@ -573,11 +578,11 @@ fn returns_box(s: &Desk, parts: &tokprof_browse::render_rhythm::DayParts, first:
         .map(|(i, c)| {
             let id = b.row_of(&c.session).map(|r| b.session(r).to_string());
             line_row(format!("return-{i}"), first + i, id.clone(), ring, p)
-                .child(text(local_time(c.ts_ms, "%H:%M")).key("return-time").font(pal::STRONG_NUM).color(p.ink).single_line().w(38.0))
+                .child(text(local_time(c.ts_ms, "%H:%M")).key("return-time").font(pal::STRONG_NUM).ink(p.ink).single_line().w(38.0))
                 .children(who(s, id.as_deref(), None, &c.session, p))
-                .child(text(format!("after {}", rhythm::duration(c.pause_ms))).key("return-pause").font(pal::SMALL).color(p.ink3).single_line().w(after_w))
-                .child(row().w(52.0).justify_end().child(text(usd(c.usd)).key("return-cost").font(pal::BODY_NUM).color(p.ink).single_line()))
-                .child(row().w(52.0).justify_end().child(text(usd(c.premium_usd)).key("return-avoidable").font(pal::STRONG_NUM).color(p.cold).single_line()))
+                .child(text(format!("after {}", rhythm::duration(c.pause_ms))).key("return-pause").font(pal::SMALL).ink(p.ink3).single_line().w(after_w))
+                .child(row().w(52.0).justify_end().child(text(usd(c.usd)).key("return-cost").font(pal::BODY_NUM).ink(p.ink).single_line()))
+                .child(row().w(52.0).justify_end().child(text(usd(c.premium_usd)).key("return-avoidable").font(pal::STRONG_NUM).ink(p.cold).single_line()))
         })
         .collect();
     section("day-returns", "Cold returns of the day", aside, rows, p)
@@ -602,7 +607,7 @@ fn waiting_box(s: &Desk, first: usize, ring: Option<usize>, p: &Pal) -> El {
             "day-waiting",
             "Waiting for you now",
             None,
-            vec![text("Nobody waits for you").key("waiting-none").font(pal::BODY).color(p.ink2).padding(8.0)],
+            vec![text("Nobody waits for you").key("waiting-none").font(pal::BODY).ink(p.ink2).padding(8.0)],
             p,
         );
     }
@@ -615,7 +620,7 @@ fn waiting_box(s: &Desk, first: usize, ring: Option<usize>, p: &Pal) -> El {
                 text(format!("since {}, {}", local_time(since, "%H:%M"), wait_text(now - since)))
                     .key("waiting-since")
                     .font(pal::SMALL_NUM)
-                    .color(p.ink3)
+                    .ink(p.ink3)
                     .single_line(),
             )
         })

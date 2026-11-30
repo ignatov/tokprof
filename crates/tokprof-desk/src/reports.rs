@@ -11,6 +11,7 @@ use std::sync::Arc;
 
 use rune::{Color, Cx, El, Key as RuneKey, KeyEvent, ScrollSpec, Span, TextStyle, Tx, col, el, row, spacer};
 
+use crate::masked::Ink;
 use crate::masked::{rich, text};
 use tokprof_browse::browser::{Key as BrowserKey, now_ms};
 use tokprof_browse::period::{Key, Periods};
@@ -730,11 +731,11 @@ const BAR_GAP: f32 = 10.0;
 pub fn bar_controls(s: &Desk, cx: &Cx<Desk>, p: &Pal) -> Vec<El> {
     let period = s.reports.period();
     let current = is_current(s);
-    let mut name = row().gap(6.0).center_y().child(text(period.name()).key("period-name").font(pal::DAY).color(p.ink).single_line());
+    let mut name = row().gap(6.0).center_y().child(text(period.name()).key("period-name").font(pal::DAY).ink(p.ink).single_line());
     let k = s.reports.key();
     let again = (s.reports.data.reading(&k) && s.reports.report().is_some()) || (s.reports.sums.summing(&k) && s.reports.sums().is_some());
     if again {
-        name = name.child(text("updating…").key("period-updating").font(pal::SMALL).color(p.ink3).single_line());
+        name = name.child(text("updating…").key("period-updating").font(pal::SMALL).ink(p.ink3).single_line());
     }
     let mut out = vec![
         view::step_button("period-back", "‹", "The period before", can_go_back(s), p).on_press_tx(|s: &mut Desk, tx| step(s, true, tx)),
@@ -746,7 +747,7 @@ pub fn bar_controls(s: &Desk, cx: &Cx<Desk>, p: &Pal) -> Vec<El> {
     let right = if s.status_shown() { cx.layout_with("status", |r| r[0].round()) } else { cx.layout_with("prices", |r| r[0].round()) };
     let room = today.zip(right).map(|(a, b)| b - a - 3.0 * BAR_GAP);
     if let Some(t) = fitting_span(s, room) {
-        out.push(text(t).key("period-span").font(pal::BODY).color(p.ink2).single_line().truncate().shrink().min_w(0.0));
+        out.push(text(t).key("period-span").font(pal::BODY).ink(p.ink2).single_line().truncate().shrink().min_w(0.0));
     }
     out
 }
@@ -843,7 +844,11 @@ pub fn view(s: &Desk, cx: &Cx<Desk>, p: &Pal) -> El {
     col().key(PANE).w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec { stick_bottom: false }).child(rune::memo(
         "reports-body",
         view::hash_of((version, s.prices_hidden())),
-        || body(s, p, window_w),
+        || {
+            // The memo keys the body by its id; masks in running text are drawn blurred over it.
+            let masks = crate::masked::layer("reports-body");
+            masks.over(body(s, p, window_w), p.ink2)
+        },
     ))
 }
 
@@ -885,7 +890,7 @@ fn body(s: &Desk, p: &Pal, window_w: f32) -> El {
                 .w_full()
                 .wrap()
                 .font(pal::BODY)
-                .color(p.ink2)
+                .ink(p.ink2)
                 .padding(18.0)
                 .radius(R_GROUP)
                 .fill(p.bar),
@@ -971,15 +976,15 @@ fn band_head(s: &Desk, p: &Pal) -> El {
         .w_full()
         .gap(16.0)
         .items_end()
-        .child(text(title).key("rep-title").font(HEADLINE).color(p.ink).single_line().truncate().shrink().min_w(0.0))
+        .child(text(title).key("rep-title").font(HEADLINE).ink(p.ink).single_line().truncate().shrink().min_w(0.0))
         .child(spacer().grow(1.0))
-        .child(text(note).key("rep-vs").font(pal::BODY).color(p.ink2).single_line().truncate().shrink().min_w(0.0).pb(2.0))
+        .child(text(note).key("rep-vs").font(pal::BODY).ink(p.ink2).single_line().truncate().shrink().min_w(0.0).pb(2.0))
 }
 
 /// The quiet lines under the title: `--client`, the filter, and the match by title only.
 fn notes(s: &Desk, p: &Pal) -> Vec<El> {
     let mut out = Vec::new();
-    let line = |key: &'static str, t: String, c: Color| text(t).key(key).w_full().wrap().font(pal::SMALL).color(c);
+    let line = |key: &'static str, t: String, c: Color| text(t).key(key).w_full().wrap().font(pal::SMALL).ink(c);
     // Year says it under its pills.
     if s.reports.client_ignored && s.reports.mode != Mode::Year {
         out.push(line("rep-client", "the key numbers and charts count every client: the day store has no client".into(), p.ink3));
@@ -1015,7 +1020,7 @@ fn waiting_line(key: &'static str, t: String, share: Option<f64>, p: &Pal) -> El
         .gap(12.0)
         .radius(R_GROUP)
         .fill(p.bar)
-        .child(text(t).key("rep-progress").font(pal::BODY_NUM).color(p.ink2).single_line().truncate().min_w(0.0));
+        .child(text(t).key("rep-progress").font(pal::BODY_NUM).ink(p.ink2).single_line().truncate().min_w(0.0));
     if let Some(share) = share {
         c = c.child(row().w(320.0).child(overlay::meter(share, p.accent, p, 6.0)));
     }
@@ -1031,9 +1036,9 @@ pub fn card(part: Option<Part>, title: &str, aside: Option<String>, content: El,
         group = group.key(part.key());
     }
     let group = if on { group.outline(2.0, 2.0, p.accent) } else { group };
-    let mut top = row().w_full().gap(8.0).center_y().child(text(title.to_string()).font(pal::HEAD).color(if on { p.accent } else { p.ink2 }).single_line());
+    let mut top = row().w_full().gap(8.0).center_y().child(text(title.to_string()).font(pal::HEAD).ink(if on { p.accent } else { p.ink2 }).single_line());
     if let Some(a) = aside {
-        top = top.child(spacer().grow(1.0)).child(text(a).font(pal::SMALL).color(p.ink3).single_line().truncate().shrink().min_w(0.0));
+        top = top.child(spacer().grow(1.0)).child(text(a).font(pal::SMALL).ink(p.ink3).single_line().truncate().shrink().min_w(0.0));
     }
     col().grow(1.0).min_w(0.0).gap(8.0).child(top).child(group)
 }
@@ -1043,8 +1048,8 @@ pub fn card(part: Option<Part>, title: &str, aside: Option<String>, content: El,
 pub fn log_state(s: &Desk, p: &Pal) -> Option<El> {
     match s.reports.report().map(|r| &r.overview) {
         Some(Ok(_)) => None,
-        Some(Err(e)) => Some(text(format!("error: {e}")).key("rep-error").w_full().wrap().font(pal::BODY).color(p.ink2)),
-        None => Some(text(reading_line(s)).key("rep-reading").w_full().wrap().font(pal::BODY_NUM).color(p.ink2)),
+        Some(Err(e)) => Some(text(format!("error: {e}")).key("rep-error").w_full().wrap().font(pal::BODY).ink(p.ink2)),
+        None => Some(text(reading_line(s)).key("rep-reading").w_full().wrap().font(pal::BODY_NUM).ink(p.ink2)),
     }
 }
 
@@ -1073,10 +1078,10 @@ fn tile(key: &'static str, w: f32, label: &str, value: String, color: Color, sub
         .gap(3.0)
         .radius(R_TILE)
         .fill(p.panel)
-        .child(text(label.to_string()).key("label").font(pal::SMALL).color(p.ink2).single_line().truncate().min_w(0.0))
-        .child(text(value).key("value").font(VALUE).color(color).single_line());
+        .child(text(label.to_string()).key("label").font(pal::SMALL).ink(p.ink2).single_line().truncate().min_w(0.0))
+        .child(text(value).key("value").font(VALUE).ink(color).single_line());
     if let Some(sub) = sub {
-        c = c.child(text(sub).key("sub").w_full().wrap().max_lines(2).font(pal::SMALL).color(p.ink3));
+        c = c.child(text(sub).key("sub").w_full().wrap().max_lines(2).font(pal::SMALL).ink(p.ink3));
     }
     for (i, parts) in under.into_iter().enumerate() {
         c = c.child(runs(if i == 0 { "change" } else { "change-2" }, parts));
@@ -1170,10 +1175,10 @@ pub fn bar_line(name: String, strong: bool, share_of_first: f64, color: Color, s
         .px(6.0)
         .gap(10.0)
         .center_y()
-        .child(text(name).key("label").font(pal::BODY).color(if strong { p.ink } else { p.ink2 }).single_line().truncate().w(150.0))
+        .child(text(name).key("label").font(pal::BODY).ink(if strong { p.ink } else { p.ink2 }).single_line().truncate().w(150.0))
         .child(overlay::meter(share_of_first, if strong { color } else { p.neutral }, p, 6.0))
-        .child(row().w(48.0).justify_end().child(text(format!("{:.1}%", 100.0 * share)).key("share").font(pal::SMALL_NUM).color(p.ink2).single_line()))
-        .child(row().w(64.0).justify_end().child(text(amount).key("amount").font(pal::STRONG_NUM).color(p.ink).single_line()))
+        .child(row().w(48.0).justify_end().child(text(format!("{:.1}%", 100.0 * share)).key("share").font(pal::SMALL_NUM).ink(p.ink2).single_line()))
+        .child(row().w(64.0).justify_end().child(text(amount).key("amount").font(pal::STRONG_NUM).ink(p.ink).single_line()))
 }
 
 /// By project, from the store: the ten with the most spend and the rest as one row; a click sets
@@ -1181,7 +1186,7 @@ pub fn bar_line(name: String, strong: bool, share_of_first: f64, color: Color, s
 pub fn projects(s: &Desk, sums: &PeriodSums, p: &Pal) -> El {
     let rows = &sums.projects;
     let content = if rows.is_empty() {
-        text("No spend in this period.").key("projects-none").font(pal::BODY).color(p.ink2).single_line()
+        text("No spend in this period.").key("projects-none").font(pal::BODY).ink(p.ink2).single_line()
     } else {
         let total: f64 = rows.iter().map(|x| x.usd).sum::<f64>().max(1e-9);
         let first = rows[0].usd.max(1e-9);
@@ -1219,7 +1224,7 @@ fn origins(s: &Desk, p: &Pal) -> El {
             let amount = |x: f64| if priced { usd_whole(x) } else { format!("{} tok", tokens(x)) };
             let mut out = col().w_full().gap(2.0);
             if rows.is_empty() {
-                out = out.child(text("No requests in these logs.").font(pal::BODY).color(p.ink2).single_line());
+                out = out.child(text("No requests in these logs.").font(pal::BODY).ink(p.ink2).single_line());
             }
             for (i, (name, x)) in rows.iter().take(TOP).enumerate() {
                 out = out.child(cursor_row(bar_line(name.to_string(), true, key(x) / first, p.out, key(x) / total, amount(key(x)), p), Part::Origins, i, s, p));
@@ -1264,10 +1269,10 @@ fn models(s: &Desk, p: &Pal) -> El {
         .px(6.0)
         .gap(10.0)
         .center_y()
-        .child(row().grow(1.0).min_w(0.0).child(text("model").font(pal::SMALL_STRONG).color(p.ink2).single_line()))
-        .child(row().w(64.0).justify_end().child(text("requests").font(pal::SMALL_STRONG).color(p.ink2).single_line()))
-        .child(row().w(96.0).child(text("parts").font(pal::SMALL_STRONG).color(p.ink2).single_line()))
-        .child(row().w(64.0).justify_end().child(text("total").font(pal::SMALL_STRONG).color(p.ink2).single_line()));
+        .child(row().grow(1.0).min_w(0.0).child(text("model").font(pal::SMALL_STRONG).ink(p.ink2).single_line()))
+        .child(row().w(64.0).justify_end().child(text("requests").font(pal::SMALL_STRONG).ink(p.ink2).single_line()))
+        .child(row().w(96.0).child(text("parts").font(pal::SMALL_STRONG).ink(p.ink2).single_line()))
+        .child(row().w(64.0).justify_end().child(text("total").font(pal::SMALL_STRONG).ink(p.ink2).single_line()));
     let mut out = col().w_full().gap(2.0).child(head).child(el().w_full().h(1.0).fill(p.row_line));
     let marked = match (s.reports.hover, s.reports.part) {
         (Some(Hover::Model(i)), _) => Some(i),
@@ -1298,16 +1303,16 @@ fn models(s: &Desk, p: &Pal) -> El {
                     .gap(6.0)
                     .center_y()
                     .child(view::dot(color, 7.0))
-                    .child(text(model.clone()).key("label").font(pal::BODY).color(p.ink).single_line().truncate().shrink().min_w(0.0)),
+                    .child(text(model.clone()).key("label").font(pal::BODY).ink(p.ink).single_line().truncate().shrink().min_w(0.0)),
             )
-            .child(row().w(64.0).justify_end().child(text(int(m.requests)).key("requests").font(pal::BODY_NUM).color(p.ink2).single_line()))
+            .child(row().w(64.0).justify_end().child(text(int(m.requests)).key("requests").font(pal::BODY_NUM).ink(p.ink2).single_line()))
             .child(parts)
             .child(
                 row().w(64.0).justify_end().child(
                     text(if m.priced { usd_whole(m.usd()) } else { format!("{} tok", tokens(m.tokens())) })
                         .key("amount")
                         .font(pal::STRONG_NUM)
-                        .color(p.ink)
+                        .ink(p.ink)
                         .single_line(),
                 ),
             )
@@ -1332,7 +1337,7 @@ fn models(s: &Desk, p: &Pal) -> El {
                 .wrap()
                 .pt(6.0)
                 .font(pal::SMALL_NUM)
-                .color(p.ink2)
+                .ink(p.ink2)
         }
         None => {
             let swatch = |c: Component| {
@@ -1340,7 +1345,7 @@ fn models(s: &Desk, p: &Pal) -> El {
                     .gap(5.0)
                     .center_y()
                     .child(el().w(9.0).h(9.0).radius(R_MARK).fill(component_color(c, p)))
-                    .child(text(c.name()).font(pal::SMALL).color(p.ink2).single_line())
+                    .child(text(c.name()).font(pal::SMALL).ink(p.ink2).single_line())
             };
             row().key("models-legend").w_full().pt(6.0).flex_wrap().gaps(4.0, 12.0).children(Component::ALL.iter().map(|c| swatch(*c)))
         }
@@ -1355,7 +1360,7 @@ struct Column(&'static str, f32, bool);
 
 fn table(s: &Desk, part: Part, first: usize, cols: &[Column], rows: Vec<Vec<String>>, p: &Pal) -> El {
     let cell = |t: String, c: &Column, color: Color, font| {
-        let t = text(t).font(font).color(color).single_line().truncate().min_w(0.0);
+        let t = text(t).font(font).ink(color).single_line().truncate().min_w(0.0);
         match (c.1, c.2) {
             (0.0, _) => row().grow(1.0).min_w(0.0).child(t),
             (w, true) => row().w(w).justify_end().child(t),
@@ -1376,7 +1381,7 @@ fn table(s: &Desk, part: Part, first: usize, cols: &[Column], rows: Vec<Vec<Stri
 
 /// An agent's part of a pause card: its name over its table or a line.
 fn agent_part(agent: &tokprof_core::source::AgentId, content: El, p: &Pal) -> El {
-    col().w_full().gap(6.0).child(text(format!("{} ({})", agent.info().title, agent.name())).font(pal::SMALL_STRONG).color(p.ink2).single_line()).child(content)
+    col().w_full().gap(6.0).child(text(format!("{} ({})", agent.info().title, agent.name())).font(pal::SMALL_STRONG).ink(p.ink2).single_line()).child(content)
 }
 
 /// Cold returns by pause, per agent, as `tokprof pauses` prints them.
@@ -1403,7 +1408,7 @@ fn returns(s: &Desk, p: &Pal) -> El {
             .collect();
         let n = rows.len();
         let content = if n == 0 {
-            text("No cold returns.").key("no-returns").font(pal::BODY).color(p.ink2).single_line()
+            text("No cold returns.").key("no-returns").font(pal::BODY).ink(p.ink2).single_line()
         } else {
             let (count_, usd_first, premium) = a.return_totals();
             col().w_full().gap(6.0).child(table(s, Part::Returns, first, &cols, rows, p)).child(
@@ -1417,14 +1422,14 @@ fn returns(s: &Desk, p: &Pal) -> El {
                 .w_full()
                 .wrap()
                 .font(pal::SMALL)
-                .color(p.ink2),
+                .ink(p.ink2),
             )
         };
         first += n;
         out = out.child(agent_part(agent, content, p));
     }
     if o.pauses.agents.is_empty() {
-        out = out.child(text("No requests in these logs.").font(pal::BODY).color(p.ink2).single_line());
+        out = out.child(text("No requests in these logs.").font(pal::BODY).ink(p.ink2).single_line());
     }
     card(Some(Part::Returns), "Cold returns by pause", Some("the first request after a long pause".into()), out, &s.reports, p)
 }
@@ -1588,9 +1593,9 @@ pub fn records_card(s: &Desk, sums: &PeriodSums, p: &Pal, w: f32) -> El {
             .gap(1.0)
             .radius(R_TILE)
             .fill(if on && s.reports.row == i { p.sel } else { p.panel })
-            .child(text(r.label).key("record-label").font(pal::SMALL).color(p.ink3).single_line())
-            .child(text(r.value.clone()).key("record-value").font(RECORD).color(p.ink).single_line().truncate().min_w(0.0))
-            .child(text(r.sub.clone()).key("record-sub").w_full().wrap().max_lines(2).font(pal::SMALL).color(p.ink2));
+            .child(text(r.label).key("record-label").font(pal::SMALL).ink(p.ink3).single_line())
+            .child(text(r.value.clone()).key("record-value").font(RECORD).ink(p.ink).single_line().truncate().min_w(0.0))
+            .child(text(r.sub.clone()).key("record-sub").w_full().wrap().max_lines(2).font(pal::SMALL).ink(p.ink2));
         if let Some(target) = target {
             t = t.hover(p.hover).role("button").label(format!("{} {}", r.label, r.sub)).on_press_tx(move |s: &mut Desk, tx| match target {
                 Target::Day(d) => open_day(s, d, tx),
@@ -1625,7 +1630,7 @@ pub fn share_button(key: String, label: String, primary: bool, enabled: bool, p:
         .child(
             text(label)
                 .font(pal::STRONG)
-                .color(if primary && enabled {
+                .ink(if primary && enabled {
                     p.on_accent
                 } else if enabled {
                     p.ink
@@ -1646,7 +1651,7 @@ fn image(s: &Desk, ym: Ym, scale: f32, p: &Pal) -> El {
             let (dx, dy) = (-(crate::month::CARD.0 - w) / 2.0, -(crate::month::CARD.1 - h) / 2.0);
             frame.child(card.scale(scale).absolute(dx, dy))
         }
-        None => frame.child(text("drawing the card…").font(pal::SMALL).color(p.ink3).single_line().absolute(12.0, 12.0)),
+        None => frame.child(text("drawing the card…").font(pal::SMALL).ink(p.ink3).single_line().absolute(12.0, 12.0)),
     }
 }
 
@@ -1656,8 +1661,8 @@ fn review_card(s: &Desk, p: &Pal, w: f32) -> El {
     let shown = s.reports.shown_month();
     let current = shown == s.reports.this_month();
     let scale = if w >= 620.0 { 0.5 } else { 0.4 };
-    let mut side = col().grow(1.0).min_w(0.0).gap(8.0).child(text(ym.name()).key("review-name").font(pal::DAY).color(p.ink).single_line()).child(
-        text("The card of a complete month, as tokprof month prints it, to post: no project names, no titles.").w_full().wrap().font(pal::SMALL).color(p.ink2),
+    let mut side = col().grow(1.0).min_w(0.0).gap(8.0).child(text(ym.name()).key("review-name").font(pal::DAY).ink(p.ink).single_line()).child(
+        text("The card of a complete month, as tokprof month prints it, to post: no project names, no titles.").w_full().wrap().font(pal::SMALL).ink(p.ink2),
     );
     if current {
         let next = shown.next().first_date();
@@ -1667,7 +1672,7 @@ fn review_card(s: &Desk, p: &Pal, w: f32) -> El {
                 .w_full()
                 .wrap()
                 .font(pal::SMALL)
-                .color(p.ink2),
+                .ink(p.ink2),
         );
     }
     side = side.child(
@@ -1677,7 +1682,7 @@ fn review_card(s: &Desk, p: &Pal, w: f32) -> El {
             .child(share_button("review-open".into(), "Open card".into(), true, true, p).on_press(move |s: &mut Desk| crate::month::open(s, Some(ym))))
             .child(share_button("review-save".into(), "Save image".into(), false, true, p).on_press(move |s: &mut Desk| crate::month::save_month(s, ym))),
     );
-    side = side.child(text("r opens the card; in it, s saves a 1080×1350 image to ~/Downloads").w_full().wrap().font(pal::SMALL).color(p.ink3));
+    side = side.child(text("r opens the card; in it, s saves a 1080×1350 image to ~/Downloads").w_full().wrap().font(pal::SMALL).ink(p.ink3));
     let content = if w >= 520.0 {
         row().w_full().gap(16.0).items_start().child(image(s, ym, scale, p)).child(side)
     } else {
@@ -1711,13 +1716,13 @@ fn share_card(s: &Desk, p: &Pal, w: f32) -> El {
         .grow(1.0)
         .min_w(0.0)
         .gap(8.0)
-        .child(text("The quarter shares its months").font(pal::DAY).color(p.ink).single_line())
+        .child(text("The quarter shares its months").font(pal::DAY).ink(p.ink).single_line())
         .child(
             text("A quarter card would repeat its months, so the quarter opens the cards of its months: a complete month, the current one so far.")
                 .w_full()
                 .wrap()
                 .font(pal::SMALL)
-                .color(p.ink2),
+                .ink(p.ink2),
         )
         .child(buttons);
     let content = if w >= 520.0 {

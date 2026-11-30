@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex};
 
 use rune::{Color, El, Key as RuneKey, KeyEvent, Tx, col, el, row, spacer};
 
+use crate::masked::Ink;
 use crate::masked::text;
 use tokprof_browse::render_calendar::{amount, cut_amount, day_name, days_with, naive, weekday_plural, with_unit};
 use tokprof_core::analysis::cache::Cause;
@@ -432,13 +433,13 @@ fn legend(cuts: Option<[f64; 3]>, m: Metric, p: &Pal) -> El {
         .h(LEGEND_H)
         .gap(4.0)
         .center_y()
-        .child(text("less").font(pal::SMALL).color(p.ink2).single_line().pr(2.0))
+        .child(text("less").font(pal::SMALL).ink(p.ink2).single_line().pr(2.0))
         .children((0..5).map(|l| cell(l, top, p, sq, sq, 3.0)))
-        .child(text(more).key("year-cuts").font(pal::SMALL_NUM).color(p.ink2).single_line().pl(2.0).pr(12.0))
+        .child(text(more).key("year-cuts").font(pal::SMALL_NUM).ink(p.ink2).single_line().pl(2.0).pr(12.0))
         .child(no_logs_cell(p, sq, 3.0))
-        .child(text("no logs").font(pal::SMALL).color(p.ink2).single_line().pr(10.0))
+        .child(text("no logs").font(pal::SMALL).ink(p.ink2).single_line().pr(10.0))
         .child(row().w(sq).h(sq).center().child(crate::view::dot(p.ink3.alpha(0.7), 3.0)))
-        .child(text("to come").font(pal::SMALL).color(p.ink2).single_line())
+        .child(text("to come").font(pal::SMALL).ink(p.ink2).single_line())
 }
 
 /// The grid of the year with its pills, legend, month bars and numbers, and the tooltip of the
@@ -467,10 +468,10 @@ fn grid_card(s: &Desk, sums: &PeriodSums, p: &Pal, w: f32) -> El {
     .filter(|&d| date_kind(sums, d) == DateKind::Day);
     let mut plot = el().key("year-grid").w(grid_w).h(grid_h + BAR_TOP + BAR_MAX + BAR_UNDER);
     for ym in sums.period.months() {
-        plot = plot.child(text(ym.month_name()[..3].to_string()).font(pal::HOURS).color(p.ink3).single_line().absolute(x_of(col_of(ym.first_date())), 2.0));
+        plot = plot.child(text(ym.month_name()[..3].to_string()).font(pal::HOURS).ink(p.ink3).single_line().absolute(x_of(col_of(ym.first_date())), 2.0));
     }
     for wd in [0, 2, 4] {
-        plot = plot.child(text(WEEKDAYS[wd]).font(pal::HOURS).color(p.ink3).single_line().absolute(0.0, MONTH_H + wd as f32 * step + (sq - 12.0) / 2.0));
+        plot = plot.child(text(WEEKDAYS[wd]).font(pal::HOURS).ink(p.ink3).single_line().absolute(0.0, MONTH_H + wd as f32 * step + (sq - 12.0) / 2.0));
     }
     let r = (sq / 5.0).clamp(2.0, 8.0);
     for (c, &monday) in mondays.iter().enumerate() {
@@ -536,7 +537,7 @@ fn grid_card(s: &Desk, sums: &PeriodSums, p: &Pal, w: f32) -> El {
                 .radius(10.0)
                 .fill(pal::mix_srgb(p.bar, p.panel, 0.85))
                 .border(1.0, p.row_line)
-                .child(text(line).key("year-quiet-text").w_full().wrap().max_lines(3).align(rune::Align::Center).font(pal::SMALL).color(p.ink2)),
+                .child(text(line).key("year-quiet-text").w_full().wrap().max_lines(3).align(rune::Align::Center).font(pal::SMALL).ink(p.ink2)),
         );
     }
     plot = month_bars(s, sums, plot, p, (grid_h, step, first_monday));
@@ -551,24 +552,17 @@ fn grid_card(s: &Desk, sums: &PeriodSums, p: &Pal, w: f32) -> El {
             .center_y()
             .child(pills(s, p))
             .child(spacer().grow(1.0))
-            .child(text(read).key("year-read").font(pal::SMALL).color(p.ink3).single_line()),
+            .child(text(read).key("year-read").font(pal::SMALL).ink(p.ink3).single_line()),
     );
     content = content.child(legend(cuts, m, p));
     if s.reports.client_ignored {
         content = content
-            .child(text("Year counts every client: the day store has no client").key("year-client").h(CLIENT_H).font(pal::SMALL).color(p.ink3).single_line());
+            .child(text("Year counts every client: the day store has no client").key("year-client").h(CLIENT_H).font(pal::SMALL).ink(p.ink3).single_line());
         top += CLIENT_H + CARD_GAP;
     }
     if let Some(w) = s.calendar.data.get().and_then(|x| x.warnings.first()) {
         content = content.child(
-            text(w.trim_start_matches("warning: ").to_string())
-                .key("year-warning")
-                .w_full()
-                .h(CLIENT_H)
-                .single_line()
-                .truncate()
-                .font(pal::SMALL)
-                .color(p.cold),
+            text(w.trim_start_matches("warning: ").to_string()).key("year-warning").w_full().h(CLIENT_H).single_line().truncate().font(pal::SMALL).ink(p.cold),
         );
         top += CLIENT_H + CARD_GAP;
     }
@@ -616,7 +610,7 @@ fn month_bars(s: &Desk, sums: &PeriodSums, mut plot: El, p: &Pal, (grid_h, step,
                 .absolute(x0, base - 18.0)
                 .w(x1 - x0)
                 .justify_center()
-                .child(text(no_logs_label(sums)).key("year-months-nologs").font(pal::HOURS).color(p.ink3).single_line().truncate().min_w(0.0)),
+                .child(text(no_logs_label(sums)).key("year-months-nologs").font(pal::HOURS).ink(p.ink3).single_line().truncate().min_w(0.0)),
         );
     }
     for (i, r) in rows.iter().enumerate() {
@@ -626,7 +620,7 @@ fn month_bars(s: &Desk, sums: &PeriodSums, mut plot: El, p: &Pal, (grid_h, step,
         let bw = (mw * 0.55).min(44.0);
         let name = r.ym.month_name()[..3].to_string();
         let ink = if r.kind == MonthKind::NotBegun || r.kind == MonthKind::NoLogs { p.ink3 } else { p.ink2 };
-        plot = plot.child(row().absolute(x0, base + 4.0).w(mw).justify_center().child(text(name).font(pal::HOURS).color(ink).single_line()));
+        plot = plot.child(row().absolute(x0, base + 4.0).w(mw).justify_center().child(text(name).font(pal::HOURS).ink(ink).single_line()));
         let tag = match (r.kind, r.from) {
             (MonthKind::NotBegun, _) => Some("not begun".to_string()),
             (_, Some(f)) => Some(format!("from {}", naive(f).format("%-d %b"))),
@@ -639,7 +633,7 @@ fn month_bars(s: &Desk, sums: &PeriodSums, mut plot: El, p: &Pal, (grid_h, step,
                     .absolute(x0, base + 18.0)
                     .w(mw)
                     .justify_center()
-                    .child(text(t).key(format!("year-month-tag-{i}")).font(pal::HOURS).color(p.ink3).single_line().truncate().min_w(0.0)),
+                    .child(text(t).key(format!("year-month-tag-{i}")).font(pal::HOURS).ink(p.ink3).single_line().truncate().min_w(0.0)),
             );
         }
         let Some(v) = values[i] else { continue };
@@ -675,7 +669,7 @@ fn month_bars(s: &Desk, sums: &PeriodSums, mut plot: El, p: &Pal, (grid_h, step,
                 .absolute(x0 - 6.0, base - shown - 17.0)
                 .w(mw + 12.0)
                 .justify_center()
-                .child(text(label).key(format!("year-month-amount-{i}")).font(font).color(p.ink).single_line()),
+                .child(text(label).key(format!("year-month-amount-{i}")).font(font).ink(p.ink).single_line()),
         );
     }
     // The month marked: its name, amount and what a click does, over the bottom of the grid.
@@ -690,7 +684,7 @@ fn month_bars(s: &Desk, sums: &PeriodSums, mut plot: El, p: &Pal, (grid_h, step,
             Color::BLACK.alpha(0.2),
         );
         for (k, l) in lines.into_iter().enumerate() {
-            t = t.child(text(l).key(format!("tip-{k}")).w_full().wrap().font(if k == 0 { pal::STRONG } else { pal::SMALL }).color(if k == 0 {
+            t = t.child(text(l).key(format!("tip-{k}")).w_full().wrap().font(if k == 0 { pal::STRONG } else { pal::SMALL }).ink(if k == 0 {
                 p.ink
             } else {
                 p.ink2
@@ -744,9 +738,9 @@ fn numbers(sums: &PeriodSums, m: Metric, p: &Pal, inner: f32) -> El {
             .key(key)
             .w(tw)
             .gap(2.0)
-            .child(text(label.to_string()).font(pal::SMALL_STRONG).color(p.ink3).single_line().truncate().min_w(0.0))
-            .child(text(value).key("value").font(pal::DAY).color(p.ink).single_line().truncate().min_w(0.0))
-            .child(text(sub).key("sub").w_full().wrap().max_lines(2).font(pal::SMALL).color(p.ink2))
+            .child(text(label.to_string()).font(pal::SMALL_STRONG).ink(p.ink3).single_line().truncate().min_w(0.0))
+            .child(text(value).key("value").font(pal::DAY).ink(p.ink).single_line().truncate().min_w(0.0))
+            .child(text(sub).key("sub").w_full().wrap().max_lines(2).font(pal::SMALL).ink(p.ink2))
     };
     let mut out = row().key("year-numbers").w_full().flex_wrap().gaps(14.0, 16.0).items_start();
     out = out
@@ -852,7 +846,7 @@ fn tooltip(d: &Day, p: &Pal) -> El {
         } else {
             p.ink2
         };
-        card = card.child(text(l).key(format!("tip-{i}")).w_full().wrap().font(font).color(color));
+        card = card.child(text(l).key(format!("tip-{i}")).w_full().wrap().font(font).ink(color));
     }
     card
 }
@@ -872,10 +866,10 @@ fn punchcard(s: &Desk, sums: &PeriodSums, p: &Pal, w: f32) -> El {
     let night = |h: usize| !(5..22).contains(&h);
     let mut grid = el().key("year-punch").w(LABEL_W + 24.0 * step).h(MONTH_H + 7.0 * down);
     for h in (0..24).step_by(3) {
-        grid = grid.child(text(format!("{h:02}")).font(pal::HOURS).color(p.ink3).single_line().absolute(LABEL_W + h as f32 * step, 2.0));
+        grid = grid.child(text(format!("{h:02}")).font(pal::HOURS).ink(p.ink3).single_line().absolute(LABEL_W + h as f32 * step, 2.0));
     }
     for (wd, name) in WEEKDAYS.iter().enumerate() {
-        grid = grid.child(text(*name).font(pal::HOURS).color(p.ink3).single_line().absolute(0.0, MONTH_H + wd as f32 * down + (high - 12.0) / 2.0));
+        grid = grid.child(text(*name).font(pal::HOURS).ink(p.ink3).single_line().absolute(0.0, MONTH_H + wd as f32 * down + (high - 12.0) / 2.0));
         for h in 0..24 {
             let v = cal.punch.get(wd).map_or(0.0, |x| x[h].value(m));
             let top = if night(h) { p.question } else { metric_color(m, p) };
@@ -894,11 +888,11 @@ fn punchcard(s: &Desk, sums: &PeriodSums, p: &Pal, w: f32) -> El {
         .flex_wrap()
         .gaps(4.0, 6.0)
         .center_y()
-        .child(text("less").font(pal::SMALL).color(p.ink2).single_line())
+        .child(text("less").font(pal::SMALL).ink(p.ink2).single_line())
         .children((0..5).map(|l| cell(l, metric_color(m, p), p, 10.0, 10.0, 3.0)))
-        .child(text("more").font(pal::SMALL).color(p.ink2).single_line().pr(10.0))
+        .child(text("more").font(pal::SMALL).ink(p.ink2).single_line().pr(10.0))
         .child(swatch(p.question))
-        .child(text("at night, 22:00–05:00").font(pal::SMALL).color(p.ink2).single_line());
+        .child(text("at night, 22:00–05:00").font(pal::SMALL).ink(p.ink2).single_line());
     let content = col().w_full().gap(10.0).child(grid).child(legend);
     card(None, "When the agents work", Some(format!("{} by weekday and hour, local time", m.title().to_lowercase())), content, &s.reports, p)
 }
@@ -934,9 +928,9 @@ fn rhythm_card(s: &Desk, sums: &PeriodSums, p: &Pal, w: f32) -> El {
                 .gap(1.0)
                 .radius(R_TILE)
                 .fill(p.panel)
-                .child(text(label).key("record-label").font(pal::SMALL).color(p.ink3).single_line())
-                .child(text(value).key("record-value").font(pal::DAY).color(p.ink).single_line().truncate().min_w(0.0))
-                .child(text(sub).key("record-sub").w_full().wrap().max_lines(2).font(pal::SMALL).color(p.ink2)),
+                .child(text(label).key("record-label").font(pal::SMALL).ink(p.ink3).single_line())
+                .child(text(value).key("record-value").font(pal::DAY).ink(p.ink).single_line().truncate().min_w(0.0))
+                .child(text(sub).key("record-sub").w_full().wrap().max_lines(2).font(pal::SMALL).ink(p.ink2)),
         );
     }
     card(None, "Rhythm", Some("agent time and spend over the year".into()), grid, &s.reports, p)
@@ -953,7 +947,7 @@ fn agents(s: &Desk, sums: &PeriodSums, p: &Pal) -> El {
     let first = c.agents.first().map_or(1e-9, |x| x.1.max(1e-9));
     let mut out = col().w_full().gap(2.0);
     if c.agents.is_empty() {
-        out = out.child(text("No spend in this year.").key("agents-none").font(pal::BODY).color(p.ink2).single_line());
+        out = out.child(text("No spend in this year.").key("agents-none").font(pal::BODY).ink(p.ink2).single_line());
     }
     let color = |agent: &str| s.browser.agent_place(agent).map_or(p.ink3, |i| p.agents[i % p.agents.len()]);
     for (i, (agent, v)) in c.agents.iter().enumerate() {
@@ -974,13 +968,11 @@ fn agents(s: &Desk, sums: &PeriodSums, p: &Pal) -> El {
                 .gap(8.0)
                 .center_y()
                 .child(crate::view::dot(color(agent), 7.0))
-                .child(text(model.clone()).key("label").font(pal::BODY).color(p.ink).single_line().truncate().shrink().min_w(0.0))
-                .child(text(agent.clone()).font(pal::SMALL).color(p.ink3).single_line())
+                .child(text(model.clone()).key("label").font(pal::BODY).ink(p.ink).single_line().truncate().shrink().min_w(0.0))
+                .child(text(agent.clone()).font(pal::SMALL).ink(p.ink3).single_line())
                 .child(spacer().grow(1.0))
-                .child(
-                    row().w(48.0).justify_end().child(text(format!("{:.1}%", 100.0 * v / all)).key("share").font(pal::SMALL_NUM).color(p.ink2).single_line()),
-                )
-                .child(row().w(64.0).justify_end().child(text(usd_whole(*v)).key("amount").font(pal::STRONG_NUM).color(p.ink).single_line())),
+                .child(row().w(48.0).justify_end().child(text(format!("{:.1}%", 100.0 * v / all)).key("share").font(pal::SMALL_NUM).ink(p.ink2).single_line()))
+                .child(row().w(64.0).justify_end().child(text(usd_whole(*v)).key("amount").font(pal::STRONG_NUM).ink(p.ink).single_line())),
         );
     }
     if c.models.len() > MODELS {
@@ -993,9 +985,9 @@ fn agents(s: &Desk, sums: &PeriodSums, p: &Pal) -> El {
                 .px(6.0)
                 .gap(8.0)
                 .center_y()
-                .child(text(format!("{} more models", c.models.len() - MODELS)).font(pal::BODY).color(p.ink2).single_line())
+                .child(text(format!("{} more models", c.models.len() - MODELS)).font(pal::BODY).ink(p.ink2).single_line())
                 .child(spacer().grow(1.0))
-                .child(row().w(64.0).justify_end().child(text(usd_whole(rest)).font(pal::STRONG_NUM).color(p.ink2).single_line())),
+                .child(row().w(64.0).justify_end().child(text(usd_whole(rest)).font(pal::STRONG_NUM).ink(p.ink2).single_line())),
         );
     }
     card(None, "Agents and models", Some("from the store, API-equivalent USD".into()), out, &s.reports, p)
@@ -1011,7 +1003,7 @@ fn changes_card(s: &Desk, sums: &PeriodSums, p: &Pal) -> El {
     let first = c.saved.first().map_or(1e-9, |x| x.usd.max(1e-9));
     let mut out = col().w_full().gap(2.0);
     if c.saved.is_empty() {
-        out = out.child(text("No miss could have been avoided this year.").key("year-changes-none").w_full().wrap().font(pal::BODY).color(p.ink2));
+        out = out.child(text("No miss could have been avoided this year.").key("year-changes-none").w_full().wrap().font(pal::BODY).ink(p.ink2));
     }
     let lines = crate::changes::lines(c, Part::Saved, s.reports.open.as_ref());
     for r in &c.saved {
@@ -1032,11 +1024,11 @@ fn changes_card(s: &Desk, sums: &PeriodSums, p: &Pal) -> El {
             .px(6.0)
             .gap(8.0)
             .center_y()
-            .child(row().w(12.0).child(text(chevron).font(pal::SMALL).color(p.ink3).single_line()))
-            .child(text(r.name.clone()).key("label").font(pal::BODY).color(p.ink).single_line().truncate().w(130.0))
+            .child(row().w(12.0).child(text(chevron).font(pal::SMALL).ink(p.ink3).single_line()))
+            .child(text(r.name.clone()).key("label").font(pal::BODY).ink(p.ink).single_line().truncate().w(130.0))
             .child(crate::overlay::meter(r.usd / first, p.accent.alpha(0.75), p, 6.0))
-            .child(row().w(46.0).justify_end().child(text(format!("{:.1}%", 100.0 * r.share)).font(pal::SMALL_NUM).color(p.ink2).single_line()))
-            .child(row().w(64.0).justify_end().child(text(usd_whole(r.usd)).key("amount").font(pal::STRONG_NUM).color(p.accent).single_line()));
+            .child(row().w(46.0).justify_end().child(text(format!("{:.1}%", 100.0 * r.share)).font(pal::SMALL_NUM).ink(p.ink2).single_line()))
+            .child(row().w(64.0).justify_end().child(text(usd_whole(r.usd)).key("amount").font(pal::STRONG_NUM).ink(p.accent).single_line()));
         let mut line = cursor_row(line, Part::Saved, at, s, p).role("button").label(r.name.clone());
         if split {
             line = line.on_press(move |s: &mut Desk| crate::changes::toggle(s, Part::Saved, &name));
@@ -1049,10 +1041,10 @@ fn changes_card(s: &Desk, sums: &PeriodSums, p: &Pal) -> El {
         let mut block = col().w_full().gap(1.0).child(line);
         // In a row with the room around them, so that two lines are measured as two.
         if let Some(m) = months.filter(|m| !m.is_empty()) {
-            block = block.child(row().w_full().pl(26.0).pr(6.0).child(text(m).key("months").w_full().wrap().font(pal::SMALL_NUM).color(p.ink2)));
+            block = block.child(row().w_full().pl(26.0).pr(6.0).child(text(m).key("months").w_full().wrap().font(pal::SMALL_NUM).ink(p.ink2)));
         }
         if let Some(h) = c.hint(&r.name) {
-            block = block.child(row().w_full().pl(26.0).pr(6.0).pb(4.0).child(text(h.to_string()).key("hint").w_full().wrap().font(pal::SMALL).color(p.ink3)));
+            block = block.child(row().w_full().pl(26.0).pr(6.0).pb(4.0).child(text(h.to_string()).key("hint").w_full().wrap().font(pal::SMALL).ink(p.ink3)));
         }
         if open && let Some(list) = c.sessions_of(&r.name) {
             for (i, x) in list.iter().take(crate::changes::SESSIONS).enumerate() {
@@ -1079,10 +1071,10 @@ fn share_card(s: &Desk, sums: &PeriodSums, p: &Pal, w: f32) -> El {
             let (dx, dy) = (-(crate::month::CARD.0 - iw) / 2.0, -(crate::month::CARD.1 - ih) / 2.0);
             frame.child(card.scale(scale).absolute(dx, dy))
         }
-        None => frame.child(text("drawing the card…").font(pal::SMALL).color(p.ink3).single_line().absolute(12.0, 12.0)),
+        None => frame.child(text("drawing the card…").font(pal::SMALL).ink(p.ink3).single_line().absolute(12.0, 12.0)),
     };
     let headline = if sums.complete { format!("{y} with agents") } else { format!("{y} with agents, so far") };
-    let mut side = col().grow(1.0).min_w(0.0).gap(8.0).child(text(headline).key("year-review-name").font(pal::DAY).color(p.ink).single_line());
+    let mut side = col().grow(1.0).min_w(0.0).gap(8.0).child(text(headline).key("year-review-name").font(pal::DAY).ink(p.ink).single_line());
     let line = if ready.ready {
         "The card of the year, as tokprof year prints it, to post: no project names, no titles.".to_string()
     } else if let Some(on) = ready.ready_on_text() {
@@ -1093,7 +1085,7 @@ fn share_card(s: &Desk, sums: &PeriodSums, p: &Pal, w: f32) -> El {
     } else {
         format!("{y} has no logs, so it has no card.")
     };
-    side = side.child(text(line).key("year-review-ready").w_full().wrap().font(pal::SMALL).color(p.ink2));
+    side = side.child(text(line).key("year-review-ready").w_full().wrap().font(pal::SMALL).ink(p.ink2));
     let has_logs = ready.ready_on.is_some();
     side = side.child(
         row()
@@ -1105,7 +1097,7 @@ fn share_card(s: &Desk, sums: &PeriodSums, p: &Pal, w: f32) -> El {
             )
             .child(reports::share_button("year-save".into(), "Save image".into(), false, ready.ready, p).on_press(move |s: &mut Desk| save_year(s, y))),
     );
-    side = side.child(text("r opens the card; in it, s saves a 1080×1350 image to ~/Downloads").w_full().wrap().font(pal::SMALL).color(p.ink3));
+    side = side.child(text("r opens the card; in it, s saves a 1080×1350 image to ~/Downloads").w_full().wrap().font(pal::SMALL).ink(p.ink3));
     let content = if w >= 520.0 { row().w_full().gap(16.0).items_start().child(frame).child(side) } else { col().w_full().gap(12.0).child(frame).child(side) };
     let aside = if ready.ready { if sums.complete { "the year" } else { "so far" } } else { "not ready yet" };
     card(None, "Year in review", Some(aside.into()), content, &s.reports, p)
@@ -1318,7 +1310,7 @@ pub fn view(s: &Desk, p: &Pal) -> El {
             .child(
                 text(label.to_string())
                     .font(pal::STRONG)
-                    .color(if primary && enabled {
+                    .ink(if primary && enabled {
                         p.on_accent
                     } else if enabled {
                         p.ink
@@ -1337,7 +1329,7 @@ pub fn view(s: &Desk, p: &Pal) -> El {
         .child(button("year-card-save", "Save image", true, ready.is_some_and(|r| r.ready)).on_press(save))
         .child(button("year-card-close", "Close", false, true).on_press(|s: &mut Desk| s.year.card = None))
         .child(spacer().grow(1.0))
-        .child(text(status).key("year-status").font(pal::SMALL).color(p.ink2).single_line().truncate().shrink().min_w(0.0));
+        .child(text(status).key("year-status").font(pal::SMALL).ink(p.ink2).single_line().truncate().shrink().min_w(0.0));
     let body = match card_year(s) {
         Some(y) => crate::month::year_card_el(y, p, true),
         None => col()
@@ -1347,7 +1339,7 @@ pub fn view(s: &Desk, p: &Pal) -> El {
             .radius(crate::overlay::R_CARD)
             .fill(p.bg)
             .center()
-            .child(text("drawing the card…").font(pal::BODY).color(p.ink3).single_line()),
+            .child(text("drawing the card…").font(pal::BODY).ink(p.ink3).single_line()),
     };
     // In a window too low for the card and its buttons, both are drawn smaller.
     let height = if s.window.1 > 0.0 { s.window.1 } else { crate::view::WINDOW.1 };

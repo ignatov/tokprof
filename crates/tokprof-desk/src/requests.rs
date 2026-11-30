@@ -5,6 +5,7 @@
 
 use rune::{Color, Cx, Drag, El, KeyEvent, Phase, Shape, Tx, canvas, col, el, row, spacer};
 
+use crate::masked::Ink;
 use crate::masked::text;
 use tokprof_browse::browser::now_ms;
 use tokprof_core::analysis::Component;
@@ -194,7 +195,7 @@ fn amount(v: f64, dollars: bool) -> String {
 /// The tab: the timeline and the card, which stay above the table, and the table.
 pub fn tab(s: &Desk, x: &XRay, cx: &Cx<Desk>, p: &Pal) -> (Option<El>, Vec<El>) {
     if x.points.is_empty() {
-        return (None, vec![text("no requests").font(pal::BODY).color(p.ink2)]);
+        return (None, vec![text("no requests").font(pal::BODY).ink(p.ink2)]);
     }
     let (sel, range) = current(&s.requests, x);
     let top = col().w_full().gap(12.0).children(chart(s, x, cx, sel, range, p)).child(card(x, sel, range, dollars(s, x), p));
@@ -291,11 +292,11 @@ fn chart(s: &Desk, x: &XRay, cx: &Cx<Desk>, sel: usize, range: Option<(usize, us
         let nh = h(n).clamp(2.0, CHART_H);
         let x0 = (xs(f.now) - 7.0).min(plot(w) - 14.0);
         if h(n) > CHART_H {
-            chart = chart.child(text("▲").key("next-clipped").font(pal::HOURS).color(c).single_line().absolute(x0 + 3.0, 1.0));
+            chart = chart.child(text("▲").key("next-clipped").font(pal::HOURS).ink(c).single_line().absolute(x0 + 3.0, 1.0));
         }
         let lw = pal::text_w(&usd(n), pal::SMALL_STRONG) + 4.0;
         chart = chart.child(
-            text(usd(n)).key("next-value").font(pal::SMALL_STRONG).color(c).single_line().absolute((x0 + 7.0 - lw).max(0.0), (CHART_H - nh - 16.0).max(14.0)),
+            text(usd(n)).key("next-value").font(pal::SMALL_STRONG).ink(c).single_line().absolute((x0 + 7.0 - lw).max(0.0), (CHART_H - nh - 16.0).max(14.0)),
         );
         chart = chart.child(
             el().key("next-request")
@@ -310,7 +311,7 @@ fn chart(s: &Desk, x: &XRay, cx: &Cx<Desk>, sel: usize, range: Option<(usize, us
     }
     // The scales: dollars or tokens at the left, the context at the right.
     let scale = |t: String, right: bool, y: f32| {
-        let label = text(t).font(pal::HOURS).color(p.ink3).single_line();
+        let label = text(t).font(pal::HOURS).ink(p.ink3).single_line();
         if right { row().absolute(w - RIGHT_SCALE, y).w(RIGHT_SCALE).justify_end().child(label) } else { row().absolute(2.0, y).child(label) }
     };
     chart = chart
@@ -347,7 +348,7 @@ fn chart(s: &Desk, x: &XRay, cx: &Cx<Desk>, sel: usize, range: Option<(usize, us
     // keeps clear of every label placed.
     let mut label_row = el().key("marker-labels").w_full().h(16.0);
     for (x0, t, color) in place_labels(labels, w) {
-        label_row = label_row.child(text(t).font(pal::SMALL).color(color).single_line().absolute(x0, 1.0));
+        label_row = label_row.child(text(t).font(pal::SMALL).ink(color).single_line().absolute(x0, 1.0));
     }
     // The small marks: typed messages, stops, failure streaks and commits.
     let mut marks = el().key("event-marks").w_full().h(12.0);
@@ -364,10 +365,10 @@ fn chart(s: &Desk, x: &XRay, cx: &Cx<Desk>, sel: usize, range: Option<(usize, us
     for (i, q) in x.points.iter().enumerate() {
         let at = xs(q.ts_ms);
         if q.commits > 0 {
-            commits = commits.child(text("◆").key(format!("commit-{i}")).font(pal::HOURS).color(p.ink).single_line().absolute(at - 3.5, -1.0));
+            commits = commits.child(text("◆").key(format!("commit-{i}")).font(pal::HOURS).ink(p.ink).single_line().absolute(at - 3.5, -1.0));
         }
         if q.streak {
-            marks = marks.child(text("▲").key(format!("streak-{i}")).font(pal::HOURS).color(p.cold).single_line().absolute(at - 4.0, -1.0));
+            marks = marks.child(text("▲").key(format!("streak-{i}")).font(pal::HOURS).ink(p.cold).single_line().absolute(at - 4.0, -1.0));
         }
     }
     // When the subagents ran.
@@ -411,9 +412,9 @@ fn chart(s: &Desk, x: &XRay, cx: &Cx<Desk>, sel: usize, range: Option<(usize, us
         .w_full()
         .gap(8.0)
         .center_y()
-        .child(text("Request timeline").font(pal::HEAD).color(p.ink2).single_line())
+        .child(text("Request timeline").font(pal::HEAD).ink(p.ink2).single_line())
         .child(spacer().grow(1.0))
-        .child(text(aside).key("aside").font(pal::SMALL).color(p.ink3).single_line().truncate().shrink().min_w(0.0))
+        .child(text(aside).key("aside").font(pal::SMALL).ink(p.ink3).single_line().truncate().shrink().min_w(0.0))
         .children(x.priced.then(|| unit_pill(s, p)));
     Some(
         col()
@@ -463,7 +464,7 @@ fn unit_pill(s: &Desk, p: &Pal) -> El {
             .checked(on)
             .label(label)
             .on_press(move |s: &mut Desk| s.requests.tokens = tokens)
-            .child(text(label).font(pal::SMALL_STRONG).color(if on { p.on_accent } else { p.ink2 }).single_line())
+            .child(text(label).font(pal::SMALL_STRONG).ink(if on { p.on_accent } else { p.ink2 }).single_line())
     };
     row().key("unit").gap(1.0).padding(2.0).radius(PILL).fill(p.panel).child(seg("$", !s.requests.tokens, false)).child(seg("tokens", s.requests.tokens, true))
 }
@@ -471,10 +472,10 @@ fn unit_pill(s: &Desk, p: &Pal) -> El {
 /// What the colors and marks are.
 fn legend(x: &XRay, p: &Pal) -> El {
     let swatch = |c: Color, t: &str| {
-        row().gap(5.0).center_y().child(el().w(9.0).h(9.0).radius(R_MARK).fill(c)).child(text(t.to_string()).font(pal::SMALL).color(p.ink2).single_line())
+        row().gap(5.0).center_y().child(el().w(9.0).h(9.0).radius(R_MARK).fill(c)).child(text(t.to_string()).font(pal::SMALL).ink(p.ink2).single_line())
     };
     let line = |c: Color, t: &str, w: f32| {
-        row().gap(5.0).center_y().child(el().w(w).h(10.0).fill(c)).child(text(t.to_string()).font(pal::SMALL).color(p.ink2).single_line())
+        row().gap(5.0).center_y().child(el().w(w).h(10.0).fill(c)).child(text(t.to_string()).font(pal::SMALL).ink(p.ink2).single_line())
     };
     let parts: Vec<usize> = (0..5).filter(|&i| x.points.iter().any(|q| q.parts[i].tokens > 0.0)).collect();
     let mut out = row()
@@ -484,19 +485,18 @@ fn legend(x: &XRay, p: &Pal) -> El {
         .gap(12.0)
         .flex_wrap()
         .children(parts.into_iter().map(|i| swatch(part_color(i, p), Component::ALL[i].name())));
-    out = out.child(row().gap(5.0).center_y().child(el().w(14.0).h(1.5).fill(p.ink2)).child(text("context").font(pal::SMALL).color(p.ink2).single_line()));
+    out = out.child(row().gap(5.0).center_y().child(el().w(14.0).h(1.5).fill(p.ink2)).child(text("context").font(pal::SMALL).ink(p.ink2).single_line()));
     out = out.child(line(p.cold, &format!("miss ≥ {}", usd(RED_USD)), 1.5)).child(line(p.write, "miss", 1.5));
     out = out.child(
         row()
             .gap(5.0)
             .center_y()
             .child(el().w(1.0).h(10.0).border(1.0, p.ink2).border_dash(2.0, 2.0))
-            .child(text("compaction").font(pal::SMALL).color(p.ink2).single_line()),
+            .child(text("compaction").font(pal::SMALL).ink(p.ink2).single_line()),
     );
     let has = |k: fn(&MarkKind) -> bool| x.marks.iter().any(|m| k(&m.kind));
     if has(|k| matches!(k, MarkKind::Typed)) {
-        out =
-            out.child(row().gap(5.0).center_y().child(crate::view::dot(p.message, 5.0)).child(text("you typed").font(pal::SMALL).color(p.ink2).single_line()));
+        out = out.child(row().gap(5.0).center_y().child(crate::view::dot(p.message, 5.0)).child(text("you typed").font(pal::SMALL).ink(p.ink2).single_line()));
     }
     if has(|k| matches!(k, MarkKind::Interrupt)) {
         out = out.child(
@@ -504,7 +504,7 @@ fn legend(x: &XRay, p: &Pal) -> El {
                 .gap(5.0)
                 .center_y()
                 .child(el().w(5.0).h(5.0).radius(1.0).fill(p.stop))
-                .child(text("you stopped it").font(pal::SMALL).color(p.ink2).single_line()),
+                .child(text("you stopped it").font(pal::SMALL).ink(p.ink2).single_line()),
         );
     }
     if x.points.iter().any(|q| q.streak) {
@@ -512,8 +512,8 @@ fn legend(x: &XRay, p: &Pal) -> El {
             row()
                 .gap(5.0)
                 .center_y()
-                .child(text("▲").font(pal::HOURS).color(p.cold).single_line())
-                .child(text("3 failed calls in a row").font(pal::SMALL).color(p.ink2).single_line()),
+                .child(text("▲").font(pal::HOURS).ink(p.cold).single_line())
+                .child(text("3 failed calls in a row").font(pal::SMALL).ink(p.ink2).single_line()),
         );
     }
     if x.points.iter().any(|q| q.commits > 0) {
@@ -521,8 +521,8 @@ fn legend(x: &XRay, p: &Pal) -> El {
             row()
                 .gap(5.0)
                 .center_y()
-                .child(text("◆").font(pal::HOURS).color(p.ink).single_line())
-                .child(text("commit").font(pal::SMALL).color(p.ink2).single_line()),
+                .child(text("◆").font(pal::HOURS).ink(p.ink).single_line())
+                .child(text("commit").font(pal::SMALL).ink(p.ink2).single_line()),
         );
     }
     // The time after the last request: the cache's band and the next request.
@@ -531,7 +531,7 @@ fn legend(x: &XRay, p: &Pal) -> El {
             .gap(5.0)
             .center_y()
             .child(row().child(el().w(9.0).h(5.0).radius(1.5).fill(p.warm.alpha(0.75))).child(el().w(9.0).h(5.0).radius(1.5).fill(p.cold.alpha(0.75))))
-            .child(text("cache warm, then cold, after the last request").font(pal::SMALL).color(p.ink2).single_line()),
+            .child(text("cache warm, then cold, after the last request").font(pal::SMALL).ink(p.ink2).single_line()),
     );
     if x.priced {
         out = out.child(
@@ -539,7 +539,7 @@ fn legend(x: &XRay, p: &Pal) -> El {
                 .gap(5.0)
                 .center_y()
                 .child(el().w(9.0).h(10.0).radius(2.0).border(1.2, p.ink2).border_dash(2.0, 2.0))
-                .child(text("next request, estimated").font(pal::SMALL).color(p.ink2).single_line()),
+                .child(text("next request, estimated").font(pal::SMALL).ink(p.ink2).single_line()),
         );
     }
     if !x.subagent_spans.is_empty() {
@@ -548,7 +548,7 @@ fn legend(x: &XRay, p: &Pal) -> El {
                 .gap(5.0)
                 .center_y()
                 .child(el().w(14.0).h(4.0).radius(2.0).fill(p.agents[0].alpha(0.7)))
-                .child(text("subagent").font(pal::SMALL).color(p.ink2).single_line()),
+                .child(text("subagent").font(pal::SMALL).ink(p.ink2).single_line()),
         );
     }
     out
@@ -574,7 +574,7 @@ fn hover_card(x: &XRay, c: &Column, dollars: bool, p: &Pal) -> El {
             local_time(pts[pts.len() - 1].ts_ms, "%H:%M:%S")
         )
     };
-    let mut body = col().w(280.0).gap(3.0).child(text(head).key("hover-head").font(pal::SMALL_STRONG).color(p.ink).single_line().truncate());
+    let mut body = col().w(280.0).gap(3.0).child(text(head).key("hover-head").font(pal::SMALL_STRONG).ink(p.ink).single_line().truncate());
     for i in 0..5 {
         let (t, u): (f64, f64) = pts.iter().map(|q| (q.parts[i].tokens, q.parts[i].usd)).fold((0.0, 0.0), |a, b| (a.0 + b.0, a.1 + b.1));
         if t <= 0.0 {
@@ -586,22 +586,21 @@ fn hover_card(x: &XRay, c: &Column, dollars: bool, p: &Pal) -> El {
                 .gap(6.0)
                 .center_y()
                 .child(el().w(8.0).h(8.0).radius(2.0).fill(part_color(i, p)))
-                .child(text(Component::ALL[i].name()).font(pal::SMALL).color(p.ink2).single_line().grow(1.0).min_w(0.0))
-                .child(text(tokens(t)).font(pal::SMALL_NUM).color(p.ink2).single_line())
-                .children(x.priced.then(|| row().w(52.0).justify_end().child(text(usd(u)).font(pal::SMALL_NUM).color(p.ink).single_line()))),
+                .child(text(Component::ALL[i].name()).font(pal::SMALL).ink(p.ink2).single_line().grow(1.0).min_w(0.0))
+                .child(text(tokens(t)).font(pal::SMALL_NUM).ink(p.ink2).single_line())
+                .children(x.priced.then(|| row().w(52.0).justify_end().child(text(usd(u)).font(pal::SMALL_NUM).ink(p.ink).single_line()))),
         );
     }
     let total = if x.priced { usd(pts.iter().map(|q| q.usd).sum()) } else { format!("{} tok", tokens(c.parts.iter().sum::<f64>())) };
     let _ = dollars;
-    body =
-        body.child(text(format!("cost {total} · context {}", tokens(c.context as f64))).key("hover-total").font(pal::SMALL_STRONG).color(p.ink).single_line());
+    body = body.child(text(format!("cost {total} · context {}", tokens(c.context as f64))).key("hover-total").font(pal::SMALL_STRONG).ink(p.ink).single_line());
     for q in pts {
         if let Some(m) = &q.miss {
             let mut t = format!("{}: {}", if m.cause.expected() { "rebuilt" } else { "missed" }, m.text());
             if let Some(a) = m.premium_usd.filter(|_| !m.cause.expected()) {
                 t += &format!(" · {} avoidable", usd(a));
             }
-            body = body.child(text(t).key("hover-miss").font(pal::SMALL).color(if red(m) { p.cold } else { p.ink2 }).wrap());
+            body = body.child(text(t).key("hover-miss").font(pal::SMALL).ink(if red(m) { p.cold } else { p.ink2 }).wrap());
         }
     }
     let mut notes = Vec::new();
@@ -619,7 +618,7 @@ fn hover_card(x: &XRay, c: &Column, dollars: bool, p: &Pal) -> El {
         notes.push(if typed == 1 { "you typed before it".to_string() } else { format!("you typed {typed} times") });
     }
     if !notes.is_empty() {
-        body = body.child(text(notes.join(" · ")).font(pal::SMALL).color(p.ink2).single_line().truncate());
+        body = body.child(text(notes.join(" · ")).font(pal::SMALL).ink(p.ink2).single_line().truncate());
     }
     col().key("hover-card").padding(10.0).radius(10.0).fill(p.panel).border(1.0, p.line).shadow(2.0, 8.0, Color::BLACK.alpha(0.18)).child(body)
 }
@@ -647,9 +646,9 @@ fn split(parts: &[(usize, f64, f64)], priced: bool, p: &Pal) -> El {
             .gap(8.0)
             .center_y()
             .child(el().w(9.0).h(9.0).radius(R_MARK).fill(part_color(*i, p)))
-            .child(text(Component::ALL[*i].name()).font(pal::BODY).color(p.ink).single_line().grow(1.0).min_w(0.0))
-            .child(row().w(56.0).justify_end().child(text(tokens(*t)).font(pal::BODY_NUM).color(p.ink2).single_line()))
-            .children(priced.then(|| row().w(60.0).justify_end().child(text(usd(*u)).font(pal::STRONG_NUM).color(p.ink).single_line())))
+            .child(text(Component::ALL[*i].name()).font(pal::BODY).ink(p.ink).single_line().grow(1.0).min_w(0.0))
+            .child(row().w(56.0).justify_end().child(text(tokens(*t)).font(pal::BODY_NUM).ink(p.ink2).single_line()))
+            .children(priced.then(|| row().w(60.0).justify_end().child(text(usd(*u)).font(pal::STRONG_NUM).ink(p.ink).single_line())))
     }));
     col().w_full().gap(8.0).child(bar).child(rows)
 }
@@ -659,9 +658,9 @@ fn card_box(key: &str, title: String, aside: String, body: El, p: &Pal) -> El {
         .w_full()
         .gap(8.0)
         .center_y()
-        .child(text(title).key("card-title").font(pal::HEAD).color(p.ink2).single_line())
+        .child(text(title).key("card-title").font(pal::HEAD).ink(p.ink2).single_line())
         .child(spacer().grow(1.0))
-        .child(text(aside).key("card-aside").font(pal::SMALL).color(p.ink3).single_line().truncate().shrink().min_w(0.0));
+        .child(text(aside).key("card-aside").font(pal::SMALL).ink(p.ink3).single_line().truncate().shrink().min_w(0.0));
     col().key(key.to_string()).w_full().gap(10.0).child(head).child(col().w_full().padding(14.0).gap(10.0).radius(R_GROUP).fill(p.bar).child(body))
 }
 
@@ -684,8 +683,8 @@ fn request_card(x: &XRay, i: usize, _dollars: bool, p: &Pal) -> El {
     let why = col()
         .w_full()
         .gap(2.0)
-        .child(text(lead).key("why").font(pal::STRONG).color(if missed_red { p.cold } else { p.ink }).wrap().selectable(true))
-        .children((!rest.is_empty()).then(|| text(rest).key("why-rest").font(pal::BODY).color(p.ink2).wrap().selectable(true)));
+        .child(text(lead).key("why").font(pal::STRONG).ink(if missed_red { p.cold } else { p.ink }).wrap().selectable(true))
+        .children((!rest.is_empty()).then(|| text(rest).key("why-rest").font(pal::BODY).ink(p.ink2).wrap().selectable(true)));
     let cost = if q.priced { usd(q.usd) } else { format!("{} tok", tokens(q.total(false))) };
     let parts: Vec<(usize, f64, f64)> = (0..5).map(|k| (k, q.parts[k].tokens, q.parts[k].usd)).collect();
     let left = col()
@@ -697,15 +696,15 @@ fn request_card(x: &XRay, i: usize, _dollars: bool, p: &Pal) -> El {
             row()
                 .gap(8.0)
                 .center_y()
-                .child(text(cost).key("request-cost").font(pal::KPI).color(p.ink).single_line())
-                .child(text(format!("context {}", tokens(q.prompt_tokens as f64))).font(pal::SMALL).color(p.ink2).single_line()),
+                .child(text(cost).key("request-cost").font(pal::KPI).ink(p.ink).single_line())
+                .child(text(format!("context {}", tokens(q.prompt_tokens as f64))).font(pal::SMALL).ink(p.ink2).single_line()),
         )
         .child(split(&parts, q.priced, p));
     let entered_head = if q.first { "What its prompt holds" } else { "What entered since the previous request" };
-    let mut right = col().grow(1.0).w(0.0).min_w(0.0).gap(4.0).child(text(entered_head).font(pal::SMALL_STRONG).color(p.ink2).single_line());
+    let mut right = col().grow(1.0).w(0.0).min_w(0.0).gap(4.0).child(text(entered_head).font(pal::SMALL_STRONG).ink(p.ink2).single_line());
     match &q.entered {
-        None => right = right.child(text("unknown: the log does not show this prompt").key("entered-unknown").font(pal::BODY).color(p.ink2)),
-        Some(e) if e.is_empty() => right = right.child(text("nothing new").font(pal::BODY).color(p.ink2)),
+        None => right = right.child(text("unknown: the log does not show this prompt").key("entered-unknown").font(pal::BODY).ink(p.ink2)),
+        Some(e) if e.is_empty() => right = right.child(text("nothing new").font(pal::BODY).ink(p.ink2)),
         Some(e) => {
             let (top, more, more_tokens) = e.top(ENTERED_SHOWN);
             for (k, g) in top.iter().enumerate() {
@@ -716,12 +715,12 @@ fn request_card(x: &XRay, i: usize, _dollars: bool, p: &Pal) -> El {
                         .w_full()
                         .gap(8.0)
                         .center_y()
-                        .child(row().w(52.0).justify_end().child(text(tokens(g.tokens)).font(pal::BODY_NUM).color(p.ink).single_line()))
-                        .child(text(what).font(pal::BODY).color(p.ink).single_line().truncate_middle().grow(1.0).min_w(0.0)),
+                        .child(row().w(52.0).justify_end().child(text(tokens(g.tokens)).font(pal::BODY_NUM).ink(p.ink).single_line()))
+                        .child(text(what).font(pal::BODY).ink(p.ink).single_line().truncate_middle().grow(1.0).min_w(0.0)),
                 );
             }
             if more > 0 {
-                right = right.child(text(format!("{more} more, {}", tokens(more_tokens))).font(pal::SMALL).color(p.ink2).single_line());
+                right = right.child(text(format!("{more} more, {}", tokens(more_tokens))).font(pal::SMALL).ink(p.ink2).single_line());
             }
         }
     }
@@ -731,9 +730,9 @@ fn request_card(x: &XRay, i: usize, _dollars: bool, p: &Pal) -> El {
         changes.push((g, false));
     }
     if !changes.is_empty() {
-        right = right.child(el().h(4.0)).child(text("What changed since the previous request").font(pal::SMALL_STRONG).color(p.ink2).single_line());
+        right = right.child(el().h(4.0)).child(text("What changed since the previous request").font(pal::SMALL_STRONG).ink(p.ink2).single_line());
         for (k, (t, hot)) in changes.into_iter().enumerate() {
-            right = right.child(text(t).key(format!("change-{k}")).font(pal::BODY).color(if hot { p.cold } else { p.ink }).wrap());
+            right = right.child(text(t).key(format!("change-{k}")).font(pal::BODY).ink(if hot { p.cold } else { p.ink }).wrap());
         }
     }
     let body = col().w_full().gap(12.0).child(why).child(row().w_full().gap(18.0).items_start().child(left).child(right));
@@ -779,14 +778,14 @@ fn range_card(x: &XRay, lo: usize, hi: usize, _dollars: bool, p: &Pal) -> El {
         .w(0.0)
         .min_w(0.0)
         .gap(8.0)
-        .child(text(cost).key("range-cost").font(pal::KPI).color(p.ink).single_line())
+        .child(text(cost).key("range-cost").font(pal::KPI).ink(p.ink).single_line())
         .child(split(&parts, x.priced, p));
     let right = col()
         .grow(1.0)
         .w(0.0)
         .min_w(0.0)
         .gap(5.0)
-        .children(facts.into_iter().enumerate().map(|(k, f)| text(f).key(format!("range-fact-{k}")).font(pal::BODY).color(p.ink).single_line()));
+        .children(facts.into_iter().enumerate().map(|(k, f)| text(f).key(format!("range-fact-{k}")).font(pal::BODY).ink(p.ink).single_line()));
     let body = row().w_full().gap(18.0).items_start().child(left).child(right);
     let aside = format!("{} → {} ({})", local_time(a, "%H:%M"), local_time(b, "%H:%M"), human_duration((b - a) as f64 / 1000.0));
     card_box("range-card", format!("Requests {}–{}", lo + 1, hi + 1), aside, body, p)
@@ -829,20 +828,20 @@ fn table(s: &Desk, x: &XRay, sel: usize, p: &Pal) -> El {
     ];
     let mut body = col().w_full().gap(8.0);
     if lo > 0 {
-        body = body.child(text(format!("and {lo} earlier requests")).key("earlier").font(pal::BODY).color(p.ink2));
+        body = body.child(text(format!("and {lo} earlier requests")).key("earlier").font(pal::BODY).ink(p.ink2));
     }
     body = body.child(inspector::table_dropping(&cols, rows.collect(), &["uncached", "after", "read", "output", "in context"], p));
     if hi < n {
-        body = body.child(text(format!("and {} later requests", n - hi)).key("later").font(pal::BODY).color(p.ink2));
+        body = body.child(text(format!("and {} later requests", n - hi)).key("later").font(pal::BODY).ink(p.ink2));
     }
     let aside = "an after longer than the cache lives is in red".to_string();
     let head = row()
         .w_full()
         .gap(8.0)
         .center_y()
-        .child(text("Requests").font(pal::HEAD).color(p.ink2).single_line())
+        .child(text("Requests").font(pal::HEAD).ink(p.ink2).single_line())
         .child(spacer().grow(1.0))
-        .child(text(aside).font(pal::SMALL).color(p.ink3).single_line().truncate().shrink().min_w(0.0));
+        .child(text(aside).font(pal::SMALL).ink(p.ink3).single_line().truncate().shrink().min_w(0.0));
     col().key("requests").w_full().gap(10.0).child(head).child(col().w_full().padding(14.0).radius(R_GROUP).fill(p.bar).child(body))
 }
 

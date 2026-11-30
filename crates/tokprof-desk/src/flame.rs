@@ -7,6 +7,7 @@ use std::rc::Rc;
 
 use rune::{Color, Cx, El, KeyEvent, col, el, row, spacer};
 
+use crate::masked::Ink;
 use crate::masked::text;
 use tokprof_core::fmt::{tokens, usd};
 use tokprof_core::profile::{Measure, Stacks, Tint};
@@ -442,7 +443,7 @@ pub fn hidden_note(hidden: usize) -> String {
 pub fn tab(s: &Desk, x: &XRay, cx: &Cx<Desk>, p: &Pal) -> Vec<El> {
     let Some(tree) = s.flame_tree() else { return Vec::new() };
     if tree.total() <= 0 {
-        return vec![text(format!("{} has no spend to draw", x.short_id)).font(pal::BODY).color(p.ink2)];
+        return vec![text(format!("{} has no spend to draw", x.short_id)).font(pal::BODY).ink(p.ink2)];
     }
     let width = cx.layout_size(GRAPH).map(|sz| sz[0]).filter(|w| *w > 0.0).unwrap_or(GUESS_W);
     let (root, cursor) = s.flame_at(&tree);
@@ -468,18 +469,10 @@ pub fn tab(s: &Desk, x: &XRay, cx: &Cx<Desk>, p: &Pal) -> Vec<El> {
         .gap(12.0)
         .center_y()
         .child(
-            text(describe(&tree, root, shown))
-                .key("flame-line")
-                .font(pal::SMALL_NUM)
-                .color(p.ink2)
-                .single_line()
-                .truncate()
-                .shrink()
-                .min_w(0.0)
-                .selectable(true),
+            text(describe(&tree, root, shown)).key("flame-line").font(pal::SMALL_NUM).ink(p.ink2).single_line().truncate().shrink().min_w(0.0).selectable(true),
         )
         .child(spacer().grow(1.0))
-        .child(text(hidden_note(hidden)).key("flame-hidden").font(pal::SMALL).color(p.ink3).single_line());
+        .child(text(hidden_note(hidden)).key("flame-hidden").font(pal::SMALL).ink(p.ink3).single_line());
     vec![crumbs(&tree, root, p), col().w_full().gap(8.0).child(group).child(info).child(legend(p))]
 }
 
@@ -491,13 +484,13 @@ fn crumbs(tree: &Tree, root: usize, p: &Pal) -> El {
     let mut out = row().key("flame-crumbs").w_full().gap(2.0).center_y();
     for (k, &i) in line.iter().enumerate() {
         if k > 0 {
-            out = out.child(text("›").font(pal::BODY).color(p.ink3).single_line());
+            out = out.child(text("›").font(pal::BODY).ink(p.ink3).single_line());
         }
         let on = k == last;
         let label = text(tree.nodes[i].name.clone())
             .key("crumb-name")
             .font(if on { pal::STRONG } else { pal::BODY })
-            .color(if on { p.ink } else { p.ink2 })
+            .ink(if on { p.ink } else { p.ink2 })
             .single_line()
             .truncate();
         let crumb = row()
@@ -523,7 +516,7 @@ fn crumbs(tree: &Tree, root: usize, p: &Pal) -> El {
     let n = &tree.nodes[root];
     let share = 100.0 * n.value as f64 / tree.total().max(1) as f64;
     out.child(spacer().grow(1.0))
-        .child(text(format!("{} · {share:.1}% of the session", tree.amount(n.value))).key("flame-total").font(pal::STRONG_NUM).color(p.ink).single_line())
+        .child(text(format!("{} · {share:.1}% of the session", tree.amount(n.value))).key("flame-total").font(pal::STRONG_NUM).ink(p.ink).single_line())
 }
 
 /// A frame's bar: its name inside when it fits, and its value when there is room.
@@ -563,11 +556,11 @@ fn bar(tree: &Tree, b: &Bar, cursor: bool, p: &Pal) -> El {
     // A name is drawn whole, or cut with at least a few characters left; never as "c…".
     if wide(name) || wide(MIN_CHARS + 1) {
         out = out.px(PAD).gap(PAD);
-        out = out.child(text(n.name.clone()).key("frame-name").font(pal::SMALL).color(p.ink).single_line().truncate().shrink().min_w(0.0));
+        out = out.child(text(n.name.clone()).key("frame-name").font(pal::SMALL).ink(p.ink).single_line().truncate().shrink().min_w(0.0));
         let amount = tree.amount(n.value);
         // The value only next to the whole name, with a gap of three characters between them.
         if wide(name + amount.chars().count() + 3) {
-            out = out.child(spacer().grow(1.0)).child(text(amount).key("frame-amount").font(pal::SMALL_NUM).color(p.ink2).single_line());
+            out = out.child(spacer().grow(1.0)).child(text(amount).key("frame-amount").font(pal::SMALL_NUM).ink(p.ink2).single_line());
         }
     }
     out
@@ -587,13 +580,13 @@ fn legend(p: &Pal) -> El {
     let mut out = row().key("flame-legend").w_full().flex_wrap().gaps(6.0, 10.0).center_y();
     for (name, tint) in kinds {
         let swatch = el().w(10.0).h(10.0).radius(R_MARK).fill(swatch(tint, p));
-        out = out.child(row().gap(5.0).center_y().child(swatch).child(text(name).font(pal::SMALL).color(p.ink3).single_line()));
+        out = out.child(row().gap(5.0).center_y().child(swatch).child(text(name).font(pal::SMALL).ink(p.ink3).single_line()));
     }
     let keys = row()
         .key("flame-keys")
         .gap(12.0)
         .center_y()
-        .child(text("click zooms").font(pal::SMALL).color(p.ink3).single_line())
+        .child(text("click zooms").font(pal::SMALL).ink(p.ink3).single_line())
         .child(overlay::hint(&["←", "→", "↑", "↓"], "move", p))
         .child(overlay::hint(&["⏎"], "zoom", p))
         .child(overlay::hint(&["esc"], "out", p))

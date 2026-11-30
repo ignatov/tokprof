@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use rune::{Color, Cx, El, Key as RuneKey, KeyEvent, ScrollSpec, Shape, Span, Tx, canvas, col, el, row, spacer};
 
+use crate::masked::Ink;
 use crate::masked::{rich, text};
 use tokprof_browse::browser::{Key, now_ms};
 use tokprof_browse::week::{Key as WeekKey, Read, WeekLogs, Weeks};
@@ -491,11 +492,11 @@ pub fn bar_controls(s: &Desk, cx: &Cx<Desk>, p: &Pal) -> Vec<El> {
     let this = this_monday(s);
     let first = first_monday(s);
     let back = first.is_none_or(|f| m > f);
-    let mut name = row().gap(6.0).center_y().child(text(core_week::name(m)).key("week-name").font(pal::DAY).color(p.ink).single_line());
+    let mut name = row().gap(6.0).center_y().child(text(core_week::name(m)).key("week-name").font(pal::DAY).ink(p.ink).single_line());
     let k = key(s);
     let again = (s.week.data.reading(&k) && read(s).is_some()) || (s.week.data.summing(&k) && week(s).is_some());
     if again {
-        name = name.child(text("updating…").key("week-updating").font(pal::SMALL).color(p.ink3).single_line());
+        name = name.child(text("updating…").key("week-updating").font(pal::SMALL).ink(p.ink3).single_line());
     }
     let mut out = vec![
         crate::view::step_button("week-back", "‹", "The week before", back, p).on_press_tx(|s: &mut Desk, tx| step(s, -1, tx)),
@@ -510,7 +511,7 @@ pub fn bar_controls(s: &Desk, cx: &Cx<Desk>, p: &Pal) -> Vec<El> {
     let right = if s.status_shown() { cx.layout_with("status", |r| r[0].round()) } else { cx.layout_with("prices", |r| r[0].round()) };
     let room = today.zip(right).map(|(a, b)| b - a - 3.0 * BAR_GAP);
     if let Some(t) = fitting_summary(s, room) {
-        out.push(text(t).key("week-summary").font(pal::BODY).color(p.ink2).single_line().truncate().shrink().min_w(0.0));
+        out.push(text(t).key("week-summary").font(pal::BODY).ink(p.ink2).single_line().truncate().shrink().min_w(0.0));
     }
     out
 }
@@ -566,7 +567,11 @@ pub fn view(s: &Desk, cx: &Cx<Desk>, p: &Pal) -> El {
     col().key(PANE).w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec { stick_bottom: false }).child(rune::memo(
         "week-body",
         crate::view::hash_of((version, s.prices_hidden())),
-        || body(s, p, window_w),
+        || {
+            // The memo keys the body by its id; masks in running text are drawn blurred over it.
+            let masks = crate::masked::layer("week-body");
+            masks.over(body(s, p, window_w), p.ink2)
+        },
     ))
 }
 
@@ -591,7 +596,7 @@ fn body(s: &Desk, p: &Pal, window_w: f32) -> El {
 /// The quiet lines under the bar: `--client`, the filter, and the match by title only.
 fn notes(s: &Desk, p: &Pal) -> Vec<El> {
     let mut out = Vec::new();
-    let line = |key: &'static str, t: String, c: Color| text(t).key(key).w_full().wrap().font(pal::SMALL).color(c);
+    let line = |key: &'static str, t: String, c: Color| text(t).key(key).w_full().wrap().font(pal::SMALL).ink(c);
     if s.week.client_ignored {
         out.push(line("week-client", "Week counts every client: the day store has no client".into(), p.ink3));
     }
@@ -631,7 +636,7 @@ fn waiting_line(key: &'static str, t: String, share: Option<f64>, p: &Pal) -> El
         .gap(12.0)
         .radius(R_GROUP)
         .fill(p.bar)
-        .child(text(t).key("week-progress").font(pal::BODY_NUM).color(p.ink2).single_line().truncate().min_w(0.0));
+        .child(text(t).key("week-progress").font(pal::BODY_NUM).ink(p.ink2).single_line().truncate().min_w(0.0));
     if let Some(share) = share {
         c = c.child(row().w(320.0).child(overlay::meter(share, p.accent, p, 6.0)));
     }
@@ -659,7 +664,7 @@ fn days(s: &Desk, strip_w: f32, p: &Pal) -> Vec<El> {
                 .w_full()
                 .wrap()
                 .font(pal::BODY)
-                .color(p.ink2)
+                .ink(p.ink2)
                 .padding(18.0)
                 .radius(R_GROUP)
                 .fill(p.bar),
@@ -675,7 +680,7 @@ fn days(s: &Desk, strip_w: f32, p: &Pal) -> Vec<El> {
     let (pointer, color) =
         if pointer.is_empty() { ("point at a strip to read it; a click opens the day, a red tick its session".to_string(), p.ink3) } else { (pointer, p.ink2) };
     rows = rows.child(total_row(w, strip_w, p)).child(total_lines(w, p));
-    rows = rows.child(text(pointer).key("week-pointer").h(18.0).pl(LABEL_W + CELL_GAP).font(pal::SMALL_NUM).color(color).single_line().truncate().min_w(0.0));
+    rows = rows.child(text(pointer).key("week-pointer").h(18.0).pl(LABEL_W + CELL_GAP).font(pal::SMALL_NUM).ink(color).single_line().truncate().min_w(0.0));
     // The cursor's ring on a day says that the days have the keyboard.
     let days = col().key(Part::Days.key()).w_full().padding(DAYS_PAD).radius(R_GROUP).fill(p.bar).child(rows);
     vec![days, legend(p), rhythm_lines(s, w, p)]
@@ -698,7 +703,7 @@ fn head(w: &Week, strip_w: f32, p: &Pal) -> El {
             continue;
         }
         let x = (h - axis.from_h) as f32 * per_hour;
-        hours = hours.child(text(label).key(format!("hour-{h}")).font(pal::HOURS).color(p.ink3).single_line().absolute(x - 6.0, 2.0));
+        hours = hours.child(text(label).key(format!("hour-{h}")).font(pal::HOURS).ink(p.ink3).single_line().absolute(x - 6.0, 2.0));
     }
     let mut out = row()
         .key("week-head")
@@ -706,10 +711,10 @@ fn head(w: &Week, strip_w: f32, p: &Pal) -> El {
         .h(18.0)
         .gap(CELL_GAP)
         .center_y()
-        .child(row().w(LABEL_W).child(text("Day").font(pal::SMALL_STRONG).color(p.ink2).single_line()));
+        .child(row().w(LABEL_W).child(text("Day").font(pal::SMALL_STRONG).ink(p.ink2).single_line()));
     out = out.child(hours);
     for (i, h) in ["Spend", "Agent", "Keyboard", "Cold"].into_iter().enumerate() {
-        out = out.child(row().w(NUM_W[i]).justify_end().child(text(h).font(pal::SMALL_STRONG).color(p.ink2).single_line()));
+        out = out.child(row().w(NUM_W[i]).justify_end().child(text(h).font(pal::SMALL_STRONG).ink(p.ink2).single_line()));
     }
     out
 }
@@ -767,12 +772,12 @@ fn day_row(s: &Desk, w: &Week, r: &Row, strip_w: f32, ringed: bool, p: &Pal) -> 
         .w(LABEL_W)
         .pl(6.0)
         .gap(1.0)
-        .child(text(weekday(date)).key("day-weekday").font(pal::STRONG).color(ink).single_line())
-        .child(text(local_time(noon, "%-d %b")).key("day-date").font(pal::SMALL).color(if today { p.accent } else { p.ink3 }).single_line());
+        .child(text(weekday(date)).key("day-weekday").font(pal::STRONG).ink(ink).single_line())
+        .child(text(local_time(noon, "%-d %b")).key("day-date").font(pal::SMALL).ink(if today { p.accent } else { p.ink3 }).single_line());
     let mut line = row().key(format!("week-day-{date}")).w_full().h(ROW_H).gap(CELL_GAP).center_y().radius(R_ROW).child(label);
     match r.kind {
         RowKind::NoLogs => {
-            return line.child(text("no logs").key("day-nologs").font(pal::SMALL).color(p.ink3).single_line().grow(1.0));
+            return line.child(text("no logs").key("day-nologs").font(pal::SMALL).ink(p.ink3).single_line().grow(1.0));
         }
         RowKind::Future => {
             let strip = el().key("strip").w(strip_w).h(ROW_H).child(el().absolute(0.0, STRIP_TOP).w(strip_w).h(STRIP_H).radius(4.0).border(1.0, p.row_line));
@@ -789,7 +794,7 @@ fn day_row(s: &Desk, w: &Week, r: &Row, strip_w: f32, ringed: bool, p: &Pal) -> 
         (format!("{} cold", int(r.cold as u64)), if r.cold > 0 { p.cold } else { p.ink3 }, "day-cold"),
     ];
     for (i, (t, c, k)) in cells.into_iter().enumerate() {
-        line = line.child(row().w(NUM_W[i]).justify_end().child(text(t).key(k).font(pal::STRONG_NUM).color(c).single_line()));
+        line = line.child(row().w(NUM_W[i]).justify_end().child(text(t).key(k).font(pal::STRONG_NUM).ink(c).single_line()));
     }
     let line =
         line.role("button").label(format!("{} {}", weekday(date), local_time(noon, "%-d %b"))).on_press_tx(move |s: &mut Desk, tx| open_day(s, date, tx));
@@ -840,7 +845,7 @@ fn strip(s: &Desk, w: &Week, r: &Row, strip_w: f32, today: bool, p: &Pal) -> El 
                 .center()
                 .radius(4.0)
                 .fill(p.now)
-                .child(text(label).font(pal::SMALL_STRONG).color(p.on_accent).single_line()),
+                .child(text(label).font(pal::SMALL_STRONG).ink(p.on_accent).single_line()),
         );
     }
     // The edge marks of a day longer than the axis.
@@ -979,7 +984,7 @@ fn session_label(s: &Desk, session: &str) -> String {
 /// What the strips' colors are.
 fn legend(p: &Pal) -> El {
     let swatch = |c: Color| el().w(10.0).h(10.0).radius(R_MARK).fill(c);
-    let item = |e: El, t: &str| row().gap(6.0).center_y().child(e).child(text(t.to_string()).font(pal::SMALL).color(p.ink2).single_line());
+    let item = |e: El, t: &str| row().gap(6.0).center_y().child(e).child(text(t.to_string()).font(pal::SMALL).ink(p.ink2).single_line());
     row()
         .key("week-legend")
         .w_full()
@@ -1110,9 +1115,9 @@ fn total_row(w: &Week, strip_w: f32, p: &Pal) -> El {
         .h(28.0)
         .gap(CELL_GAP)
         .center_y()
-        .child(text(total_label(w)).key("total-label").w(LABEL_W + CELL_GAP + strip_w).pl(6.0).font(pal::STRONG).color(p.ink).single_line().truncate());
+        .child(text(total_label(w)).key("total-label").w(LABEL_W + CELL_GAP + strip_w).pl(6.0).font(pal::STRONG).ink(p.ink).single_line().truncate());
     for (i, (t, c, k)) in cells.into_iter().enumerate() {
-        line = line.child(row().w(NUM_W[i]).justify_end().child(text(t).key(k).font(pal::STRONG_NUM).color(c).single_line()));
+        line = line.child(row().w(NUM_W[i]).justify_end().child(text(t).key(k).font(pal::STRONG_NUM).ink(c).single_line()));
     }
     col().w_full().child(el().w_full().h(1.0).fill(p.row_line)).child(line)
 }
@@ -1120,7 +1125,7 @@ fn total_row(w: &Week, strip_w: f32, p: &Pal) -> El {
 /// The lines under the footer that the tiles do not hold: what the week compares with, the last
 /// full week for a week in progress, and the line on rows and totals.
 fn total_lines(w: &Week, p: &Pal) -> El {
-    let line = |key: &'static str, t: String, font, c: Color| text(t).key(key).w_full().wrap().font(font).color(c);
+    let line = |key: &'static str, t: String, font, c: Color| text(t).key(key).w_full().wrap().font(font).ink(c);
     let mut c = col().key("week-total-lines").w_full().pl(LABEL_W + CELL_GAP).gap(3.0).child(line("total-note", before_note(w), pal::SMALL, p.ink3));
     if let Some(l) = &w.last_week {
         let t = format!(
@@ -1203,9 +1208,9 @@ fn rhythm_lines(s: &Desk, w: &Week, p: &Pal) -> El {
                 }
                 at += run.len();
             }
-            rich(body.clone(), spans).key("line-text").grow(1.0).min_w(0.0).font(pal::BODY).color(p.ink2).selectable(true)
+            rich(body.clone(), spans).key("line-text").grow(1.0).min_w(0.0).font(pal::BODY).ink(p.ink2).selectable(true)
         } else {
-            text(body).key("line-text").grow(1.0).min_w(0.0).wrap().font(pal::BODY).color(if quiet { p.ink3 } else { p.ink2 }).selectable(true)
+            text(body).key("line-text").grow(1.0).min_w(0.0).wrap().font(pal::BODY).ink(if quiet { p.ink3 } else { p.ink2 }).selectable(true)
         };
         c = c.child(
             row()
@@ -1213,7 +1218,7 @@ fn rhythm_lines(s: &Desk, w: &Week, p: &Pal) -> El {
                 .w_full()
                 .gap(12.0)
                 .items_start()
-                .child(text(name).key("line-label").w(64.0).font(pal::STRONG).color(p.ink).single_line())
+                .child(text(name).key("line-label").w(64.0).font(pal::STRONG).ink(p.ink).single_line())
                 .child(body_el),
         );
     }
@@ -1224,17 +1229,17 @@ fn rhythm_lines(s: &Desk, w: &Week, p: &Pal) -> El {
                 .w_full()
                 .gap(12.0)
                 .items_start()
-                .child(text("advice").key("line-label").w(64.0).font(pal::STRONG).color(p.ink).single_line())
-                .child(text(format!("▸ {a}")).key("line-text").grow(1.0).min_w(0.0).wrap().font(pal::BODY).color(p.ink).selectable(true)),
+                .child(text("advice").key("line-label").w(64.0).font(pal::STRONG).ink(p.ink).single_line())
+                .child(text(format!("▸ {a}")).key("line-text").grow(1.0).min_w(0.0).wrap().font(pal::BODY).ink(p.ink).selectable(true)),
         );
     }
     if let Some(g) = t.gone_line().filter(|_| !t.all_gone()) {
-        c = c.child(text(g).key("line-gone").w_full().wrap().pt(4.0).font(pal::SMALL).color(p.ink3));
+        c = c.child(text(g).key("line-gone").w_full().wrap().pt(4.0).font(pal::SMALL).ink(p.ink3));
     }
     if let Some(l) = l {
         let took = read(s).map_or(0.0, |r| r.took.as_secs_f64());
         let line = format!("read {} in {took:.1} s", count(l.files as u64, "log", "logs"));
-        c = c.child(text(line).key("line-read").w_full().pt(4.0).font(pal::SMALL).color(p.ink3).single_line());
+        c = c.child(text(line).key("line-read").w_full().pt(4.0).font(pal::SMALL).ink(p.ink3).single_line());
     }
     c
 }
@@ -1247,9 +1252,9 @@ fn rhythm_lines(s: &Desk, w: &Week, p: &Pal) -> El {
 fn card(key: &'static str, title: &str, aside: Option<String>, content: El, on: bool, p: &Pal) -> El {
     let group = col().key(key).w_full().min_w(0.0).padding(12.0).gap(6.0).radius(R_GROUP).fill(p.bar).child(content);
     let group = overlay::ring(group, on, p);
-    let mut top = row().w_full().gap(8.0).center_y().child(text(title.to_string()).font(pal::HEAD).color(if on { p.accent } else { p.ink2 }).single_line());
+    let mut top = row().w_full().gap(8.0).center_y().child(text(title.to_string()).font(pal::HEAD).ink(if on { p.accent } else { p.ink2 }).single_line());
     if let Some(a) = aside {
-        top = top.child(spacer().grow(1.0)).child(text(a).font(pal::SMALL).color(p.ink3).single_line().truncate().shrink().min_w(0.0));
+        top = top.child(spacer().grow(1.0)).child(text(a).font(pal::SMALL).ink(p.ink3).single_line().truncate().shrink().min_w(0.0));
     }
     col().w_full().gap(8.0).child(top).child(group)
 }
@@ -1266,9 +1271,9 @@ fn column(s: &Desk, p: &Pal) -> Vec<El> {
 
 /// A tile: what it is, the number with a smaller part beside it, and the line under it.
 fn tile(key: &'static str, label: &str, value: String, small: Option<String>, color: Color, under: Option<Vec<(String, Color)>>, p: &Pal) -> El {
-    let mut v = row().gap(5.0).items_end().child(text(value).key("value").font(pal::CARD).color(color).single_line());
+    let mut v = row().gap(5.0).items_end().child(text(value).key("value").font(pal::CARD).ink(color).single_line());
     if let Some(sm) = small {
-        v = v.child(text(sm).key("small").font(pal::SMALL_STRONG).color(p.ink2).single_line().pb(2.0));
+        v = v.child(text(sm).key("small").font(pal::SMALL_STRONG).ink(p.ink2).single_line().pb(2.0));
     }
     let mut c = col()
         .key(key)
@@ -1279,7 +1284,7 @@ fn tile(key: &'static str, label: &str, value: String, small: Option<String>, co
         .gap(2.0)
         .radius(R_TILE)
         .fill(p.panel)
-        .child(text(label.to_string()).font(pal::SMALL).color(p.ink2).single_line().truncate().min_w(0.0));
+        .child(text(label.to_string()).font(pal::SMALL).ink(p.ink2).single_line().truncate().min_w(0.0));
     c = c.child(v);
     if let Some(parts) = under {
         c = c.child(runs("change", parts));
@@ -1326,15 +1331,15 @@ fn tiles(s: &Desk, w: &Week, p: &Pal) -> El {
     while let (Some(a), b) = (it.next(), it.next()) {
         out = out.child(row().w_full().gap(8.0).items_stretch().child(a).children(b));
     }
-    out.child(text(before_note(w)).key("tiles-note").w_full().wrap().font(pal::SMALL).color(p.ink3))
+    out.child(text(before_note(w)).key("tiles-note").w_full().wrap().font(pal::SMALL).ink(p.ink3))
 }
 
 /// What to change: the three costliest savings and habits with their advice and sessions.
 fn what_to_change(s: &Desk, w: &Week, p: &Pal) -> El {
     let c = match (read_state(s, w), changes(s)) {
         (Ok(()), Some(c)) => c,
-        (Err(e), _) => return text(e).key("changes-state").w_full().wrap().font(pal::BODY).color(p.ink2),
-        _ => return text(reading_line(s)).key("changes-state").w_full().wrap().font(pal::BODY).color(p.ink2),
+        (Err(e), _) => return text(e).key("changes-state").w_full().wrap().font(pal::BODY).ink(p.ink2),
+        _ => return text(reading_line(s)).key("changes-state").w_full().wrap().font(pal::BODY).ink(p.ink2),
     };
     let lines = lines(c, s.week.open.as_ref());
     let on = s.week.part == Part::Changes;
@@ -1349,14 +1354,14 @@ fn what_to_change(s: &Desk, w: &Week, p: &Pal) -> El {
             .pt(if sec == Section::Habits { 8.0 } else { 0.0 })
             .gap(8.0)
             .center_y()
-            .child(text(title).font(pal::SMALL_STRONG).color(p.ink2).single_line());
+            .child(text(title).font(pal::SMALL_STRONG).ink(p.ink2).single_line());
         if let Some(a) = aside {
-            head = head.child(spacer().grow(1.0)).child(text(a).font(pal::SMALL).color(p.ink3).single_line());
+            head = head.child(spacer().grow(1.0)).child(text(a).font(pal::SMALL).ink(p.ink3).single_line());
         }
         out = out.child(head);
         let rows = shown_rows(c, sec);
         if rows.is_empty() {
-            out = out.child(text(empty).font(pal::SMALL).color(p.ink3).single_line().px(6.0));
+            out = out.child(text(empty).font(pal::SMALL).ink(p.ink3).single_line().px(6.0));
         }
         let first = rows.first().map_or(0.0, |r| r.usd).max(1e-9);
         for r in rows {
@@ -1393,11 +1398,11 @@ fn change_row(c: &Changes, sec: Section, r: &tokprof_core::pool::Row, first: f64
         .px(4.0)
         .gap(6.0)
         .center_y()
-        .child(row().w(10.0).child(text(chevron).font(pal::SMALL).color(p.ink3).single_line()))
-        .child(text(r.name.clone()).key("label").font(pal::BODY).color(p.ink).single_line().truncate().grow(1.0).shrink().min_w(0.0))
+        .child(row().w(10.0).child(text(chevron).font(pal::SMALL).ink(p.ink3).single_line()))
+        .child(text(r.name.clone()).key("label").font(pal::BODY).ink(p.ink).single_line().truncate().grow(1.0).shrink().min_w(0.0))
         .child(row().w(48.0).child(overlay::meter(r.usd / first, p.accent.alpha(0.75), p, 5.0)))
-        .child(row().w(40.0).justify_end().child(text(format!("{:.1}%", 100.0 * r.share)).key("share").font(pal::SMALL_NUM).color(p.ink2).single_line()))
-        .child(row().w(54.0).justify_end().child(text(usd(r.usd)).key("amount").font(pal::STRONG_NUM).color(p.accent).single_line()));
+        .child(row().w(40.0).justify_end().child(text(format!("{:.1}%", 100.0 * r.share)).key("share").font(pal::SMALL_NUM).ink(p.ink2).single_line()))
+        .child(row().w(54.0).justify_end().child(text(usd(r.usd)).key("amount").font(pal::STRONG_NUM).ink(p.accent).single_line()));
     let line = line.key(format!("wchange-{at}")).radius(R_ROW).role("button").label(r.name.clone());
     let line = if ringed { line.fill(p.sel) } else { line.hover(p.hover) };
     let line = line.on_press(move |s: &mut Desk| {
@@ -1405,8 +1410,8 @@ fn change_row(c: &Changes, sec: Section, r: &tokprof_core::pool::Row, first: f64
     });
     let mut out = col().w_full().gap(1.0).child(line);
     if let Some(h) = c.hint(&r.name).filter(|_| !r.name.starts_with("tool hint: ")) {
-        out = out
-            .child(row().w_full().pl(20.0).pr(4.0).pb(3.0).child(text(h.to_string()).key("hint").grow(1.0).min_w(0.0).wrap().font(pal::SMALL).color(p.ink3)));
+        out =
+            out.child(row().w_full().pl(20.0).pr(4.0).pb(3.0).child(text(h.to_string()).key("hint").grow(1.0).min_w(0.0).wrap().font(pal::SMALL).ink(p.ink3)));
     }
     out
 }
@@ -1438,14 +1443,14 @@ fn session_line(s: &Desk, at: usize, x: &SessionCost, ringed: bool, p: &Pal) -> 
             text(title)
                 .key("session-title")
                 .font(pal::SMALL)
-                .color(if listed.is_some() { p.ink } else { p.ink3 })
+                .ink(if listed.is_some() { p.ink } else { p.ink3 })
                 .single_line()
                 .truncate()
                 .grow(1.0)
                 .shrink()
                 .min_w(0.0),
         )
-        .child(row().w(54.0).justify_end().child(text(usd(x.usd)).font(pal::SMALL_NUM).color(p.ink).single_line()))
+        .child(row().w(54.0).justify_end().child(text(usd(x.usd)).font(pal::SMALL_NUM).ink(p.ink).single_line()))
         .role("button")
         .label(x.session.clone())
         .on_press_tx(move |s: &mut Desk, tx| crate::changes::open_session(s, &target, tx));
@@ -1458,7 +1463,7 @@ fn next_week(t: &Sums, p: &Pal) -> El {
     let mut c = col().w_full().gap(4.0);
     for (i, l) in lines.into_iter().enumerate() {
         let (font, color) = if i == 0 { (pal::STRONG, p.ink) } else { (pal::SMALL, p.ink2) };
-        c = c.child(text(l).key(if i == 0 { "next-line" } else { "next-other" }).w_full().wrap().font(font).color(color).selectable(true));
+        c = c.child(text(l).key(if i == 0 { "next-line" } else { "next-other" }).w_full().wrap().font(font).ink(color).selectable(true));
     }
     c
 }
@@ -1468,7 +1473,7 @@ fn next_week(t: &Sums, p: &Pal) -> El {
 fn projects(s: &Desk, w: &Week, p: &Pal) -> El {
     let (shown, more) = w.shown_projects();
     if shown.is_empty() {
-        return text("No spend this week.").key("projects-none").font(pal::BODY).color(p.ink2).single_line();
+        return text("No spend this week.").key("projects-none").font(pal::BODY).ink(p.ink2).single_line();
     }
     let on = s.week.part == Part::Projects;
     let first = shown[0].usd.max(1e-9);
@@ -1485,13 +1490,11 @@ fn projects(s: &Desk, w: &Week, p: &Pal) -> El {
             .gap(6.0)
             .center_y()
             .radius(R_ROW)
-            .child(text(names.of(&x.name)).key("label").font(pal::BODY).color(p.ink).single_line().truncate().w(108.0))
+            .child(text(names.of(&x.name)).key("label").font(pal::BODY).ink(p.ink).single_line().truncate().w(108.0))
             .child(overlay::meter(x.usd / first, p.bars, p, 5.0))
-            .child(row().w(50.0).justify_end().child(text(usd(x.usd)).key("amount").font(pal::STRONG_NUM).color(p.ink).single_line()))
-            .child(row().w(34.0).justify_end().child(text(format!("{:.0}%", 100.0 * x.share)).key("share").font(pal::SMALL_NUM).color(p.ink2).single_line()))
-            .child(
-                row().w(40.0).justify_end().child(text(hours(x.agent_minutes as i64 * 60_000)).key("hours").font(pal::SMALL_NUM).color(p.ink2).single_line()),
-            )
+            .child(row().w(50.0).justify_end().child(text(usd(x.usd)).key("amount").font(pal::STRONG_NUM).ink(p.ink).single_line()))
+            .child(row().w(34.0).justify_end().child(text(format!("{:.0}%", 100.0 * x.share)).key("share").font(pal::SMALL_NUM).ink(p.ink2).single_line()))
+            .child(row().w(40.0).justify_end().child(text(hours(x.agent_minutes as i64 * 60_000)).key("hours").font(pal::SMALL_NUM).ink(p.ink2).single_line()))
             .role("button")
             .label(x.name.clone())
             .on_press_tx(move |s: &mut Desk, tx| filter_project(s, &name, tx));
@@ -1506,7 +1509,7 @@ fn projects(s: &Desk, w: &Week, p: &Pal) -> El {
             .px(4.0)
             .center_y()
             .radius(R_ROW)
-            .child(text(format!("{} more", int(more as u64))).key("label").font(pal::SMALL).color(p.ink3).single_line());
+            .child(text(format!("{} more", int(more as u64))).key("label").font(pal::SMALL).ink(p.ink3).single_line());
         out = out.child(if ringed { line.fill(p.sel) } else { line });
     }
     out

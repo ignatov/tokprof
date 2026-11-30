@@ -3,11 +3,15 @@
 ## ADDED Requirements
 
 ### Requirement: Hide prices in the window
-The window SHALL apply Hide prices (see hidden-prices) to everything it draws: the lanes, the details pane, the inspector and its tabs, Sessions, Week, Month, Quarter and Year, the tooltips, the palette and the menu bar countdown. An amount alone in its text is drawn as its mask, blurred, in its style and place; one inside running text is under a soft mark of its width. The real digits are never drawn. A money axis of a chart shows no numbers, and its bars, grid lines and labels stay.
+The window SHALL apply Hide prices (see hidden-prices) to everything it draws: the lanes, the details pane, the inspector and its tabs, Sessions, Week, Month, Quarter and Year, the tooltips, the palette and the menu bar countdown. Each amount is drawn as its mask, blurred, in its place and color; inside running text the words around it do not move. The real digits are never drawn. A money axis of a chart shows no numbers, and its bars, grid lines and labels stay.
 
 #### Scenario: A masked amount
 - **WHEN** prices are hidden and the day summary shows `$12.40 spent`
-- **THEN** a blurred mark of the width of `$12.40` stands where the amount was, and `spent` reads as before
+- **THEN** a blurred `$••.••` stands where the amount was, and `spent` reads as before
+
+#### Scenario: An amount inside a sentence
+- **WHEN** prices are hidden and Requests shows `This request wrote 533.3k again ($4.27) because the cache had expired` in red
+- **THEN** a blurred red `$•.••` stands where `$4.27` was, the words around it stay where they were, and no gray mark is drawn
 
 #### Scenario: A money axis
 - **WHEN** prices are hidden and Requests is in `$`

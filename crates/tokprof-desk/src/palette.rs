@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 
 use rune::{Color, El, Key as RuneKey, KeyEvent, ScrollSpec, Span, TextStyle, Tx, col, el, row, spacer};
 
+use crate::masked::Ink;
 use crate::masked::{rich, text};
 use tokprof_browse::browser::{Key, Sort, now_ms};
 use tokprof_core::fmt::{local_time, usd};
@@ -802,10 +803,10 @@ pub fn view(s: &Desk, palette: &Palette, p: &Pal) -> El {
     if palette.query.is_empty() {
         field = field
             .child(caret())
-            .child(text("Search sessions, tabs, days and actions").font(QUERY).color(p.ink3).single_line().truncate().shrink().min_w(0.0).pl(2.0));
+            .child(text("Search sessions, tabs, days and actions").font(QUERY).ink(p.ink3).single_line().truncate().shrink().min_w(0.0).pl(2.0));
     } else {
         field = field
-            .child(text(palette.query.clone()).key("palette-text").font(QUERY).color(p.ink).single_line().truncate_head().shrink().min_w(0.0))
+            .child(text(palette.query.clone()).key("palette-text").font(QUERY).ink(p.ink).single_line().truncate_head().shrink().min_w(0.0))
             .child(caret());
     }
     field = field.child(spacer().grow(1.0)).child(overlay::keycap("⌘K", p));
@@ -816,7 +817,7 @@ pub fn view(s: &Desk, palette: &Palette, p: &Pal) -> El {
             .h(64.0)
             .px(20.0)
             .center_y()
-            .child(text(format!("Nothing matches “{}”", palette.query)).font(pal::BODY).color(p.ink3).single_line().truncate().min_w(0.0))
+            .child(text(format!("Nothing matches “{}”", palette.query)).font(pal::BODY).ink(p.ink3).single_line().truncate().min_w(0.0))
     } else {
         let mut rows = col().w_full().px(8.0).py(6.0);
         let mut group = None;
@@ -827,7 +828,7 @@ pub fn view(s: &Desk, palette: &Palette, p: &Pal) -> El {
                     text(e.group.heading())
                         .key(format!("palette-group-{}", e.group.heading().to_lowercase()))
                         .font(pal::SMALL_STRONG)
-                        .color(p.ink3)
+                        .ink(p.ink3)
                         .single_line()
                         .px(10.0)
                         .pt(if i == 0 { 4.0 } else { 10.0 })
@@ -856,7 +857,7 @@ pub fn view(s: &Desk, palette: &Palette, p: &Pal) -> El {
         .child(overlay::hint(&["⏎"], "open", p))
         .child(overlay::hint(&["esc"], "close", p))
         .child(spacer().grow(1.0))
-        .child(text(count).key("palette-count").font(pal::SMALL).color(p.ink3).single_line());
+        .child(text(count).key("palette-count").font(pal::SMALL).ink(p.ink3).single_line());
     let card = overlay::card("palette", "Command palette", CARD_W, R_CARD, p)
         .child(field)
         .child(el().w_full().h(1.0).fill(p.row_line))
@@ -888,13 +889,13 @@ fn entry_row(i: usize, e: &Entry, on: bool, p: &Pal) -> El {
     if let Some(place) = e.agent {
         r = r.child(crate::view::dot(p.agents[place % p.agents.len()], 7.0));
     }
-    r = r.child(rich(e.title.clone(), spans(&e.title, &e.in_title, p.accent)).key("pick-title").font(pal::BODY).color(p.ink).truncate().shrink().min_w(0.0));
+    r = r.child(rich(e.title.clone(), spans(&e.title, &e.in_title, p.accent)).key("pick-title").font(pal::BODY).ink(p.ink).truncate().shrink().min_w(0.0));
     if !e.detail.is_empty() {
         r = r.child(
             rich(e.detail.clone(), spans(&e.detail, &e.in_detail, p.accent))
                 .key("pick-detail")
                 .font(pal::SMALL)
-                .color(p.ink3)
+                .ink(p.ink3)
                 .truncate()
                 .shrink()
                 .min_w(0.0)
@@ -904,7 +905,7 @@ fn entry_row(i: usize, e: &Entry, on: bool, p: &Pal) -> El {
     r = r.child(spacer().grow(1.0));
     if !e.right.is_empty() {
         let font = if e.group == Group::Sessions { pal::STRONG_NUM } else { pal::SMALL_NUM };
-        r = r.child(text(e.right.clone()).key("pick-right").font(font).color(if e.group == Group::Sessions { p.ink } else { p.ink2 }).single_line());
+        r = r.child(text(e.right.clone()).key("pick-right").font(font).ink(if e.group == Group::Sessions { p.ink } else { p.ink2 }).single_line());
     }
     if !e.keys.is_empty() {
         r = r.child(row().gap(3.0).children(e.keys.iter().map(|k| overlay::keycap(k, p))));

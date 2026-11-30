@@ -7,6 +7,7 @@
 
 use rune::{Color, Cx, El, ScrollSpec, Shape, canvas, col, el, row, spacer};
 
+use crate::masked::Ink;
 use crate::masked::text;
 use tokprof_browse::browser::now_ms;
 use tokprof_browse::render_rhythm::DayParts;
@@ -258,7 +259,7 @@ fn header(s: &Desk, p: &Pal) -> El {
         .gap(12.0)
         .center_y()
         .child(caption)
-        .children(no_lane(s).map(|t| text(t).key("no-lane").font(pal::SMALL).color(p.ink3).single_line().truncate().shrink().min_w(0.0)))
+        .children(no_lane(s).map(|t| text(t).key("no-lane").font(pal::SMALL).ink(p.ink3).single_line().truncate().shrink().min_w(0.0)))
         .child(spacer().grow(1.0))
         .child(zoom)
 }
@@ -286,13 +287,16 @@ pub fn version(s: &Desk, cx: &Cx<Desk>, max_h: f32, theme: &str) -> u64 {
 
 /// The lanes of the day the browser shows, at most `max_h` points high with what is under them.
 pub fn lanes(s: &Desk, cx: &Cx<Desk>, p: &Pal, max_h: f32) -> El {
-    match s.browser.day_parts() {
+    // The masks in the legend's sentences are drawn blurred over the lanes.
+    let masks = crate::masked::layer("lanes");
+    let lanes = match s.browser.day_parts() {
         Some(parts) => lanes_of(s, parts, cx, p, max_h),
         None => {
             let note = format!("computing the day of {}…", local_time(s.browser.day_noon(), "%Y-%m-%d"));
-            frame(s, row().h(3.0 * LANE).px(16.0).center_y().child(text(note).key("lanes-note").font(pal::BODY).color(p.ink2)), p)
+            frame(s, row().h(3.0 * LANE).px(16.0).center_y().child(text(note).key("lanes-note").font(pal::BODY).ink(p.ink2)), p)
         }
-    }
+    };
+    masks.over(lanes, p.ink2)
 }
 
 /// The lanes' frame: their header over `body`, and the line under them.
@@ -306,9 +310,7 @@ pub fn lanes_of(s: &Desk, parts: &DayParts, cx: &Cx<Desk>, p: &Pal, max_h: f32) 
     let b = &s.browser;
     let frame = |body: El| frame(s, body, p);
     let Some((_, lanes)) = &parts.strip else {
-        return frame(
-            row().h(3.0 * LANE).px(16.0).center_y().child(text("nobody typed in a session this day").key("lanes-note").font(pal::BODY).color(p.ink2)),
-        );
+        return frame(row().h(3.0 * LANE).px(16.0).center_y().child(text("nobody typed in a session this day").key("lanes-note").font(pal::BODY).ink(p.ink2)));
     };
     let width = cx.layout_size(SCALE).map_or(1000.0, |sz| sz[0]).max(120.0);
     let now = now_ms();
@@ -334,8 +336,8 @@ pub fn lanes_of(s: &Desk, parts: &DayParts, cx: &Cx<Desk>, p: &Pal, max_h: f32) 
     }
     if shown == 0 && !lanes.lanes.is_empty() {
         let note = format!("no session of this day matches “{}”", b.filter());
-        body = body
-            .child(row().key("lanes-none").w_full().h(LANE).pl(LABEL_WIDTH + 14.0).center_y().child(text(note).font(pal::BODY).color(p.ink2).single_line()));
+        body =
+            body.child(row().key("lanes-none").w_full().h(LANE).pl(LABEL_WIDTH + 14.0).center_y().child(text(note).font(pal::BODY).ink(p.ink2).single_line()));
     }
     // The lanes the room holds, whole: the You and Agents at work lanes, the sessions' and the line when none is
     // listed; those that do not fit scroll, and a line under them says how many there are.
@@ -346,7 +348,7 @@ pub fn lanes_of(s: &Desk, parts: &DayParts, cx: &Cx<Desk>, p: &Pal, max_h: f32) 
     let scroller = col().key("lanes-scroll").w_full().max_h(RULER + fit as f32 * LANE + extra).scroll(ScrollSpec { stick_bottom: false }).child(body);
     let scroller = col().w_full().child(scroller).children((more > 0).then(|| {
         let line = format!("{more} more {} · scroll to see {}", if more == 1 { "lane" } else { "lanes" }, if more == 1 { "it" } else { "them" });
-        row().key("lanes-more").w_full().h(MORE_H).pl(LABEL_WIDTH + 14.0).center_y().child(text(line).font(pal::SMALL).color(p.ink3).single_line())
+        row().key("lanes-more").w_full().h(MORE_H).pl(LABEL_WIDTH + 14.0).center_y().child(text(line).font(pal::SMALL).ink(p.ink3).single_line())
     }));
     let pointer = s.pointer.as_ref().map(|ptr| pointer_text(lanes, &lives, range, ptr, width)).unwrap_or_default();
     // Under the tracks when they leave room; from the window's edge in a narrow one.
@@ -475,7 +477,7 @@ fn ruler(lanes: &StripLanes, g: &Grid, keys: bool, p: &Pal) -> El {
         let x = g.range.x(h, g.width);
         // The now label covers the hours next to it.
         if hour % every == 0 && now_x.is_none_or(|n| (x - n).abs() > 40.0) {
-            scale = scale.child(text(format!("{hour:02}:00")).key(format!("hour-{hour}")).font(pal::HOURS).color(p.ink3).single_line().absolute(x - 14.0, 7.0));
+            scale = scale.child(text(format!("{hour:02}:00")).key(format!("hour-{hour}")).font(pal::HOURS).ink(p.ink3).single_line().absolute(x - 14.0, 7.0));
         }
     }
     if let Some(now) = g.now {
@@ -489,7 +491,7 @@ fn ruler(lanes: &StripLanes, g: &Grid, keys: bool, p: &Pal) -> El {
                 .center_y()
                 .radius(4.0)
                 .fill(p.now)
-                .child(text(local_time(now, "%H:%M")).font(pal::SMALL_STRONG).color(p.on_accent).single_line()),
+                .child(text(local_time(now, "%H:%M")).font(pal::SMALL_STRONG).ink(p.on_accent).single_line()),
         );
     }
     row()
@@ -503,7 +505,7 @@ fn ruler(lanes: &StripLanes, g: &Grid, keys: bool, p: &Pal) -> El {
                 text("Lanes, most actions first")
                     .key("lanes-title")
                     .font(if keys { pal::SMALL_STRONG } else { pal::SMALL })
-                    .color(if keys { p.accent } else { p.ink3 })
+                    .ink(if keys { p.accent } else { p.ink3 })
                     .single_line(),
             ),
         )
@@ -518,12 +520,12 @@ fn label(head: String, rest: String, agent: Option<Color>, p: &Pal) -> El {
     let (cut, rest) = label_parts(&head, &rest, agent.is_some());
     // A head that fits keeps its own width, so the title starts a gap after it; a long one is
     // cut to its share.
-    let head = text(head).key("lane-head").font(pal::STRONG).color(p.ink).single_line();
+    let head = text(head).key("lane-head").font(pal::STRONG).ink(p.ink).single_line();
     let head = match cut {
         Some(w) => head.truncate().w(w),
         None => head,
     };
-    l.child(head).children(rest.map(|r| text(r).key("lane-rest").font(pal::BODY).color(p.ink2).single_line().truncate().shrink().min_w(0.0)))
+    l.child(head).children(rest.map(|r| text(r).key("lane-rest").font(pal::BODY).ink(p.ink2).single_line().truncate().shrink().min_w(0.0)))
 }
 
 /// The least room a lane's title keeps; with less, it is left out and the head takes the room.
@@ -674,11 +676,11 @@ fn legend(pointer: String, lead: f32, p: &Pal) -> El {
             Mark::Work | Mark::Wait | Mark::Present => el().w(10.0).h(10.0).radius(R_MARK).fill(mark_color(m, p)),
             _ => el().w(2.0).h(12.0).radius(1.0).fill(mark_color(m, p)),
         };
-        line = line.child(row().gap(6.0).center_y().child(swatch).child(text(m.name()).font(pal::SMALL).color(p.ink2).single_line()));
+        line = line.child(row().gap(6.0).center_y().child(swatch).child(text(m.name()).font(pal::SMALL).ink(p.ink2).single_line()));
     }
     let tail = el().w(14.0).h(TAIL).linear_gradient(std::f32::consts::FRAC_PI_2, [(0.0, p.tail), (1.0, p.tail.alpha(0.0))]);
-    line = line.child(row().gap(6.0).center_y().child(tail).child(text("cache warm").font(pal::SMALL).color(p.ink2).single_line()));
-    line.child(spacer().grow(1.0)).child(text(pointer).key("pointer-text").font(pal::SMALL_NUM).color(p.ink2).single_line().truncate().shrink().min_w(0.0))
+    line = line.child(row().gap(6.0).center_y().child(tail).child(text("cache warm").font(pal::SMALL).ink(p.ink2).single_line()));
+    line.child(spacer().grow(1.0)).child(text(pointer).key("pointer-text").font(pal::SMALL_NUM).ink(p.ink2).single_line().truncate().shrink().min_w(0.0))
 }
 
 /// A cache line cut into runs, each marked when it is the count of cold returns or an amount of

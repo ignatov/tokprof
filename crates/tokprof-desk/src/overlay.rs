@@ -3,6 +3,7 @@
 
 use rune::{Color, El, col, el, row};
 
+use crate::masked::Ink;
 use crate::masked::text;
 
 use crate::Desk;
@@ -56,13 +57,13 @@ pub fn empty(key: &'static str, head: String, line: Option<El>, p: &Pal) -> El {
         .items_center()
         .radius(R_GROUP)
         .fill(p.bar)
-        .child(text(head).key("empty-head").font(pal::HEAD).color(p.ink).single_line().truncate().min_w(0.0))
+        .child(text(head).key("empty-head").font(pal::HEAD).ink(p.ink).single_line().truncate().min_w(0.0))
         .children(line)
 }
 
 /// A quiet line under an empty state's head.
 pub fn empty_line(t: &str, p: &Pal) -> El {
-    text(t.to_string()).key("empty-line").font(pal::SMALL).color(p.ink3).single_line().truncate().min_w(0.0)
+    text(t.to_string()).key("empty-line").font(pal::SMALL).ink(p.ink3).single_line().truncate().min_w(0.0)
 }
 
 /// The window dimmed and blurred under a card, covering it: a press on it runs `close`, so
@@ -109,11 +110,11 @@ pub fn keycap_on(k: &str, fill: Color, p: &Pal) -> El {
         .radius(5.0)
         .fill(fill)
         .border(1.0, p.row_line)
-        .child(text(k.to_string()).font(pal::SMALL_STRONG).color(p.ink2).single_line())
+        .child(text(k.to_string()).font(pal::SMALL_STRONG).ink(p.ink2).single_line())
 }
 
 /// Keys and what they do, as the foot of a card names them.
 pub fn hint(keys: &[&str], what: &str, p: &Pal) -> El {
     let caps = keys.iter().map(|k| keycap(k, p));
-    row().gap(3.0).center_y().children(caps).child(text(what.to_string()).font(pal::SMALL).color(p.ink3).single_line().pl(4.0))
+    row().gap(3.0).center_y().children(caps).child(text(what.to_string()).font(pal::SMALL).ink(p.ink3).single_line().pl(4.0))
 }

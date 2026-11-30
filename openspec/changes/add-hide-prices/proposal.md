@@ -24,6 +24,7 @@ The author's decisions of 2026-11-30:
 3. The window: also only during the run. Nothing goes to `prefs.json`. The Settings switch stays, but it is not saved. `--hide-prices` is a check aid for `--snap` and `--tree`.
 4. The key is `$` in both the window and `tokprof ui`, plus a palette entry. No ⌘ shortcut.
 5. The rest as proposed: an icon button with an eye in the title bar and a Settings switch; the menu bar countdown masks as text; sort by cost stays; copied text holds the mask; saved files (`f`, `o`, `c`) keep real dollars; the plain CLI reports are unchanged.
+6. An amount inside a sentence is blurred too, as an amount alone in a cell is, not covered with a gray mark. The blur is of a placeholder, never of the real digits.
 
 Also as proposed: hidden is every money amount; tokens, counts, times, percents (also `21% of the session`), labels and chart shapes are kept. The window blurs a placeholder of the amount's width, never the real digits (Rune can blur: it already blurs the window under the settings panel). A `--hide-prices` for the plain CLI reports is a possible follow-up.
 

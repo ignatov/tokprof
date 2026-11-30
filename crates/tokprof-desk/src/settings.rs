@@ -6,6 +6,7 @@ use std::time::Instant;
 use rune::prefs::{Prefs, PrefsError};
 use rune::{Color, El, Key as RuneKey, KeyEvent, ScrollSpec, Tx, col, el, row, spacer};
 
+use crate::masked::Ink;
 use crate::masked::text;
 
 use crate::overlay::{self, PILL, R_CARD, R_GROUP, R_TILE};
@@ -368,15 +369,15 @@ pub fn panel(s: &Desk, panel: Panel, p: &Pal, height: f32) -> El {
         .center_y()
         .radius(PILL)
         .fill(p.bar)
-        .child(text(if shown.dark() { "☾" } else { "☀" }).font(pal::BODY).color(p.ink2).single_line())
-        .child(text(shown.name.clone()).font(pal::SMALL_STRONG).color(p.ink2).single_line());
+        .child(text(if shown.dark() { "☾" } else { "☀" }).font(pal::BODY).ink(p.ink2).single_line())
+        .child(text(shown.name.clone()).font(pal::SMALL_STRONG).ink(p.ink2).single_line());
     let head = row()
         .w_full()
         .px(CARD_PAD)
         .pt(20.0)
         .pb(16.0)
         .center_y()
-        .child(text("Settings").key("settings-title").font(pal::TITLE).color(p.ink).single_line())
+        .child(text("Settings").key("settings-title").font(pal::TITLE).ink(p.ink).single_line())
         .child(spacer().grow(1.0))
         .child(badge);
     let body = col().key("settings-body").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec { stick_bottom: false }).child(
@@ -400,7 +401,7 @@ pub fn panel(s: &Desk, panel: Panel, p: &Pal, height: f32) -> El {
         .role("button")
         .label("Done")
         .on_press(|s: &mut Desk| s.panel = None)
-        .child(text("Done").font(pal::STRONG).color(p.on_accent).single_line());
+        .child(text("Done").font(pal::STRONG).ink(p.on_accent).single_line());
     let foot = row()
         .w_full()
         .px(CARD_PAD)
@@ -430,7 +431,7 @@ fn section(part: Part, title: &'static str, content: El, keyboard: Part, p: &Pal
     let on = part == keyboard;
     let group = col().key(part.key()).w_full().padding(GROUP_PAD).radius(R_GROUP).fill(p.bar).child(content);
     let group = if on { group.outline(2.0, 2.0, p.accent) } else { group };
-    col().w_full().gap(10.0).child(text(title).font(pal::HEAD).color(if on { p.accent } else { p.ink2 }).single_line()).child(group)
+    col().w_full().gap(10.0).child(text(title).font(pal::HEAD).ink(if on { p.accent } else { p.ink2 }).single_line()).child(group)
 }
 
 /// The three appearances as tiles with a small window in each: the system's shows the light
@@ -467,7 +468,7 @@ fn appearance_tiles(s: &Desk, p: &Pal) -> El {
                 text(a.label())
                     .key(format!("appearance-label-{}", a.name()))
                     .font(if chosen { pal::STRONG } else { pal::BODY })
-                    .color(if chosen { p.accent } else { p.ink })
+                    .ink(if chosen { p.accent } else { p.ink })
                     .single_line(),
             )
     });
@@ -486,7 +487,7 @@ fn menu_bar_choice(s: &Desk, p: &Pal) -> El {
         p.panel,
     );
     let about = "How long the warm caches stay warm, of sessions that cost $1.00 or more to resume cold";
-    row().w_full().gap(GAP).center_y().child(choice).child(text(about).font(pal::SMALL).color(p.ink2).single_line().truncate().shrink().min_w(0.0))
+    row().w_full().gap(GAP).center_y().child(choice).child(text(about).font(pal::SMALL).ink(p.ink2).single_line().truncate().shrink().min_w(0.0))
 }
 
 /// `Off` and `On` for the waiting order, with what it does beside them.
@@ -501,7 +502,7 @@ fn waiting_choice(s: &Desk, p: &Pal) -> El {
         p.panel,
     );
     let about = "A Waiting order in the list: the sessions that wait for you, the longest wait first";
-    row().w_full().gap(GAP).center_y().child(choice).child(text(about).font(pal::SMALL).color(p.ink2).single_line().truncate().shrink().min_w(0.0))
+    row().w_full().gap(GAP).center_y().child(choice).child(text(about).font(pal::SMALL).ink(p.ink2).single_line().truncate().shrink().min_w(0.0))
 }
 
 /// `Off` and `On` for hidden prices, with what it does beside them; not saved.
@@ -516,7 +517,7 @@ fn prices_choice(s: &Desk, p: &Pal) -> El {
         p.panel,
     );
     let about = "Every money amount blurred, for a screen share; until the window quits, also `$` and the eye in the bar";
-    row().w_full().gap(GAP).center_y().child(choice).child(text(about).font(pal::SMALL).color(p.ink2).single_line().truncate().shrink().min_w(0.0))
+    row().w_full().gap(GAP).center_y().child(choice).child(text(about).font(pal::SMALL).ink(p.ink2).single_line().truncate().shrink().min_w(0.0))
 }
 
 /// A window in a theme, drawn small: its bar, a few lines of text and an accent.
@@ -559,9 +560,9 @@ fn theme_card(t: &'static Theme, chosen: bool, dark: bool, w: f32, p: &Pal) -> E
                 .radius(6.0)
                 .fill(t.color("surfaceRaised"))
                 .border(1.0, t.color("strokeSubtle"))
-                .child(text("~/").font(pal::SMALL_STRONG).color(t.color("content")).single_line()),
+                .child(text("~/").font(pal::SMALL_STRONG).ink(t.color("content")).single_line()),
         )
-        .child(text("tokprof").font(pal::SMALL).color(t.color("contentSecondary")).single_line());
+        .child(text("tokprof").font(pal::SMALL).ink(t.color("contentSecondary")).single_line());
     let picture = col()
         .w_full()
         .h(78.0)
@@ -586,7 +587,7 @@ fn theme_card(t: &'static Theme, chosen: bool, dark: bool, w: f32, p: &Pal) -> E
             text(t.name.clone())
                 .key(format!("theme-name-{}", t.id))
                 .font(if chosen { pal::STRONG } else { pal::BODY })
-                .color(if chosen { p.accent } else { p.ink })
+                .ink(if chosen { p.accent } else { p.ink })
                 .single_line()
                 .truncate()
                 .pl(2.0),

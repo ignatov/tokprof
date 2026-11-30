@@ -5,6 +5,7 @@
 
 use rune::{Color, El, KeyEvent, Tx, col, el, row, spacer};
 
+use crate::masked::Ink;
 use crate::masked::text;
 use tokprof_browse::render_calls::{CallFilter, CardCells, call_row_cells, calls_line, card_cells, kept_calls};
 use tokprof_browse::render_tools::{ToolCells, failures_line, tool_cells_of};
@@ -136,8 +137,8 @@ pub fn card_key(name: &str) -> String {
 }
 
 fn cards(l: &Layout, room: f32, p: &Pal) -> El {
-    let head = row().w_full().gap(8.0).center_y().child(text("Groups").font(pal::HEAD).color(p.ink2).single_line()).child(spacer().grow(1.0)).child(
-        text("calls and their time by where the tool comes from").key("aside").font(pal::SMALL).color(p.ink3).single_line().truncate().shrink().min_w(0.0),
+    let head = row().w_full().gap(8.0).center_y().child(text("Groups").font(pal::HEAD).ink(p.ink2).single_line()).child(spacer().grow(1.0)).child(
+        text("calls and their time by where the tool comes from").key("aside").font(pal::SMALL).ink(p.ink3).single_line().truncate().shrink().min_w(0.0),
     );
     let rows = l
         .cards
@@ -150,28 +151,28 @@ fn cards(l: &Layout, room: f32, p: &Pal) -> El {
 fn card(c: &CardCells, on: bool, p: &Pal) -> El {
     let base = col().key(card_key(&c.name)).w(CARD_W).h(CARD_H).padding(12.0).gap(4.0).radius(overlay::R_TILE).role("button").label(c.name.clone());
     // A long server's name wraps to a second line rather than lose its end.
-    let name = |color| text(c.name.clone()).key("card-name").font(pal::STRONG).color(color).wrap().max_lines(2).min_w(0.0);
+    let name = |color| text(c.name.clone()).key("card-name").font(pal::STRONG).ink(color).wrap().max_lines(2).min_w(0.0);
     if c.never_called {
         // Dimmed: the secondary text and line colors, no fill and no bars, and nothing to choose.
         return base
             .border(1.0, p.line)
             .help(format!("{}: connected, never called", c.name))
             .child(name(p.ink2))
-            .child(text("never called").key("card-never").font(pal::SMALL).color(p.ink3).single_line())
+            .child(text("never called").key("card-never").font(pal::SMALL).ink(p.ink3).single_line())
             .child(spacer().grow(1.0));
     }
     let group = c.group.clone();
     let mut head = row().w_full().gap(6.0).items_start().child(name(p.ink).grow(1.0));
     if let Some(f) = &c.failed {
-        head = head.child(text(f.clone()).key("card-failed").font(pal::SMALL_STRONG_NUM).color(p.cold).single_line());
+        head = head.child(text(f.clone()).key("card-failed").font(pal::SMALL_STRONG_NUM).ink(p.cold).single_line());
     }
     let counts = row()
         .w_full()
         .gap(6.0)
         .center_y()
-        .child(text(c.calls.clone()).key("card-calls").font(pal::STRONG_NUM).color(p.ink).single_line())
+        .child(text(c.calls.clone()).key("card-calls").font(pal::STRONG_NUM).ink(p.ink).single_line())
         .child(spacer().grow(1.0))
-        .child(text(c.tokens.clone()).key("card-tokens").font(pal::SMALL_NUM).color(p.ink2).single_line());
+        .child(text(c.tokens.clone()).key("card-tokens").font(pal::SMALL_NUM).ink(p.ink2).single_line());
     let time_bar = match c.time_share {
         Some(share) => overlay::meter(share, p.work, p, BAR_H).key("card-time-bar").w_full(),
         None => el().w_full().h(BAR_H),
@@ -190,7 +191,7 @@ fn card(c: &CardCells, on: bool, p: &Pal) -> El {
         .on_press(move |s: &mut Desk| choose(s, Some(group.clone()), true))
         .child(head)
         .child(counts)
-        .child(text(c.time.clone()).key("card-time").font(pal::SMALL_NUM).color(p.ink2).single_line())
+        .child(text(c.time.clone()).key("card-time").font(pal::SMALL_NUM).ink(p.ink2).single_line())
         .child(spacer().grow(1.0))
         .child(col().w_full().gap(3.0).child(overlay::meter(c.calls_share, p.bars, p, BAR_H).key("card-calls-bar").w_full()).child(time_bar));
     overlay::ring(body, on, p)
@@ -228,7 +229,7 @@ fn tool_table(x: &XRay, l: &Layout, p: &Pal) -> El {
     if l.group.is_none() {
         body = body.child(note(cells.spend.clone(), p));
         if let Some(f) = failures_line(&x.tools) {
-            body = body.child(text(f).w_full().wrap().font(pal::BODY).color(p.cold).selectable(true));
+            body = body.child(text(f).w_full().wrap().font(pal::BODY).ink(p.cold).selectable(true));
         }
     }
     let aside = match &l.group {
@@ -251,19 +252,19 @@ fn status_color(status: CallStatus, p: &Pal) -> Option<Color> {
 
 /// The call log: the line over it, the `calls` line, and the page of calls that holds the cursor.
 fn call_log(x: &XRay, l: &Layout, p: &Pal) -> El {
-    let small = |t: String, key: &'static str, color| text(t).key(key).w_full().wrap().font(pal::SMALL).color(color).selectable(true);
+    let small = |t: String, key: &'static str, color| text(t).key(key).w_full().wrap().font(pal::SMALL).ink(color).selectable(true);
     let mut body = col()
         .w_full()
         .gap(8.0)
         .child(small(CALLS_NOTE.to_string(), "calls-note", p.ink3))
-        .child(text(calls_line(x)).key("calls-line").w_full().wrap().font(pal::BODY).color(p.ink2).selectable(true));
+        .child(text(calls_line(x)).key("calls-line").w_full().wrap().font(pal::BODY).ink(p.ink2).selectable(true));
     if l.group.is_some() {
         body = body.child(small(format!("showing {} of {} calls", int(l.calls.len() as u64), int(x.call_log.len() as u64)), "calls-showing", p.ink2));
     }
     if !l.calls.is_empty() {
         let (lo, hi) = l.page();
         if lo > 0 {
-            body = body.child(text(format!("and {lo} earlier calls")).key("calls-earlier").font(pal::BODY).color(p.ink2));
+            body = body.child(text(format!("and {lo} earlier calls")).key("calls-earlier").font(pal::BODY).ink(p.ink2));
         }
         let rows = l.calls[lo..hi]
             .iter()
@@ -286,10 +287,10 @@ fn call_log(x: &XRay, l: &Layout, p: &Pal) -> El {
         ];
         body = body.child(inspector::table_open(&cols, rows, &["group", "started", "tokens", "req"], Some(open_row), p));
         if hi < l.calls.len() {
-            body = body.child(text(format!("and {} later calls", l.calls.len() - hi)).key("calls-later").font(pal::BODY).color(p.ink2));
+            body = body.child(text(format!("and {} later calls", l.calls.len() - hi)).key("calls-later").font(pal::BODY).ink(p.ink2));
         }
     }
-    let head = row().w_full().gap(8.0).center_y().child(text("Calls").font(pal::HEAD).color(p.ink2).single_line());
+    let head = row().w_full().gap(8.0).center_y().child(text("Calls").font(pal::HEAD).ink(p.ink2).single_line());
     col().key("calls").w_full().gap(10.0).child(head).child(col().w_full().padding(14.0).radius(R_GROUP).fill(p.bar).child(body))
 }
 

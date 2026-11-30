@@ -4,6 +4,7 @@
 
 use rune::{El, Key as RuneKey, KeyEvent, ScrollSpec, Tx, col, el, row, spacer};
 
+use crate::masked::Ink;
 use crate::masked::text;
 
 use crate::Desk;
@@ -228,7 +229,7 @@ pub fn view(p: &Pal, height: f32) -> El {
         let caps_w = groups.iter().map(|(_, keys)| caps_w(keys)).fold(0.0, f32::max);
         col().w(COLUMN_W).gap(GROUP_GAP).children(groups.iter().map(|(name, keys)| group(name, keys, caps_w, p)))
     };
-    let head = row().w_full().px(24.0).pt(20.0).pb(16.0).center_y().child(text("Keys").key("keys-title").font(pal::TITLE).color(p.ink).single_line());
+    let head = row().w_full().px(24.0).pt(20.0).pb(16.0).center_y().child(text("Keys").key("keys-title").font(pal::TITLE).ink(p.ink).single_line());
     let foot = row()
         .key("keys-foot")
         .w_full()
@@ -278,13 +279,13 @@ fn group(name: &'static str, keys: &'static [Keys], caps_w: f32, p: &Pal) -> El 
             .gap(12.0)
             .center_y()
             .child(row().w(caps_w).gap(3.0).center_y().children(k.keys.iter().map(|c| overlay::keycap_on(c, p.panel, p))))
-            .child(text(k.what).font(pal::BODY).color(p.ink).single_line().truncate().grow(1.0).shrink().min_w(0.0))
+            .child(text(k.what).font(pal::BODY).ink(p.ink).single_line().truncate().grow(1.0).shrink().min_w(0.0))
     });
     col()
         .key(format!("keys-{}", name.to_lowercase()))
         .w_full()
         .gap(10.0)
-        .child(text(name).font(pal::HEAD).color(p.ink2).single_line())
+        .child(text(name).font(pal::HEAD).ink(p.ink2).single_line())
         .child(col().w_full().px(14.0).py(10.0).radius(R_GROUP).fill(p.bar).children(rows))
 }
 

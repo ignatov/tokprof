@@ -4,6 +4,7 @@
 
 use rune::{Color, Cursor, Cx, Drag, El, Phase, col, el, row, spacer};
 
+use crate::masked::Ink;
 use crate::masked::text;
 use tokprof_browse::browser::{Key, now_ms};
 use tokprof_core::fmt::{local_time, usd};
@@ -51,6 +52,8 @@ pub fn view(s: &Desk, cx: &mut Cx<Desk>) -> El {
     {
         return col().key("root").w_full().h_full().fill(p.bg).child(crate::month::year_card_el(y, &p, false));
     }
+    // A mask in running text outside the layers of the panes is drawn blurred over the root.
+    let masks = crate::masked::layer("root");
     let mut root = col()
         .key("root")
         .w_full()
@@ -106,7 +109,7 @@ pub fn view(s: &Desk, cx: &mut Cx<Desk>) -> El {
     if s.year.card.is_some() && s.reports.mode == crate::reports::Mode::Year {
         root = root.child(crate::year::view(s, &p));
     }
-    root
+    masks.over(root, p.ink2)
 }
 
 /// The window's height: as the root was last laid out, else as the window was opened (`--size`
@@ -209,7 +212,7 @@ pub fn button(key: &'static str, label: &str, enabled: bool, fill: Color, p: &Pa
         .role("button")
         .label(label.to_string())
         .disabled(!enabled)
-        .child(text(label.to_string()).font(pal::STRONG).color(if enabled { p.ink } else { p.ink3 }).single_line())
+        .child(text(label.to_string()).font(pal::STRONG).ink(if enabled { p.ink } else { p.ink3 }).single_line())
 }
 
 /// A step in the bar: a sign in a circle.
@@ -225,7 +228,7 @@ pub fn step_button(key: &'static str, sign: &str, label: &str, enabled: bool, p:
         .role("button")
         .label(label.to_string())
         .disabled(!enabled)
-        .child(text(sign.to_string()).font(pal::DAY).color(if enabled { p.ink } else { p.ink3 }).single_line())
+        .child(text(sign.to_string()).font(pal::DAY).ink(if enabled { p.ink } else { p.ink3 }).single_line())
 }
 
 /// One segment of a segmented control: a pill, the chosen one in the accent.
@@ -241,7 +244,7 @@ pub fn segment(key: String, label: &str, on: bool, p: &Pal) -> El {
         .role("radio")
         .checked(on)
         .label(label.to_string())
-        .child(text(label.to_string()).font(pal::STRONG).color(if on { p.on_accent } else { p.ink2 }).single_line())
+        .child(text(label.to_string()).font(pal::STRONG).ink(if on { p.on_accent } else { p.ink2 }).single_line())
 }
 
 /// Segments in a pill of `fill`: the bar's on the raised surface, the others on the bar's color.
@@ -289,21 +292,21 @@ fn bar(s: &Desk, cx: &Cx<Desk>, p: &Pal) -> El {
     if day {
         bar = bar
             .child(step_button("day-back", "‹", "The day before", true, p).on_press(|s: &mut Desk| s.step_day(-1)))
-            .child(text(local_time(b.day_noon(), "%A, %-d %B")).key("day-name").font(pal::DAY).color(p.ink).single_line())
+            .child(text(local_time(b.day_noon(), "%A, %-d %B")).key("day-name").font(pal::DAY).ink(p.ink).single_line())
             .child(step_button("day-on", "›", "The day after", !latest, p).on_press(|s: &mut Desk| s.step_day(1)))
             .child(button("today", "Today", !latest, p.panel, p).on_press(|s: &mut Desk| s.show_latest()));
     }
     bar = bar.child(spacer().grow(1.0));
     if s.status_shown() {
-        bar = bar.child(text(s.status.0.clone()).key("status").font(pal::BODY).color(p.ink2).single_line().truncate().shrink().min_w(0.0));
+        bar = bar.child(text(s.status.0.clone()).key("status").font(pal::BODY).ink(p.ink2).single_line().truncate().shrink().min_w(0.0));
     }
     bar = bar.child(crate::masked::button(s, p));
     if day || sessions || week || period {
         bar = bar.child(filter_field(s, p));
     }
     if s.live {
-        bar = bar
-            .child(row().key("live").gap(5.0).center_y().child(dot(p.warm_dot, 7.0)).child(text("Live").font(pal::SMALL_STRONG).color(p.warm).single_line()));
+        bar =
+            bar.child(row().key("live").gap(5.0).center_y().child(dot(p.warm_dot, 7.0)).child(text("Live").font(pal::SMALL_STRONG).ink(p.warm).single_line()));
     }
     bar
 }
@@ -340,7 +343,7 @@ fn filter_field(s: &Desk, p: &Pal) -> El {
         let store = s.reports.mode == crate::reports::Mode::Week || s.reports.mode.period();
         let hint = if store { "Filter by agent, project or id" } else { "Filter by project, id or title" };
         let (shown, color) = if empty { (hint, p.ink3) } else { (b.filter(), p.ink) };
-        let t = text(shown.to_string()).key("filter-text").font(pal::BODY).color(color).single_line().min_w(0.0);
+        let t = text(shown.to_string()).key("filter-text").font(pal::BODY).ink(color).single_line().min_w(0.0);
         field = field.child(if editing { t.truncate_head().shrink() } else { t.truncate().grow(1.0) });
     }
     if editing {
@@ -360,7 +363,7 @@ fn filter_field(s: &Desk, p: &Pal) -> El {
             .role("button")
             .label("Clear the filter")
             .on_press(|s: &mut Desk| s.browser.clear_filter())
-            .child(text("×").font(pal::SMALL_STRONG).color(p.ink2).single_line());
+            .child(text("×").font(pal::SMALL_STRONG).ink(p.ink2).single_line());
         field = field.child(clear);
     }
     field
@@ -418,19 +421,19 @@ pub fn countdown(ms: i64) -> String {
 pub fn next_cell(c: &tokprof_browse::browser::Cells, now: i64, p: &Pal) -> El {
     match (c.warm_until, c.next_usd) {
         // Still being costed.
-        _ if c.usd.is_none() => row().key("next").child(text("…").key("next-text").font(pal::SMALL).color(p.ink3).single_line()),
+        _ if c.usd.is_none() => row().key("next").child(text("…").key("next-text").font(pal::SMALL).ink(p.ink3).single_line()),
         (Some(until), _) => row()
             .key("next")
             .gap(5.0)
             .center_y()
             .child(dot(p.warm_dot, 7.0))
-            .child(text(countdown(until - now)).key("next-text").font(pal::SMALL_NUM).color(p.warm).single_line()),
+            .child(text(countdown(until - now)).key("next-text").font(pal::SMALL_NUM).ink(p.warm).single_line()),
         (None, Some(usd_next)) => row()
             .key("next")
             .gap(5.0)
             .center_y()
             .child(dot(p.cold_dot, 7.0))
-            .child(text(usd(usd_next)).key("next-text").font(pal::SMALL_NUM).color(p.cold).single_line()),
-        (None, None) => row().key("next").child(text("none").key("next-text").font(pal::SMALL).color(p.ink3).single_line()),
+            .child(text(usd(usd_next)).key("next-text").font(pal::SMALL_NUM).ink(p.cold).single_line()),
+        (None, None) => row().key("next").child(text("none").key("next-text").font(pal::SMALL).ink(p.ink3).single_line()),
     }
 }
