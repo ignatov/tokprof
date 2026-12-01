@@ -28,8 +28,8 @@ The table SHALL have the columns `Last`, the agent's dot (no title), `Project`, 
 - **THEN** every column shows
 
 #### Scenario: A narrow window
-- **WHEN** the window is 960 points wide and the inspector is open
-- **THEN** `Model` and `Started` are left out first, and `Title` keeps the room that is left
+- **WHEN** the window is 960 points wide
+- **THEN** the table is as wide as the window, also while the inspector is open over it, `Model` is left out, and `Title` keeps the room that is left, more than 200 points
 
 ### Requirement: Values of the columns
 `Project` SHALL name the project as Day's lanes do, cut at its end. `Started` is the time of the session's first request, or of its first timed record without one. `Duration` runs from it to the last activity (session-xray's span). `Requests` counts those of all its logs, subagents included. `Avoidable` is the premium of its unexpected misses (cache-misses). `Cold` counts its cold returns (pause-report). `Model` names the model of most of its requests. Each reads `…` while it is being costed.
@@ -124,7 +124,7 @@ A click on a column's header SHALL sort the table by that column, and another cl
 - **THEN** the table cycles through time, cost and next request, and waiting with the setting on, as session-browser's Sort does, and the header marks that column
 
 ### Requirement: Quick filters
-The toolbar SHALL hold the pills `All`, `Running now`, `Warm`, `This week`, one per agent with listed sessions, and a project picker. A click on a pill turns it on or off. The agent pills keep any of their agents; the other pills, the picker and the bar's filter each narrow the set, so that `Warm` and `codex` keep the warm Codex sessions. `All` turns every pill and the picker off. Each pill shows how many listed sessions the bar's filter and it alone keep.
+The toolbar SHALL hold the pills `All`, `Running now`, `Warm`, `This week`, one per agent with listed sessions, and a project picker. A click turns a pill on or off. The agent pills keep any of their agents; the rest and the bar's filter narrow the set. `All` turns every pill and the picker off. Each pill counts the listed sessions the bar's filter and it alone keep. Under 1,100 points the agent pills fold into one `Agent: any` picker. A toolbar that does not fit takes a second line.
 
 #### Scenario: Two pills
 - **WHEN** the user turns on `Warm` and `codex`
@@ -137,6 +137,18 @@ The toolbar SHALL hold the pills `All`, `Running now`, `Warm`, `This week`, one 
 #### Scenario: All
 - **WHEN** pills are on and the user clicks `All`
 - **THEN** every listed session that the bar's filter keeps is in the table again, and `All` is marked
+
+#### Scenario: A narrow window
+- **WHEN** the window is 960 points wide
+- **THEN** the toolbar has no agent pills and one picker `Agent: any ▾`, which offers `any` and each agent with its count; picking `codex · 635` in it keeps only the Codex sessions, and the picker reads `codex`
+
+#### Scenario: Two agents on in a narrow window
+- **WHEN** `claude` and `codex` were turned on in a wide window and the window narrows to 960 points
+- **THEN** both stay on, and the picker reads `claude +1`
+
+#### Scenario: A toolbar that does not fit
+- **WHEN** the window is 960 points wide, `Waiting order` is `On`, and the toolbar's items do not fit on one line
+- **THEN** the toolbar takes a second line, and `Waiting first` and every other item end inside the window with their labels whole
 
 ### Requirement: Running and warm sessions
 A session SHALL run now while its agent works as work-rhythm's Work counts it: its latest turn has not ended, it does not wait for the answer to its own question, and its latest request is less than 15 minutes old. A session is warm while its cache is warm, as its `Next` cell counts down. Both change with the clock, without the session being costed again.
@@ -226,7 +238,7 @@ A project's row SHALL show, in the table's columns, the last activity of its new
 - **THEN** the headers are drawn as usual, and each of the 11 rows under it has a blank `Project` cell, its dot 16 points right of a session row's dot outside Projects, and its title, times and amounts in their columns
 
 ### Requirement: Sessions inspector
-While a session is selected, a column 360 points wide at the right SHALL show its `Summary` (see desk-window, Summary tab) laid out in one column. On top are `Open in Day` with ⏎ as its keycap, `Copy handoff line` with `c`, and a close button. After the spend comes the cache: its cold returns and its avoidable dollars with their share of its cost. Then a line says `Requests, Spend, Work, Waits, Prompts, Tools, Context, Cache and Flame open in Day.`
+While a session is selected, a 360-point column at the right SHALL show its `Summary` (see desk-window, Summary tab) in one column. On top are `Open in Day` with ⏎ as its keycap, `Copy handoff line` with `c`, and a close button. After the spend comes the cache: its cold returns and avoidable dollars with their share of its cost. Then a line says `Requests, Spend, Work, Waits, Prompts, Tools, Context, Cache and Flame open in Day.` Under 1,100 points it starts closed, and opens over the table.
 
 #### Scenario: Selecting a row
 - **WHEN** the user clicks a row
@@ -235,6 +247,10 @@ While a session is selected, a column 360 points wide at the right SHALL show it
 #### Scenario: Closing it
 - **WHEN** the inspector is open and the user presses esc or clicks the close button
 - **THEN** the inspector closes, the row stays selected, and the table takes the width
+
+#### Scenario: A narrow window
+- **WHEN** the window is 960 points wide, a session is selected in Day, and the user presses ⌘0
+- **THEN** Sessions shows with that row selected and no inspector; a click on a row opens the inspector, 360 points wide, over the table's right part, and the table keeps 960 points
 
 ### Requirement: Opening a session in Day
 ⏎ on a selected row, a double click on a row, and `Open in Day` SHALL show Day on the day of the session's last activity as Day groups finds it, the day its row is listed under in time order, with that session selected and its Summary from the top in the details pane.

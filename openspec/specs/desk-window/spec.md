@@ -187,7 +187,7 @@ A row of the Sessions table SHALL show its cells in the columns of desk-sessions
 - **THEN** the table reads `No session matches “zzzz”` and, under it, `esc` as a keycap with `clears the filter`
 
 ### Requirement: Next-request countdown
-The `Next` cell of a row SHALL show, while the session's cache is warm, the minutes and seconds it stays warm in green, counting down every second; once it is cold, the next request's cost in red; and `none` for a session without requests.
+The `Next` cell of a row SHALL show, while the session's cache is warm, the minutes and seconds it stays warm in green, counting down every second; once it is cold, the next request's cost in red; and `—` in the dim ink for a session without requests, as the other empty cells read.
 
 #### Scenario: A warm session
 - **WHEN** a listed session's cache stays warm for 24 minutes and 47 seconds more
@@ -196,6 +196,10 @@ The `Next` cell of a row SHALL show, while the session's cache is warm, the minu
 #### Scenario: A cache goes cold
 - **WHEN** the cache of a listed session goes cold while the window is open
 - **THEN** its cell switches to the cold cost in red at that moment, and its row stays where it is
+
+#### Scenario: No requests
+- **WHEN** a listed session has no request
+- **THEN** its `Next` cell reads `—` in the dim ink
 
 ### Requirement: Browser behavior in the window
 The window SHALL list, cost, follow, filter, sort, re-sort, export and copy as session-browser specifies in Background work, Next-request cell, Live updates, Rows in place, Filter, Sort, Re-sort key, Profiles from the browser and Handoff key, with the same keys and texts. The window's filter also matches the session's title, in Day and in Sessions.
@@ -445,7 +449,7 @@ The settings panel SHALL offer `Appearance` as three tiles, `As in system` (the 
 - **THEN** the close, minimize and zoom buttons keep the system's light appearance
 
 ### Requirement: Keys in the settings
-In the settings panel, Tab and Shift+Tab SHALL move the keyboard between `Appearance` and the theme grids, the window's appearance's grid first, where the keyboard starts, the order kept while it is open. The part with it is ringed in the accent; ← and → pick the appearance; in a grid, ← → go to the card before and after, ↑ ↓ to the card above and below, Home and End to the first and last, each picking the theme it reaches, scrolled into view; ⏎ closes the panel. The foot names these keys.
+In the settings, Tab and Shift+Tab SHALL move the keyboard through `Appearance`, the switches and the theme grids in the panel's order, the window's appearance's grid first of the two, where the keyboard starts. It is ringed in the accent; ← and → pick the appearance; in a grid, ← → go to the card before and after, ↑ ↓ to the card above and below, Home and End to the first and last, each picking the theme it reaches, scrolled into view; ⏎ closes the panel. The foot names these keys.
 
 #### Scenario: The next dark theme
 - **WHEN** `Dark theme` has the keyboard on Merino Dark and the user presses →
@@ -457,7 +461,7 @@ In the settings panel, Tab and Shift+Tab SHALL move the keyboard between `Appear
 
 #### Scenario: Opening in a dark window
 - **WHEN** the window is dark and the user opens the settings
-- **THEN** `Dark theme` comes right after `Appearance` and has the keyboard, and picking `Light` keeps the grids where they are
+- **THEN** `Dark theme` comes right after the switches, before `Light theme`, and has the keyboard, and picking `Light` keeps the grids where they are
 
 ### Requirement: Saved settings
 The window SHALL keep its settings in `prefs.json` in `~/Library/Application Support/io.github.ignatov.tokprof/`: `appearance` as `system`, `light` or `dark`, `light_theme` and `dark_theme` as theme ids, and the other settings by the names their requirements give, as `menu_bar`, `waiting` and `lanes_share`. It writes the file only when a choice changes and reads it when it starts. A missing or broken file gives the defaults, and a value it does not know gives that setting's default.
@@ -767,7 +771,7 @@ Month SHALL show, in rounded cards and in this order: the key numbers; the days 
 - **THEN** each row of cards wraps to two cards side by side, and no card is cut
 
 ### Requirement: Key numbers
-The key numbers SHALL be seven tiles, counted from the day store over the period as `tokprof month` counts a month: spend; agent hours, the calendar's `agent` metric, each minute some agent worked counted once; hours at the keyboard; sessions, the main sessions with a request; avoidable on cache misses, with its share of spend and the count of cold returns under it; saved by the cache; and the agents' commits.
+The key numbers SHALL be seven tiles, counted from the day store over the period as `tokprof month` counts a month: spend; agent hours, the calendar's `agent` metric, each minute some agent worked counted once; hours at the keyboard; sessions, the main sessions with a request; avoidable on cache misses, with its share of spend and the count of cold returns under it; saved by the cache; and the agents' commits. Under its number, a tile has at most two lines.
 
 #### Scenario: Two agents
 - **WHEN** the store holds 211 cold returns of Claude Code and 51 of Codex in October 2026, as `tokprof pauses` counts them for the same dates
@@ -905,7 +909,7 @@ In Month and Quarter, Tab SHALL reach the savings, the ways back and the habits 
 - **THEN** `out.png` shows October's what to change with the top sessions of the first such cause
 
 ### Requirement: Menu bar countdown setting
-The settings panel SHALL offer `Menu bar countdown`, `Off` or `On`, after both theme grids, saved in the settings file as `menu_bar` (`off` or `on`). The default is `Off`; a value it does not know is `Off`. With `On`, the window shows a status item in the macOS menu bar at once; with `Off` it removes it at once. A frame without a window never shows the item. Tab reaches it after the second grid, and ← → pick it.
+The settings panel SHALL offer `Menu bar countdown`, `Off` or `On`, right after `Appearance` and before the theme grids, saved in the settings file as `menu_bar` (`off` or `on`). The default is `Off`; a value it does not know is `Off`. With `On`, the window shows a status item in the macOS menu bar at once; with `Off` it removes it at once. A frame without a window never shows the item. Tab reaches it after `Appearance`, and ← → pick it.
 
 #### Scenario: Turning it on
 - **WHEN** the user picks `On` in `Menu bar countdown`
@@ -1056,7 +1060,7 @@ The grid SHALL draw each day of the shown year as a rounded square, a column per
 
 #### Scenario: Metric pills
 - **WHEN** Year opens
-- **THEN** it shows one segmented group `Spend`, `Agent time`, `At the keyboard`, `Messages`, `Commits` and `Avoidable`, as the bar's switch, with `Spend` picked
+- **THEN** it shows one segmented group `Spend`, `Agent hours`, `At the keyboard`, `Messages`, `Commits` and `Avoidable`, as the bar's switch, with `Spend` picked
 
 #### Scenario: Nothing and a little in a dark theme
 - **WHEN** the window is drawn in Merino Dark, Neon Arcade or Cathode Amber
@@ -1096,7 +1100,15 @@ The pointer over a day's square SHALL show a tooltip with the day's date and wee
 
 #### Scenario: Where the tooltip goes
 - **WHEN** the pointer rests over a day of the grid's last column
-- **THEN** the tooltip stands under the grid at that day's column, kept inside the card, so that it covers no day
+- **THEN** the tooltip stands next to that day's square and ends inside the card
+
+#### Scenario: A day in the grid's lower half
+- **WHEN** the pointer rests over a Thursday, Friday, Saturday or Sunday
+- **THEN** the tooltip opens above that day's square, and covers no month bar and not the numbers under the grid
+
+#### Scenario: A day in the grid's upper half
+- **WHEN** the pointer rests over a Monday, Tuesday or Wednesday
+- **THEN** the tooltip opens beside that day's square, its top at the square's top, right of it in the year's left half and left of it in the right half, and covers no month bar
 
 #### Scenario: A day longer than 24 hours
 - **WHEN** the day of 20 September ran from Sun 05:10 to Mon 07:16
@@ -1491,7 +1503,7 @@ The card SHALL be 540 by 675 points, a 4:5 shape, in the theme's colors on its c
 - **THEN** `out.png` shows Month on November 2026 with the card of October 2026 over it
 
 ### Requirement: Key numbers against the period before
-Under each key number, Month and Quarter SHALL compare it with the same point of the period before (see The same point of the period before), from the day store. The comparison reads `<arrow> <change> (<percent>)`, or `= <zero>` when the number did not change, and the band's title notes `against <first day> – <last day>`. The avoidable dollars, their share of the spend in points, and the cold returns are green when they fall and red when they rise. The other numbers have no colour.
+Under each key number, Month and Quarter SHALL compare it with the same point of the period before (see The same point of the period before). The comparison reads `<arrow> <change> (<percent>)`, or `= <zero>` when the number did not change, and the band's title notes `against <first day> – <last day>`. The avoidable dollars are green when they fall and red when they rise, the others have no colour. The avoidable tile's tooltip has the changes of its share and cold returns.
 
 #### Scenario: More spend
 - **WHEN** Month shows November on Thu 12 Nov at 15:00 with $3,954 spent, and the same point of October spent $2,156
@@ -1499,11 +1511,11 @@ Under each key number, Month and Quarter SHALL compare it with the same point of
 
 #### Scenario: Fewer misses
 - **WHEN** the avoidable dollars fell from $640 to $597, and their share from 12.5% to 11.3% of spend
-- **THEN** the line under them reads `↓ $43.00 (−7%) · ↓ 1.2 points` in green
+- **THEN** the line under them reads `↓ $43.00 (−7%)` in green, and the tile's tooltip reads `share of spend ↓ 1.2 pt`
 
 #### Scenario: More cold returns
 - **WHEN** the cold returns rose from 90 to 106
-- **THEN** their line reads `↑ 16 (+18%)` in red, comparing the count only
+- **THEN** the avoidable tile's tooltip reads `cold returns ↑ 16 (+18%)`, comparing the count only
 
 #### Scenario: No earlier data
 - **WHEN** the store holds no request, miss, cold return or message in the period before
@@ -1582,15 +1594,15 @@ When the selected session's folder differs from its project (see session-logs, S
 - **THEN** `Summary` shows no `worktree` or `folder` line
 
 ### Requirement: Lanes header
-Over the hours row, the lanes SHALL have a header line with the day's caption at its left and the zoom, `Fit` or `24 h`, at its right. The caption gives the day, when its first action was, its end or `now`, its sittings, how many sessions have a lane, as `<n> in the lanes`, and the Spend card's dollars. The current day is named by its weekday, another day by its date.
+Over the hours row, the lanes SHALL have a header line with the day's caption at its left and the zoom, `Fit` or `24 h`, at its right. The caption gives when the day's first action was, its end or `now`, its sittings, how many sessions have a lane, as `<n> in the lanes`, and the Spend card's dollars. It does not name the day, which the bar names; a day with no action has no caption.
 
 #### Scenario: Today
 - **WHEN** the current day is Thursday, its first action was at 09:24, and it had 7 sittings, 11 sessions with a lane and $146.00 of spend so far
-- **THEN** the header reads `Thursday: 09:24 to now, 7 sittings, 11 in the lanes, $146.00`
+- **THEN** the header reads `09:24 to now, 7 sittings, 11 in the lanes, $146.00`
 
 #### Scenario: Another day
 - **WHEN** the lanes show Tue 10 Nov, which ran from 08:12 to 23:40
-- **THEN** the caption starts `Tue 10 Nov: 08:12 to 23:40`
+- **THEN** the caption starts `08:12 to 23:40`, and the bar names Tue 10 Nov
 
 #### Scenario: The zoom
 - **WHEN** the user clicks `Fit` in the header
@@ -1612,7 +1624,7 @@ Under the lanes, the details pane SHALL show the day summary while no session is
 - **THEN** its session is selected, its lane highlighted, and the inspector shows its `Summary` from the top
 
 ### Requirement: Day summary
-With no session selected, the details pane SHALL show `The day` with the day's date. Six cards follow in a row: Spend, Sittings, Agents, Answers, Queue and Cache. Under them, `Top sessions of the day` takes the left column. The right column holds `Cold returns of the day` and, on the current day, `Waiting for you now`. When the window is narrower than 1,200 points, the cards go three in a row.
+With no session selected, the details pane SHALL show `The day`, without the day's date, which the bar names. Six cards follow in a row: Spend, Sittings, Agents, Answers, Queue and Cache. Under them, `Top sessions of the day` takes the left column. The right column holds `Cold returns of the day` and, on the current day, `Waiting for you now`. When the window is narrower than 1,200 points, the cards go three in a row.
 
 #### Scenario: The current day
 - **WHEN** the window starts on the current day
@@ -1962,14 +1974,14 @@ The column SHALL start with six tiles:
 - agent hours, as Numbers of a day counts them;
 - time at the keyboard;
 - avoidable on cache misses, with its share of spend;
-- cache hit, the share of prompt tokens read from the cache (see month-review, The month's cache and model);
+- cache hit, the share of prompt tokens read from the cache (see month-review);
 - cold returns, with their avoidable dollars.
 
-Under each is its change against the week before, colored as in Key numbers against the period before, or else its pace per day. Cache hit is green when it rises.
+Under each is its change against the week before, colored as in Key numbers against the period before, or else its pace per day (`pt` for the avoidable share). Cache hit is green when it rises.
 
 #### Scenario: A week with fewer misses
 - **WHEN** Week shows 2–8 Nov 2026, with $1,843 spent and $89.89 avoidable (4.9%), against $2,507 and $487 (19.4%) in 26 Oct – 1 Nov
-- **THEN** the spend tile reads `↓ $664 (−26%)` in the text's color, and the avoidable tile reads `↓ $397 (−82%) · ↓ 14.5 points` in green
+- **THEN** the spend tile reads `↓ $664 (−26%)` in the text's color, and the avoidable tile reads `↓ $397 (−82%) · ↓ 14.5 pt` in green, on one line
 
 #### Scenario: Cold returns
 - **WHEN** the week had 37 cold returns, against 61 the week before
@@ -2129,11 +2141,11 @@ When the numbers of Week, Month or Quarter have no comparison (no earlier data, 
 - **THEN** the command fails with `the week of 2027-05-03 has not begun`
 
 ### Requirement: Month and quarter periods
-Month SHALL show one calendar month and Quarter one calendar quarter (January–March, April–June, July–September, October–December): from local midnight on the first day to local midnight on the next period's first day, or until now for the current period, which is titled `so far`. Both open on the current period. ‹ and › step one period, never past the current one nor before the period of the store's first day; Today goes back to the current one.
+Month SHALL show one calendar month and Quarter one calendar quarter: from local midnight on the first day to local midnight on the next period's first day, or until now for the current period, which is titled `so far`. Month's band has a title only for the current month or with a filter. Both open on the current period. ‹ and › step one period, never past the current one nor before the period of the store's first day; Today goes back to the current one.
 
 #### Scenario: Stepping back
 - **WHEN** Month shows November 2026 so far and the user clicks ‹
-- **THEN** Month shows October 2026, the band reads `October 2026` and the bar `Thu 1 – Sat 31 Oct · vs September`
+- **THEN** Month shows October 2026, the band has no title, and the bar reads `Thu 1 – Sat 31 Oct · vs September`
 
 #### Scenario: Never past now
 - **WHEN** Quarter shows Q4 2026 on 12 November and the user clicks ›
@@ -2383,15 +2395,15 @@ The key numbers, their comparison, the days of the month, spend by day, the week
 - **THEN** the command fails with `May 2027 has not begun`
 
 ### Requirement: Days without logs and days to come
-In the year grid, a day before the logs begin (see year-review, When the logs begin) SHALL be drawn as a dashed outline in the subtle stroke with no fill, unlike a day of level none in any theme. A day after the last day is a small dot in the faint ink, with no square. Neither has a tooltip or opens anything. When the days without logs fill 15 or more columns, a quiet line in a tinted box inside them names when the logs begin.
+In the year grid, a day before the logs begin (see year-review, When the logs begin) SHALL be drawn as a dashed outline in the subtle stroke with no fill, unlike a day of level none in any theme. A day after the last day is a small dot in the faint ink, with no square. Neither has a tooltip or opens anything. No box or line is drawn over the days without logs: the legend's `no logs` and the label under the month bars say when the logs begin.
 
 #### Scenario: Logs from August
 - **WHEN** Year shows 2026 on 12 Nov, with logs from Thu 6 Aug
-- **THEN** 1 January to 5 August are dashed outlines, 13 November to 31 December are dots, and the line reads `Logs since 6 Aug. January to July have no logs, so these days are unknown, not idle.`
+- **THEN** 1 January to 5 August are dashed outlines with nothing over them, 13 November to 31 December are dots, and the label under the month bars reads `no logs from January to 5 August`
 
 #### Scenario: A short gap
 - **WHEN** the logs begin on 10 February
-- **THEN** 1 January to 9 February are dashed outlines, and no line is drawn in them
+- **THEN** 1 January to 9 February are dashed outlines
 
 #### Scenario: Not counted
 - **WHEN** 2026 has 99 days of logs and 92 with spend
@@ -2469,8 +2481,8 @@ Beside the punchcard, Year SHALL show a Rhythm card with year-review's Rhythm of
 - **THEN** the Rhythm card's busiest weekday reads `Wednesday` and `$4,335 on Wednesdays`, as `tokprof calendar` prints `weekday   Wednesdays, $4,335`
 
 #### Scenario: The punchcard follows the pills
-- **WHEN** the user clicks `Agent time`
-- **THEN** the punchcard shows agent time, and the Rhythm card does not change
+- **WHEN** the user clicks `Agent hours`
+- **THEN** the punchcard shows agent hours, and the Rhythm card does not change
 
 ### Requirement: By project and agents in Year
 Year SHALL show By project as Month does: the 10 projects with the most spend in the year, and the rest as `<n> more`. It also shows Agents and models: a bar per agent with its spend and share, and a row per model with its agent, spend and share. Both come from the day store, with no cost components. The bar's filter counts in Year as The filter in Month and Quarter says, and a click on a project sets it, staying on the year.
@@ -2701,7 +2713,7 @@ The title bar SHALL hold a button right of the status and left of the filter, on
 - **THEN** the palette closes and every amount is masked
 
 ### Requirement: Hide prices setting
-The settings panel SHALL offer `Hide prices`, `Off` or `On`, last, after `Waiting order`. It is not saved: each run of the window starts with `Off`, and the settings file gets no value for it. It is the same switch as the button and `$`, and each shows the other's change at once. Tab reaches it after `Waiting order`, and ← → pick it. The key help lists `$` under `Anywhere`.
+The settings panel SHALL offer `Hide prices`, `Off` or `On`, after `Waiting order` and before the theme grids. It is not saved: each run of the window starts with `Off`, and the settings file gets no value for it. It is the same switch as the button and `$`, and each shows the other's change at once. Tab reaches it after `Waiting order`, and ← → pick it. The key help lists `$` under `Anywhere`.
 
 #### Scenario: Turning it on in Settings
 - **WHEN** the user picks `On` in `Hide prices`
@@ -2710,6 +2722,10 @@ The settings panel SHALL offer `Hide prices`, `Off` or `On`, last, after `Waitin
 #### Scenario: The next launch
 - **WHEN** prices are hidden, the user quits the window and starts it again
 - **THEN** the window opens with prices shown
+
+#### Scenario: The switches first
+- **WHEN** the user opens the settings in a window 1400 by 900 points
+- **THEN** `Appearance`, `Menu bar countdown`, `Waiting order` and `Hide prices` show without a scroll, and the theme grids come after them
 
 ### Requirement: Menu bar countdown with hidden prices
 While prices are hidden, the menu bar countdown's title and its menu SHALL write each amount as its text mask (see hidden-prices), since the menu bar cannot blur; the countdowns stay.
