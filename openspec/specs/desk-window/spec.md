@@ -40,7 +40,7 @@ The window SHALL draw its own bar along the top, 46 points high, with the window
 - **THEN** the bar reads `wrote <n> frames to ~/tokprof/<id>.html` and the page opens, as in `tokprof ui`
 
 ### Requirement: Day controls
-In Day, the bar SHALL hold the shown day's name with buttons to the day before and after, a Today button, the filter, and a `Live` mark while the window follows the logs. The day's caption and the zoom are in the lanes' header. In Sessions, the bar holds `All sessions` with the date of the first log and the count of listed sessions instead. In Week, Month, Quarter and Year it holds the period's name, its buttons, Today and the period's extent instead, and the filter.
+In Day, the bar SHALL hold the day's name with buttons to the day before and after, Today, the filter, and `Live` while the window follows the logs; the caption and the zoom are in the lanes' header. In Sessions it holds `All sessions` with the first log's date and the count of listed sessions instead; in Week, Month, Quarter and Year, the period's name, its buttons, Today, its extent and the filter. Short of room, Day's name goes short, then the summary goes, then the filter folds to an icon.
 
 #### Scenario: Other days
 - **WHEN** the user clicks the button before the day's name
@@ -65,6 +65,30 @@ In Day, the bar SHALL hold the shown day's name with buttons to the day before a
 #### Scenario: In Week
 - **WHEN** Week is shown
 - **THEN** the bar holds the switch, the `Sessions` button, the week's name with its buttons, `Today`, the week's summary, the filter, the status and `Live`, and no day controls and no zoom
+
+#### Scenario: The short day's name
+- **WHEN** Day shows Monday 30 November 2026 in a window whose bar cannot hold `Monday, 30 November` and the filter field at its width of 210 points
+- **THEN** the name reads `Mon 30 Nov`, with its buttons on both sides
+
+#### Scenario: The order of giving way
+- **WHEN** Month shows November 2026 in a window 960 points wide
+- **THEN** `‹ November 2026 ›` keeps its full name, the period's summary is not shown, and the filter is folded to a search icon with `/` on it, the icon's right edge 14 points from the window's
+
+#### Scenario: Nothing past the window
+- **WHEN** Day, Sessions, Week, Month, Quarter or Year is shown in a window 960 points wide, with or without a filter set
+- **THEN** every item of the bar ends at or before 14 points from the window's right edge
+
+#### Scenario: Opening the folded filter
+- **WHEN** the filter is folded and the user clicks its icon or presses `/`
+- **THEN** the filter field opens over the bar from the right of the `Sessions` button to the bar's right padding, with the caret in it, and the items it covers come back when it folds again on ⏎ or a click outside it
+
+#### Scenario: A filter set while folded
+- **WHEN** the filter `zebra` is set and the bar folds the filter
+- **THEN** the icon is tinted with the accent and its tooltip reads `Filter: zebra`
+
+#### Scenario: The status in a narrow bar
+- **WHEN** the bar has no room for the summary and a status message shows
+- **THEN** the status takes the summary's place for its 6 seconds, cut at its end with `…` when it does not fit, and the filter keeps its state
 
 ### Requirement: Window layout
 In Day, the window SHALL show, under the bar, the lanes' header and the lanes of the shown day across its whole width, and under them the details pane across its whole width (see Details pane). In Sessions, it shows the Sessions screen (see desk-sessions). Every text is in the system font; numbers that line up in columns use tabular figures.
@@ -275,11 +299,27 @@ The inspector SHALL show the selected session's X-ray as native controls under t
 - **THEN** the handoff is marked as the cheapest
 
 ### Requirement: Other tabs
-The tabs from `Spend` to `Cache` SHALL show session-xray's blocks of those names: the spend by component and by chain, work by origin and by activity, waits and slow requests, the prompts, the tool table, what the context holds and what cost the most to keep in it, and the cache misses. `Requests` shows the request timeline (see Request timeline). `Tools` adds group cards and the call log to the tool table (see Tools tab). A click on a tab shows it.
+The tabs from `Spend` to `Cache` SHALL show session-xray's blocks of those names: spend by component and by chain, work by origin and by activity, waits and slow requests, the prompts, the tool table, what the context holds and what cost most to keep, and the cache misses. `Requests` shows the request timeline, and `Tools` adds group cards and the call log (see Tools tab). A click on a tab shows it. From a 1,200-point pane, `Spend` puts its cards side by side, each at most 680 points.
 
 #### Scenario: Prompts
 - **WHEN** the user clicks `Prompts`
 - **THEN** the inspector lists each typed message with its cost, its requests and its two costliest activities, as the X-ray's prompts block does
+
+#### Scenario: Spend in a wide pane
+- **WHEN** the window is 1400 points wide and `Spend` shows a session with a main conversation, subagents and an advisor
+- **THEN** the `Spend` card is at the left and `By chain` at its right, both at the top of the pane, each at most 680 points wide and each as tall as its own content
+
+#### Scenario: Spend in a narrow pane
+- **WHEN** the window is 960 points wide
+- **THEN** `By chain` stands under the `Spend` card, both across the pane's width
+
+#### Scenario: One chain
+- **WHEN** the session has only its main conversation
+- **THEN** `Spend` shows the `Spend` card alone, at most 680 points wide, at the left
+
+#### Scenario: The order of chains
+- **WHEN** subagents cost $2,842, the advisor $331 and the main conversation $304
+- **THEN** `By chain` lists `subagents`, then `advisor`, then `main`
 
 ### Requirement: Handoff in the inspector
 The inspector SHALL have a `Copy handoff line` button that does what session-browser's Handoff key does, in Day and in the Sessions inspector. A double click on a lane shows the inspector full size, as ⏎ does; a double click on a row of Sessions opens it in Day (see desk-sessions).
@@ -546,7 +586,7 @@ While the palette is open, typed characters SHALL go to its query and Backspace 
 - **THEN** it stays on the last entry
 
 ### Requirement: Key help
-`?` SHALL open the key help when no filter is being typed and no overlay is open: a rounded card over the window dimmed and blurred, listing every key of the window grouped under `Anywhere`, `Lanes`, `The day`, `Palette`, `Settings`, `Sessions`, `Inspector`, `Flame`, `Week`, `Month and Quarter` and `Year`, each key drawn as a keycap with what it does. esc or `?` close it, and no other key reaches the window behind it, but ⌘Q quits. The palette's `Key help` opens it too.
+`?` SHALL open the key help when no filter is being typed and no overlay is open: a rounded card over the dimmed, blurred window that lists every key in groups (`Anywhere`, `Lanes`, `The day`, `Palette`, `Settings`, `Sessions`, `Inspector`, `Flame`, `Requests`, `Week`, `Month and Quarter`, `Year`), each key as a keycap with what it does. esc or `?` close it; no other key reaches the window, but ⌘Q quits. The palette's `Key help` opens it too. A description wraps and is never cut.
 
 #### Scenario: Opening the key help
 - **WHEN** the lanes have the keyboard and the user presses `?`
@@ -571,6 +611,30 @@ While the palette is open, typed characters SHALL go to its query and Backspace 
 #### Scenario: The keys of Year
 - **WHEN** the key help is open
 - **THEN** its `Year` group names ↑ ↓ ← → in the grid, Home and End, `m` and ⇧M, `r`, `s` in Year in review, and ⏎; and no group is named `Calendar` or `Reports`
+
+#### Scenario: The size of the card
+- **WHEN** the key help opens in a window of 1400 by 900 points, and then of 960 by 900
+- **THEN** the card keeps 24 points from each window edge and is at most 1,240 points wide, so at 1400 it is 1,240 by 852 with three columns of groups, and at 960 it is 912 by 852 with two; a window 1,200 points wide or wider gets three columns
+
+#### Scenario: No cut description
+- **WHEN** the key help is open at 1400 or at 960 points
+- **THEN** no description ends in `…`; a description longer than its column goes on a second line under its own start, and its keycaps stay on the first line
+
+#### Scenario: The key column
+- **WHEN** a group shows a row of several keycaps, such as `Home End PgUp PgDn`
+- **THEN** every description of that group starts at least 12 points right of the widest row of keycaps of the group
+
+#### Scenario: The view keys as a range
+- **WHEN** the key help is open
+- **THEN** `Anywhere` shows ⌘1 and ⌘5 with `…` between them, and the text `Day, Week, Month, Quarter, Year`
+
+#### Scenario: The open screen first
+- **WHEN** the key help is opened in Sessions
+- **THEN** `Anywhere` comes first, then the groups of the open screen, `Sessions` and `Inspector`, then the others in the order of the first paragraph, each group whole in one column
+
+#### Scenario: Scrolling only when needed
+- **WHEN** the groups are taller than the card's room
+- **THEN** the card's body scrolls with ↑, ↓, the page keys and space, and the foot shows `↑ ↓ scroll`; when they fit, it does not scroll and the foot shows only `? esc close`
 
 ### Requirement: One overlay at a time
 The settings panel, the command palette and the key help SHALL never show together. While one is open, the keys and menu items that open another do nothing; an entry of the palette that opens the settings or the key help closes the palette first.
@@ -1725,7 +1789,7 @@ A week in progress SHALL compare with the same point of last week: from last wee
 - **THEN** the notes read `against 26 Oct – 1 Nov`, and each number's change counts from nothing, such as spend from $0, without a percent
 
 ### Requirement: Week in the bar
-In Week, the bar SHALL hold the switch, the `Sessions` button, the week's name with buttons to the week before and after, `Today`, the week's summary, the filter (see The filter in Week), the status and `Live`, and no zoom. The name reads like `9–15 Nov 2026`, `26 Oct – 1 Nov 2026` or `28 Dec 2026 – 3 Jan 2027`. The summary reads like `Mon–Thu so far · 39 sittings`, or `82 sittings` for another week; short of room, it drops the sittings, then goes, before the filter narrows.
+In Week, the bar SHALL hold the switch, the `Sessions` button, the week's name with buttons to the week before and after, `Today`, the week's summary, the filter (see The filter in Week), the status and `Live`, and no zoom. The name reads like `9–15 Nov 2026`, `26 Oct – 1 Nov 2026` or `28 Dec 2026 – 3 Jan 2027`. The summary reads like `Mon–Thu so far · 39 sittings`, or `82 sittings` for another week; short of room, it drops the sittings, then goes, then the filter folds, as Day controls say.
 
 #### Scenario: The week before
 - **WHEN** Week shows this week and the user clicks the button before its name
@@ -1741,7 +1805,7 @@ In Week, the bar SHALL hold the switch, the `Sessions` button, the week's name w
 
 #### Scenario: A narrow bar
 - **WHEN** Week shows this week on a Thursday in a window 1100 points wide, and then 960 points wide
-- **THEN** the summary reads `Mon–Thu so far`, and then the bar has none, while the filter keeps its width
+- **THEN** at 1100 the summary reads `Mon–Thu so far` and the filter keeps its width; at 960 the bar has no summary, the filter is folded to its icon, and the `/` keycap ends inside the window
 
 ### Requirement: Days of the week
 Week SHALL show a row per day, Monday first. A row has the weekday and the date, the day's strip and its numbers. A row holds the whole calendar day of its date (see activity-calendar, Calendar days), the span Day shows for that date, so a night after midnight stays in the row of the day it belongs to. The week's totals and tiles count the week's window (see The week's window).
