@@ -203,6 +203,7 @@ pub fn days_card(s: &Desk, sums: &PeriodSums, p: &Pal, w: f32) -> El {
             _ => c.border(1.0, p.row_line),
         };
         let day_n = local_time(noon(date), "%-d");
+        let day_end = 7.0 + rune::text::advance(&day_n, pal::SMALL);
         c = c.child(text(day_n).key("mday-n").font(pal::SMALL).ink(if kind == DateKind::Day { ink } else { p.ink3 }).single_line().absolute(7.0, 5.0));
         match kind {
             DateKind::NoLogs => c = c.child(text("no logs").key("mday-nologs").font(pal::HOURS).ink(p.ink3).single_line().absolute(7.0, CELL_H - 19.0)),
@@ -218,33 +219,43 @@ pub fn days_card(s: &Desk, sums: &PeriodSums, p: &Pal, w: f32) -> El {
                 }
                 c = c.child(text(amount).key("mday-spend").font(font).ink(ink).single_line().absolute(7.0, CELL_H - 21.0));
                 // The ticks always beside the date, at the top right: as many as fit with `+n`.
-                let (mut n, mut more) = ticks(cold);
-                let fits = |n: usize, more: &Option<String>| {
-                    let w = n as f32 * 4.0 - 2.0 + more.as_ref().map_or(0.0, |m| rune::text::advance(m, pal::HOURS) + 2.0) + 6.0;
-                    cw - 7.0 - w >= 22.0
+                // The width of `n` ticks 2 points apart with `+n` after them, in the pill's padding.
+                let marks_w = |n: usize, more: &Option<String>| {
+                    let ticks = (n as f32 * 4.0 - 2.0).max(0.0);
+                    let gap = if n > 0 && more.is_some() { 2.0 } else { 0.0 };
+                    ticks + gap + more.as_ref().map_or(0.0, |m| rune::text::advance(m, pal::HOURS)) + 4.0
                 };
+                let (mut n, mut more) = ticks(cold);
+                // The pill keeps 2 points clear of the date.
+                let fits = |n: usize, more: &Option<String>| cw - 3.0 - marks_w(n, more) >= day_end + 2.0;
                 while n > 1 && !fits(n, &more) {
                     n -= 1;
                     more = Some(format!("+{}", cold - n));
                 }
+                // A cell too narrow for even one tick and `+n` gives the count alone, on the same
+                // pill at the same place.
+                if n == 1 && cold > 1 && !fits(n, &more) {
+                    n = 0;
+                    more = Some(cold.to_string());
+                }
                 // On a light or mid cell the red ticks sit on a small pill of the card's color, so
                 // that they show; on a dark cell they are white.
-                let pill = lvl > 0 && !dark_text;
-                let tick = if dark_text { p.on_accent } else { p.cold };
-                let mut marks = row().key("mday-ticks").h(13.0).px(3.0).gap(2.0).center_y().radius(4.0);
+                // The count alone is always on the pill, so that it does not read as a date.
+                let pill = (lvl > 0 && !dark_text) || n == 0;
+                let tick = if dark_text && !pill { p.on_accent } else { p.cold };
+                let mut marks = row().key("mday-ticks").h(13.0).px(2.0).gap(2.0).center_y().radius(4.0);
                 if pill {
                     marks = marks.fill(p.panel);
                 }
                 for _ in 0..n {
                     marks = marks.child(el().w(2.0).h(9.0).radius(1.0).fill(tick));
                 }
-                let more_w = more.as_ref().map_or(0.0, |m| rune::text::advance(m, pal::HOURS) + 2.0);
+                let w = marks_w(n, &more);
                 if let Some(m) = more {
-                    marks = marks.child(text(m).key("mday-more").font(pal::HOURS).ink(tick).single_line().pl(2.0));
+                    marks = marks.child(text(m).key("mday-more").font(pal::HOURS).ink(tick).single_line());
                 }
-                let marks_w = n as f32 * 4.0 - 2.0 + more_w + 6.0;
-                if n > 0 {
-                    c = c.child(marks.absolute(cw - 4.0 - marks_w, 5.0));
+                if cold > 0 {
+                    c = c.child(marks.absolute(cw - 3.0 - w, 5.0));
                 }
                 c = c
                     .role("button")
