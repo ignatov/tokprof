@@ -1917,3 +1917,157 @@ fn hide_prices_is_a_hidden_flag_of_the_frames() {
     use clap::CommandFactory;
     assert!(!Cli::command().render_help().to_string().contains("hide-prices"), "the help does not name it");
 }
+
+/// The window on the fixture's session with `Spend` shown, its X-ray given these chains.
+fn spend_with(chains: &[(&str, f64)], size: (f32, f32)) -> Runtime<Desk> {
+    let (catalog, select) = fixture();
+    let mut browser = Browser::start(catalog, Pricing::defaults(), select, false, Arc::new(|| {}), frontend()).unwrap();
+    browser.settle();
+    let mut rt = runtime(with_selection(Desk::new(browser, false)), size);
+    press(&mut rt, RuneKey::Tab);
+    press(&mut rt, RuneKey::Text("3".into()));
+    assert_eq!(rt.state.tab, inspector::Tab::Spend);
+    let mut x = rt.state.browser.xray().cloned_x();
+    x.chains = chains.iter().map(|&(n, usd)| (n.to_string(), tokprof_core::profile::Values { tokens: usd * 1000.0, usd, avoidable: 0.0 })).collect();
+    let id = x.id.clone();
+    rt.update(move |s, _| s.browser.put_xray(&id, x));
+    settle(&mut rt);
+    rt
+}
+
+const CHAINS: [(&str, f64); 3] = [("advisor", 331.0), ("main", 304.0), ("subagents", 2842.0)];
+
+#[test]
+fn by_chain_lists_the_largest_chain_first() {
+    let rt = spend_with(&CHAINS, (1400.0, 900.0));
+    let all = rt.elements();
+    let chains = all.iter().position(|e| e.key.as_deref() == Some("chains")).expect("By chain");
+    let within = |mut at: Option<usize>| {
+        while let Some(i) = at {
+            if i == chains {
+                return true;
+            }
+            at = all[i].parent;
+        }
+        false
+    };
+    let mut names: Vec<(f32, String)> =
+        all.iter().filter(|e| within(e.parent)).filter_map(|e| e.text.clone().filter(|t| CHAINS.iter().any(|c| c.0 == t)).map(|t| (e.rect[1], t))).collect();
+    names.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let names: Vec<&str> = names.iter().map(|n| n.1.as_str()).collect();
+    assert_eq!(names, ["subagents", "advisor", "main"]);
+}
+
+#[test]
+fn spend_puts_its_cards_side_by_side_in_a_wide_pane() {
+    // 1400: side by side, at the top, each at most 680 and as tall as its own content.
+    let rt = spend_with(&CHAINS, (1400.0, 900.0));
+    let spend = rt.presented("spend").expect("the Spend card").0;
+    let chains = rt.presented("chains").expect("By chain").0;
+    assert!(spend[2] <= inspector::SPEND_CARD_W && chains[2] <= inspector::SPEND_CARD_W, "{spend:?} {chains:?}");
+    assert_eq!(spend[1], chains[1], "both at the top");
+    assert!(chains[0] > spend[0] + spend[2], "By chain at the right");
+    assert!(chains[3] < spend[3], "each as tall as its own content");
+    assert_eq!(spend[0], view::PAGE_PAD, "on the page margin");
+    // 960: stacked, across the pane.
+    let rt = spend_with(&CHAINS, (960.0, 900.0));
+    let spend = rt.presented("spend").unwrap().0;
+    let chains = rt.presented("chains").unwrap().0;
+    assert!(chains[1] > spend[1] + spend[3], "By chain under Spend");
+    assert_eq!((spend[2], chains[2]), (960.0 - 2.0 * view::PAGE_PAD, 960.0 - 2.0 * view::PAGE_PAD), "across the pane");
+    // One chain: the Spend card alone, at most 680, at the left.
+    for w in [1400.0, 960.0] {
+        let rt = spend_with(&[("main", 304.0)], (w, 900.0));
+        assert!(rt.presented("chains").is_none());
+        let spend = rt.presented("spend").unwrap().0;
+        assert_eq!((spend[0], spend[2]), (view::PAGE_PAD, inspector::SPEND_CARD_W), "at {w}");
+    }
+}
+
+/// The window with the key help open in `mode`, `size` points.
+fn help_in(mode: char, size: (f32, f32)) -> Runtime<Desk> {
+    let mut rt = runtime(desk_of(3), size);
+    command(&mut rt, mode);
+    settle(&mut rt);
+    rt.update(|s, _| s.help = true);
+    settle(&mut rt);
+    rt
+}
+
+#[test]
+fn the_key_help_card_keeps_24_points_from_each_edge_with_three_or_two_columns() {
+    for (size, card, n) in [((1400.0, 900.0), (1240.0, 852.0), 3), ((960.0, 900.0), (912.0, 852.0), 2)] {
+        let l = keys::layout(size, reports::Mode::Day);
+        assert_eq!((l.card, l.columns.len()), (card, n), "at {size:?}");
+        assert!(l.column_w >= 360.0, "a column at least 360 wide: {}", l.column_w);
+        let rt = help_in('1', size);
+        let r = rt.presented("keys").unwrap().0;
+        assert_eq!((r[2], r[3]), card, "the drawn card at {size:?}");
+        assert_eq!((r[0], r[1]), ((size.0 - card.0) / 2.0, 24.0), "centered, 24 from the top");
+    }
+    assert_eq!(keys::layout((1200.0, 900.0), reports::Mode::Day).columns.len(), 3, "three from 1,200");
+    assert_eq!(keys::layout((1199.0, 900.0), reports::Mode::Day).columns.len(), 2);
+}
+
+#[test]
+fn the_key_help_puts_anywhere_then_the_open_screen_s_groups_first() {
+    let names = |m| keys::ordered(m).iter().map(|g| g.0).collect::<Vec<_>>();
+    assert_eq!(&names(reports::Mode::Day)[..6], ["Anywhere", "Lanes", "The day", "Inspector", "Requests", "Flame"]);
+    assert_eq!(
+        names(reports::Mode::Sessions),
+        ["Anywhere", "Sessions", "Inspector", "Lanes", "The day", "Palette", "Settings", "Flame", "Requests", "Week", "Month and Quarter", "Year"]
+    );
+    assert_eq!(&names(reports::Mode::Week)[..2], ["Anywhere", "Week"]);
+    assert_eq!(&names(reports::Mode::Quarter)[..2], ["Anywhere", "Month and Quarter"]);
+    assert_eq!(&names(reports::Mode::Year)[..2], ["Anywhere", "Year"]);
+    // Laid into the shortest column, in that order: the first groups head the columns.
+    let l = keys::layout((1400.0, 900.0), reports::Mode::Sessions);
+    assert_eq!(l.columns.iter().map(|c| c[0]).collect::<Vec<_>>(), ["Anywhere", "Sessions", "Inspector"]);
+    let all: usize = l.columns.iter().map(Vec::len).sum();
+    assert_eq!(all, keys::GROUPS.len(), "every group once, none split");
+}
+
+#[test]
+fn no_key_description_is_cut_and_each_starts_12_points_right_of_its_keys() {
+    for size in [(1400.0, 2600.0), (960.0, 2600.0)] {
+        let rt = help_in('1', size);
+        let all = rt.elements();
+        let within = |mut at: Option<usize>, outer: usize| {
+            while let Some(i) = at {
+                if i == outer {
+                    return true;
+                }
+                at = all[i].parent;
+            }
+            false
+        };
+        for (name, _) in keys::GROUPS {
+            let key = format!("keys-{}", name.to_lowercase());
+            let g = all.iter().position(|e| e.key.as_deref() == Some(key.as_str())).unwrap_or_else(|| panic!("{key}"));
+            let caps: Vec<usize> = (0..all.len()).filter(|&i| all[i].key.as_deref() == Some("keys-caps") && within(Some(i), g)).collect();
+            let caps_right =
+                (0..all.len()).filter(|&i| all[i].parent.is_some_and(|p| caps.contains(&p))).map(|i| all[i].rect[0] + all[i].rect[2]).fold(0.0, f32::max);
+            assert!(caps_right > 0.0, "{name}: its keycaps");
+            for e in all.iter().filter(|e| e.key.as_deref() == Some("keys-what") && within(e.parent, g)) {
+                let t = e.text.clone().unwrap();
+                assert!(!t.ends_with('…'), "{t}");
+                let need = rune::text::measure(&t, &[], pal::BODY, Some(e.rect[2])).1;
+                assert!(e.rect[3] + 0.5 >= need, "{name} at {size:?}: `{t}` is {} high, needs {need}", e.rect[3]);
+                assert!(e.rect[0] >= caps_right + 12.0 - 0.5, "{name} at {size:?}: `{t}` starts at {}, keys end at {caps_right}", e.rect[0]);
+            }
+        }
+    }
+}
+
+#[test]
+fn the_key_help_scrolls_only_when_its_groups_do_not_fit() {
+    let tall = help_in('1', (1400.0, 2600.0));
+    assert!(!keys::layout((1400.0, 2600.0), reports::Mode::Day).scrolls);
+    assert!(tall.presented("keys-scroll").is_none(), "no scroll hint when they fit");
+    let body = tall.presented(keys::BODY).unwrap().0;
+    let columns = tall.presented("keys-columns").unwrap().0;
+    assert!(columns[1] + columns[3] <= body[1] + body[3] + 0.5, "the columns fit the body: {columns:?} in {body:?}");
+    let short = help_in('1', (960.0, 640.0));
+    assert!(keys::layout((960.0, 640.0), reports::Mode::Day).scrolls);
+    assert!(short.presented("keys-scroll").is_some(), "`↑ ↓ scroll` when they do not");
+}

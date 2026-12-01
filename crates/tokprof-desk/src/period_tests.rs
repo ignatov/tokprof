@@ -693,22 +693,131 @@ fn the_period_s_logs_are_read_only_while_month_or_quarter_shows() {
     assert_eq!(rt.state.reports.report().map(|r| r.since_ms), Some(Period::Month(NOV).bounds(&rhythm::local_offset).0), "the calendar month's window");
 }
 
+/// The bar's own items: its children, and the folded filter's field while it lies over the bar.
+fn bar_items(rt: &Runtime<Desk>) -> Vec<(String, [f32; 4])> {
+    let all = rt.elements();
+    let bar = all.iter().position(|e| e.key.as_deref() == Some("bar")).expect("the bar");
+    all.iter()
+        .filter(|e| e.parent == Some(bar) || e.key.as_deref() == Some("filter-open"))
+        .filter(|e| e.rect[2] > 0.0)
+        .map(|e| (e.key.clone().unwrap_or_default(), e.rect))
+        .collect()
+}
+
 #[test]
-fn the_bar_ends_inside_a_window_of_960_points_in_every_mode() {
-    // The smallest window, with the room of the window's buttons at the bar's left as a window
-    // has it: the filter, the bar's last control, keeps the page margin at its right.
-    for c in ['1', '2', '3', '4', '5', '0'] {
-        let mut rt = runtime(period_desk(), (960.0, 900.0));
-        rt.set_titlebar_inset(78.0);
-        command(&mut rt, c);
+fn the_bar_ends_inside_the_window_in_every_mode_with_and_without_a_filter() {
+    // With the room of the window's buttons at the bar's left, as a window has it: every item of
+    // the bar ends 14 points or more from the window's right edge.
+    for width in [960.0, 1400.0] {
+        for filter in ["", "zebra"] {
+            for c in ['1', '2', '3', '4', '5', '0'] {
+                let mut rt = runtime(period_desk(), (width, 900.0));
+                rt.set_titlebar_inset(78.0);
+                command(&mut rt, c);
+                fill(&mut rt);
+                if !filter.is_empty() {
+                    rt.update(|s, _| s.browser.set_filter(filter));
+                    fill(&mut rt);
+                }
+                for (key, r) in bar_items(&rt) {
+                    if key.is_empty() && r[0] < 100.0 {
+                        continue; // the spacer and the room of the window's buttons
+                    }
+                    assert!(r[0] + r[2] <= width - 14.0 + 0.5, "⌘{c} at {width} with {filter:?}: {key} ends at {}", r[0] + r[2]);
+                }
+                let folded = rt.presented("filter").unwrap().0[2] < crate::view::FILTER_W;
+                assert!(!folded || width < 1000.0, "⌘{c} at {width}: the filter is folded only in the narrow window");
+            }
+        }
+    }
+}
+
+#[test]
+fn the_bar_gives_way_in_one_order() {
+    use crate::view::{BarFit, BarNeeds, FILTER_W, bar_fit};
+    let n = BarNeeds { fixed: 600.0, name: (150.0, 80.0), summary: 120.0 };
+    let full = 600.0 + 150.0 + 130.0 + FILTER_W + 8.0;
+    assert_eq!(bar_fit(full, &n), BarFit { short_name: false, summary: true, folded: false });
+    assert_eq!(bar_fit(full - 1.0, &n), BarFit { short_name: true, summary: true, folded: false }, "the name goes short first");
+    assert_eq!(bar_fit(full - 71.0, &n), BarFit { short_name: true, summary: false, folded: false }, "then the summary goes");
+    assert_eq!(bar_fit(full - 70.0 - 131.0, &n), BarFit { short_name: true, summary: false, folded: true }, "then the filter folds");
+    assert!(!bar_fit(0.0, &n).folded, "a size not known yet is a wide window");
+}
+
+#[test]
+fn month_at_960_keeps_its_name_drops_its_summary_and_folds_the_filter() {
+    let mut rt = runtime(period_desk(), (960.0, 900.0));
+    rt.set_titlebar_inset(78.0);
+    command(&mut rt, '3');
+    fill(&mut rt);
+    assert_eq!(text_of(&rt, "period-name"), "November 2026");
+    assert!(rt.presented("period-span").is_none(), "no summary");
+    let icon = rt.presented("filter").unwrap().0;
+    assert!(icon[2] < crate::view::FILTER_W && rt.presented("filter-key").is_some(), "a search icon with `/`");
+    assert!((icon[0] + icon[2] - (960.0 - crate::view::PAGE_PAD)).abs() < 0.5, "at the page margin: {icon:?}");
+    let wide = {
+        let mut rt = runtime(period_desk(), (1400.0, 900.0));
+        command(&mut rt, '3');
         fill(&mut rt);
-        let bar = rt.presented("bar").expect("the bar").0;
-        let filter = rt.presented("filter").expect("the filter").0;
-        assert!(
-            filter[0] + filter[2] <= bar[0] + bar[2] - crate::view::PAGE_PAD + 0.5,
-            "⌘{c}: the filter ends at {} in a bar of {}",
-            filter[0] + filter[2],
-            bar[2]
-        );
+        rt.presented("period-span").is_some() && rt.presented("filter").unwrap().0[2] == crate::view::FILTER_W
+    };
+    assert!(wide, "at 1400 the summary and the whole field");
+}
+
+#[test]
+fn the_folded_filter_opens_over_the_bar_and_folds_again() {
+    let mut rt = runtime(period_desk(), (960.0, 900.0));
+    rt.set_titlebar_inset(78.0);
+    command(&mut rt, '1');
+    settle(&mut rt);
+    assert!(rt.presented("filter-open").is_none());
+    // `/` opens it from the right of `Sessions` to the bar's right padding.
+    press(&mut rt, RuneKey::Text("/".into()));
+    assert!(rt.state.browser.editing());
+    let open = rt.presented("filter-open").expect("the field over the bar").0;
+    let sessions = rt.presented("sessions-button").unwrap().0;
+    assert!(open[0] > sessions[0] + sessions[2] && open[0] < sessions[0] + sessions[2] + 12.0, "right of Sessions: {open:?}");
+    assert!((open[0] + open[2] - (960.0 - crate::view::PAGE_PAD)).abs() < 0.5, "to the right padding: {open:?}");
+    assert!(inside(&rt, "filter-open", "caret").is_some(), "the caret in it");
+    typed(&mut rt, "air");
+    assert_eq!(text_in(&rt, "filter-open", "filter-text"), "air");
+    // ⏎ folds it, and the icon says a filter is set.
+    press(&mut rt, RuneKey::Enter);
+    assert!(rt.presented("filter-open").is_none() && !rt.state.browser.editing() && rt.state.browser.filter() == "air");
+    let p = pal::pal(rt.state.theme.get());
+    let icon = inside(&rt, "filter", "filter-icon").expect("the icon");
+    assert_eq!(icon.text_color, Some(p.accent), "tinted with the accent: {icon:?}");
+    let filter = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("filter")).unwrap();
+    assert_eq!(filter.label.as_deref(), Some("Filter: air"), "its tooltip names the filter");
+    // A click on the icon opens it again; a click outside folds it and keeps the text.
+    click(&mut rt, "filter");
+    settle(&mut rt);
+    assert!(rt.presented("filter-open").is_some());
+    rt.pointer_down(480.0, 600.0);
+    rt.pointer_up(480.0, 600.0);
+    settle(&mut rt);
+    assert!(rt.presented("filter-open").is_none() && rt.state.browser.filter() == "air", "a click outside folds it");
+    // esc while typing clears it.
+    press(&mut rt, RuneKey::Text("/".into()));
+    press(&mut rt, RuneKey::Escape);
+    assert!(rt.presented("filter-open").is_none() && rt.state.browser.filter().is_empty(), "esc clears it");
+    assert_ne!(inside(&rt, "filter", "filter-icon").unwrap().text_color, Some(p.accent), "the icon is plain again");
+}
+
+#[test]
+fn the_status_takes_the_summary_s_slot_in_a_narrow_bar() {
+    for (width, slot) in [(960.0, true), (1400.0, false)] {
+        let mut rt = runtime(period_desk(), (width, 900.0));
+        rt.set_titlebar_inset(78.0);
+        command(&mut rt, '3');
+        fill(&mut rt);
+        rt.update(|s, _| s.status = ("Wrote a very long status message about the HTML flame graph of the session".into(), std::time::Instant::now()));
+        settle(&mut rt);
+        let status = rt.presented("status").expect("the status").0;
+        let today = rt.presented("today").unwrap().0;
+        let after_today = (status[0] - (today[0] + today[2]) - 10.0).abs() < 0.5;
+        assert_eq!(after_today, slot, "at {width}: the status right after Today only when the summary has gone: {status:?}");
+        assert!(status[0] + status[2] <= rt.presented("prices").unwrap().0[0], "it is cut before the eye");
+        assert_eq!(rt.presented("filter").unwrap().0[2] < crate::view::FILTER_W, width < 1000.0, "the filter keeps its state");
     }
 }

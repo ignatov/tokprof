@@ -226,6 +226,11 @@ impl Col {
         Sort::COLUMNS[Col::ALL.iter().position(|&c| c == self).unwrap_or(0)]
     }
 
+    /// A project's row has nothing under it: its header is faint while every project is folded.
+    pub fn empty_folded(self) -> bool {
+        matches!(self, Col::Started | Col::Duration | Col::Requests | Col::Next | Col::Model)
+    }
+
     /// Its cells are set right: times and numbers.
     fn right(self) -> bool {
         !matches!(self, Col::Last | Col::Agent | Col::Project | Col::Title | Col::Model)
@@ -481,20 +486,26 @@ fn reveal(s: &Desk, tx: &mut Tx) {
     }
 }
 
-/// What the bar holds in Sessions in place of the day: `All sessions`, since when and how many,
-/// and Today.
-pub fn bar_controls(s: &Desk, p: &Pal) -> Vec<El> {
+/// What the bar holds in Sessions in place of the day: `All sessions`, since when and how many
+/// while the bar has room for it (`summary`), and Today.
+pub fn bar_controls(s: &Desk, p: &Pal, summary: bool) -> Vec<El> {
+    let mut out = vec![text("All sessions").key("all-sessions").font(pal::DAY).ink(p.ink).single_line().pl(4.0)];
+    if summary {
+        out.push(text(since_text(s)).key("all-since").font(pal::BODY).ink(p.ink2).single_line().truncate().shrink().min_w(0.0));
+    }
+    out.push(view::button("today", "Today", true, p.panel, p).on_press_tx(|s: &mut Desk, tx| today(s, tx)));
+    out
+}
+
+/// The summary of Sessions in the bar: `since 3 Mar · 412 sessions`.
+pub fn since_text(s: &Desk) -> String {
     let (n, first) = s.browser.all_sessions();
     let mut since = format!("{} {}", int(n as u64), if n == 1 { "session" } else { "sessions" });
     if let Some(first) = first {
         let fmt = if first < year_start(now_ms()) { "%-d %b %Y" } else { "%-d %b" };
         since = format!("since {} · {since}", local_time(first, fmt));
     }
-    vec![
-        text("All sessions").key("all-sessions").font(pal::DAY).ink(p.ink).single_line().pl(4.0),
-        text(since).key("all-since").font(pal::BODY).ink(p.ink2).single_line().truncate().shrink().min_w(0.0),
-        view::button("today", "Today", true, p.panel, p).on_press_tx(|s: &mut Desk, tx| today(s, tx)),
-    ]
+    since
 }
 
 /// Today and `t`: time order, newest first, scrolled to its top.
@@ -797,6 +808,18 @@ fn table_box(s: &Desk, p: &Pal) -> El {
         .child(footer(s, &layout.cols, layout.width, p))
 }
 
+/// The ink of a faint header: the third ink at half its strength.
+pub fn faint(p: &Pal) -> Color {
+    p.ink3.alpha(0.5)
+}
+
+/// How far a session row under a project sets its dot right, taken from its `Project` cell.
+pub const UNDER_INDENT: f32 = 16.0;
+/// The slot of a project row's share at the end of its bar.
+pub const SHARE_W: f32 = 96.0;
+/// The least length of a bar of a project above none.
+pub const BAR_MIN: f32 = 2.0;
+
 /// A cell of a column: as wide as the column, its content set right for times and numbers.
 fn cell(c: Col, w: f32, content: El) -> El {
     let cell = if w == 0.0 { row().grow(1.0).min_w(0.0) } else { row().w(w).min_w(w) };
@@ -810,6 +833,7 @@ fn header_row(s: &Desk, cols: &[(Col, f32)], p: &Pal) -> El {
     let b = &s.browser;
     let (sort, reversed) = (b.sort_order(), b.sort_reversed());
     let keys = table_has_keys(s);
+    let all_folded = s.sessions.projects && !s.sessions.layout.borrow().slots.iter().any(|x| matches!(x, Slot::Row(_)));
     row().key("sessions-head").w_full().h(HEAD_H).px(PAD).gap(GAP).center_y().children(cols.iter().map(|&(c, w)| {
         if c == Col::Agent {
             return cell(c, w, el());
@@ -819,6 +843,8 @@ fn header_row(s: &Desk, cols: &[(Col, f32)], p: &Pal) -> El {
         let down = sort.is_text() == reversed;
         let label = if on { format!("{} {}", c.title(), if down { "↓" } else { "↑" }) } else { c.title().to_string() };
         let color = if on { if keys { p.accent } else { p.ink } } else { p.ink3 };
+        // With every project folded, the headers with nothing under them are faint.
+        let color = if all_folded && c.empty_folded() { faint(p) } else { color };
         let head = row()
             .key(format!("head-{}", c.name()))
             .h(22.0)
@@ -927,7 +953,14 @@ fn session_row(s: &Desk, r: usize, layout: &Layout, p: &Pal) -> El {
     let name = c.title.map_or_else(|| c.project.to_string(), str::to_string);
     let agent = p.agents[c.agent_place % p.agents.len()];
     let start = g.and_then(|gl| gl.started_ms);
+    // Under a project the row leaves `Project` blank and sets its dot right.
+    let under = s.sessions.projects;
     let cells = layout.cols.iter().map(|&(col, w)| {
+        let w = match col {
+            Col::Agent if under => w + UNDER_INDENT,
+            Col::Project if under => (w - UNDER_INDENT).max(0.0),
+            _ => w,
+        };
         let content = match col {
             Col::Last => match b.wait(r, now) {
                 Some(wait) => t("col-last", rhythm::duration(wait), pal::SMALL_NUM, p.wait),
@@ -938,7 +971,9 @@ fn session_row(s: &Desk, r: usize, layout: &Layout, p: &Pal) -> El {
                 }
                 None => t("col-last", when(c.active_ms, layout.flat, now), pal::SMALL_NUM, p.ink2),
             },
+            Col::Agent if under => row().w_full().pl(UNDER_INDENT).child(dot(agent, 7.0).key("col-agent")),
             Col::Agent => dot(agent, 7.0).key("col-agent"),
+            Col::Project if under => el(),
             Col::Project => project_text(c.project, p),
             Col::Title => t("col-title", name.clone(), pal::BODY, if c.title.is_some() { p.ink } else { p.ink2 }),
             Col::Started => t("col-started", start.map_or_else(|| "…".to_string(), |st| started(st, c.active_ms, now, &layout.days)), pal::SMALL_NUM, p.ink3),
@@ -997,18 +1032,34 @@ fn project_row(s: &Desk, g: &Group, layout: &Layout, p: &Pal) -> El {
     let total: f64 = layout.groups.iter().map(|g| g.cost).sum();
     let max = layout.groups.iter().map(|g| g.cost).fold(0.0, f64::max).max(1e-9);
     let n = g.rows.len();
-    let cells = layout.cols.iter().map(|&(col, w)| {
+    let count = |n: usize| format!("{} {}", int(n as u64), if n == 1 { "session" } else { "sessions" });
+    // The counts end at one x: the widest count of the set, measured once for every row.
+    let count_w = layout.groups.iter().map(|g| rune::text::advance(&count(g.rows.len()), pal::BODY_NUM)).fold(0.0, f32::max).ceil();
+    // The bar runs through the columns from `Title` to the one before `Cost`: one cell in their
+    // place, which the row's other cells leave as wide as those columns with their gaps.
+    let spanned = |c: Col| matches!(c, Col::Title | Col::Started | Col::Duration | Col::Requests);
+    let mut cells = Vec::new();
+    for &(col, w) in &layout.cols {
+        if spanned(col) && col != Col::Title {
+            continue;
+        }
         let content = match col {
             Col::Last => t("col-last", when(g.last_ms, true, now), pal::SMALL_NUM, p.ink2),
             Col::Agent => t("fold", if open { "▾" } else { "▸" }, pal::SMALL, p.ink2),
             Col::Project => project_text(&g.project, p).help(g.project.clone()),
             Col::Title => row()
+                .key("project-span")
                 .w_full()
                 .gap(8.0)
                 .center_y()
-                .child(t("project-sessions", format!("{} {}", int(n as u64), if n == 1 { "session" } else { "sessions" }), pal::BODY_NUM, p.ink2))
-                .child(row().grow(1.0).max_w(160.0).min_w(20.0).child(overlay::meter(g.cost / max, p.bars, p, 6.0).key("project-bar")))
-                .child(t("project-share", format!("{} of spend", percent(g.cost / total.max(1e-9))), pal::SMALL_NUM, p.ink2)),
+                .child(row().w(count_w).justify_end().child(t("project-sessions", count(n), pal::BODY_NUM, p.ink2)))
+                .child(project_bar(g.cost / max, p))
+                .child(row().w(SHARE_W).justify_end().child(t(
+                    "project-share",
+                    format!("{} of spend", percent(g.cost / total.max(1e-9))),
+                    pal::SMALL_NUM,
+                    p.ink2,
+                ))),
             Col::Cost => t("col-cost", usd(g.cost), pal::STRONG_NUM, p.ink),
             Col::Avoidable if g.avoidable >= 0.005 => t("col-avoidable", usd(g.avoidable), pal::BODY_NUM, p.cold),
             Col::Avoidable => t("col-avoidable", "—", pal::BODY_NUM, p.ink3),
@@ -1016,8 +1067,8 @@ fn project_row(s: &Desk, g: &Group, layout: &Layout, p: &Pal) -> El {
             Col::Cold => t("col-cold", "—", pal::BODY_NUM, p.ink3),
             _ => el(),
         };
-        cell(col, w, content)
-    });
+        cells.push(cell(col, w, content));
+    }
     let inner = row()
         .key("cells")
         .w_full()
@@ -1043,6 +1094,25 @@ fn project_row(s: &Desk, g: &Group, layout: &Layout, p: &Pal) -> El {
             toggle(s, &project, tx);
         })
         .child(inner)
+}
+
+/// A project's bar: `share` of its track, which shows the bar's whole room in the row line's
+/// color; a share above none is at least 2 points long.
+fn project_bar(share: f64, p: &Pal) -> El {
+    let share = share.clamp(0.0, 1.0) as f32;
+    row()
+        .key("project-track")
+        .grow(1.0)
+        .min_w(0.0)
+        .h(6.0)
+        .radius(3.0)
+        .fill(p.row_line)
+        .child(if share > 0.0 {
+            el().key("project-bar").h(6.0).radius(3.0).fill(p.bars).grow(share).min_w(BAR_MIN)
+        } else {
+            el().key("project-bar").w(0.0).h(6.0)
+        })
+        .child(el().h(6.0).grow((1.0 - share).max(1e-4)).min_w(0.0))
 }
 
 /// A share as a whole percent, `<1%` for a share above none that rounds to none.

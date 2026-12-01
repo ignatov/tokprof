@@ -489,16 +489,29 @@ pub fn on_key(s: &mut Desk, e: &KeyEvent, tx: &mut Tx) -> bool {
 /// The gap between the bar's controls.
 const BAR_GAP: f32 = 10.0;
 
+/// The week's name in the bar, and whether `updating…` follows it.
+pub fn bar_name(s: &Desk) -> (String, bool) {
+    let k = key(s);
+    let again = (s.week.data.reading(&k) && read(s).is_some()) || (s.week.data.summing(&k) && week(s).is_some());
+    (core_week::name(monday(s)), again)
+}
+
+/// The shortest form of the week's summary, which the bar measures before it gives way.
+pub fn shortest_summary(s: &Desk) -> Option<String> {
+    let full = summary(s);
+    let short = full.split_once(" · ").map_or(full.clone(), |(days, _)| days.to_string());
+    Some(short).filter(|t| !t.is_empty())
+}
+
 /// What the bar holds in Week: the week's name with the steps to the weeks before and after,
-/// Today, and the week's summary as much of it as has room.
-pub fn bar_controls(s: &Desk, cx: &Cx<Desk>, p: &Pal) -> Vec<El> {
+/// Today, and the week's summary as much of it as has room, while the bar keeps it (`summary`).
+pub fn bar_controls(s: &Desk, cx: &Cx<Desk>, p: &Pal, summary: bool) -> Vec<El> {
     let m = monday(s);
     let this = this_monday(s);
     let first = first_monday(s);
     let back = first.is_none_or(|f| m > f);
-    let mut name = row().gap(6.0).center_y().child(text(core_week::name(m)).key("week-name").font(pal::DAY).ink(p.ink).single_line());
-    let k = key(s);
-    let again = (s.week.data.reading(&k) && read(s).is_some()) || (s.week.data.summing(&k) && week(s).is_some());
+    let (title, again) = bar_name(s);
+    let mut name = row().gap(6.0).center_y().child(text(title).key("week-name").font(pal::DAY).ink(p.ink).single_line());
     if again {
         name = name.child(text("updating…").key("week-updating").font(pal::SMALL).ink(p.ink3).single_line());
     }
@@ -508,6 +521,9 @@ pub fn bar_controls(s: &Desk, cx: &Cx<Desk>, p: &Pal) -> Vec<El> {
         crate::view::step_button("week-on", "›", "The week after", m < this, p).on_press_tx(|s: &mut Desk, tx| step(s, 1, tx)),
         crate::view::button("today", "Today", m < this, p.panel, p).on_press_tx(|s: &mut Desk, tx| this_week(s, tx)),
     ];
+    if !summary {
+        return out;
+    }
     // The room between Today and what the bar holds on its right; the summary is the first part
     // of the bar to give way, so that the filter keeps its width.
     let today = cx.layout_with("today", |r| (r[0] + r[2]).round());

@@ -104,13 +104,16 @@ pub fn view(s: &Desk, cx: &mut Cx<Desk>) -> El {
         root = root.child(crate::palette::view(s, palette, &p));
     }
     if s.help {
-        root = root.child(crate::keys::view(&p, height));
+        root = root.child(crate::keys::view(s, &p, window_size(s, cx)));
     }
     if let Some(card) = s.month.card.as_ref().filter(|_| matches!(s.reports.mode, crate::reports::Mode::Month | crate::reports::Mode::Quarter)) {
         root = root.child(crate::month::view(card, &p));
     }
     if s.year.card.is_some() && s.reports.mode == crate::reports::Mode::Year {
         root = root.child(crate::year::view(s, &p));
+    }
+    if let Some(open) = open_filter(s, cx, &p) {
+        root = root.children(open);
     }
     masks.over(root, p.ink2)
 }
@@ -295,11 +298,13 @@ pub fn dot(c: Color, size: f32) -> El {
 
 /// The window's own title bar: the room for the window's buttons, the switch and `Sessions`, the
 /// day's name with the steps to the days before and after, Today, the status, the filter and the
-/// live mark. Dragging it where it has no control moves the window.
+/// live mark. Dragging it where it has no control moves the window. Short of room its items give
+/// way in one order (see [`bar_fit`]).
 fn bar(s: &Desk, cx: &Cx<Desk>, p: &Pal) -> El {
     let b = &s.browser;
     let inset = cx.titlebar_inset();
     let latest = b.day_is_latest();
+    let fit = bar_fit(window_size(s, cx).0, &bar_needs(s, inset));
     let mut bar = row()
         .key("bar")
         .w_full()
@@ -308,7 +313,7 @@ fn bar(s: &Desk, cx: &Cx<Desk>, p: &Pal) -> El {
         .window_drag()
         .pl(if inset > 0.0 { inset + PAGE_PAD } else { PAGE_PAD })
         .pr(PAGE_PAD)
-        .gap(10.0)
+        .gap(BAR_GAP)
         .center_y()
         .child(crate::reports::switch(s, p))
         .child(crate::sessions::bar_button(s, p));
@@ -317,31 +322,28 @@ fn bar(s: &Desk, cx: &Cx<Desk>, p: &Pal) -> El {
     let week = s.reports.mode == crate::reports::Mode::Week;
     let period = s.reports.mode.period();
     if sessions {
-        bar = bar.children(crate::sessions::bar_controls(s, p));
+        bar = bar.children(crate::sessions::bar_controls(s, p, fit.summary));
     }
     if week {
-        bar = bar.children(crate::week::bar_controls(s, cx, p));
+        bar = bar.children(crate::week::bar_controls(s, cx, p, fit.summary));
     }
     if period {
-        bar = bar.children(crate::reports::bar_controls(s, cx, p));
+        bar = bar.children(crate::reports::bar_controls(s, cx, p, fit.summary));
     }
     if day {
         bar = bar
             .child(step_button("day-back", "‹", "The day before", true, p).on_press(|s: &mut Desk| s.step_day(-1)))
-            // In a narrow window the day's name goes short first, so that the filter keeps its room.
-            .child(
-                text(local_time(b.day_noon(), if narrow_bar(s) { "%a %-d %b" } else { "%A, %-d %B" })).key("day-name").font(pal::DAY).ink(p.ink).single_line(),
-            )
+            .child(text(local_time(b.day_noon(), if fit.short_name { DAY_SHORT } else { DAY_LONG })).key("day-name").font(pal::DAY).ink(p.ink).single_line())
             .child(step_button("day-on", "›", "The day after", !latest, p).on_press(|s: &mut Desk| s.step_day(1)))
             .child(button("today", "Today", !latest, p.panel, p).on_press(|s: &mut Desk| s.show_latest()));
     }
-    bar = bar.child(spacer().grow(1.0));
-    if s.status_shown() {
-        bar = bar.child(text(s.status.0.clone()).key("status").font(pal::BODY).ink(p.ink2).single_line().truncate().shrink().min_w(0.0));
-    }
+    // The status takes the summary's slot when the summary has given way.
+    let status = s.status_shown().then(|| text(s.status.0.clone()).key("status").font(pal::BODY).ink(p.ink2).single_line().truncate().shrink().min_w(0.0));
+    let (early, late) = if fit.summary || !(sessions || week || period || day) { (None, status) } else { (status, None) };
+    bar = bar.children(early).child(spacer().grow(1.0)).children(late);
     bar = bar.child(crate::masked::button(s, p));
     if day || sessions || week || period {
-        bar = bar.child(filter_field(s, p));
+        bar = bar.child(if fit.folded { folded_filter(s, p) } else { filter_field(s, p, None) });
     }
     if s.live {
         bar =
@@ -350,22 +352,179 @@ fn bar(s: &Desk, cx: &Cx<Desk>, p: &Pal) -> El {
     bar
 }
 
-/// Whether the bar is short of room for the long forms of what it holds: under 1,200 points.
-fn narrow_bar(s: &Desk) -> bool {
-    s.window.0 > 0.0 && s.window.0 < 1200.0
+/// The gap between the bar's items.
+const BAR_GAP: f32 = 10.0;
+/// The day's name in the bar, and its short form for a narrow bar.
+pub const DAY_LONG: &str = "%A, %-d %B";
+pub const DAY_SHORT: &str = "%a %-d %b";
+/// The filter field's width in the bar, and the width of its folded icon.
+pub const FILTER_W: f32 = 210.0;
+pub const FOLDED_W: f32 = 54.0;
+/// The points the bar keeps spare when it measures, as text measured and drawn differ a little.
+const SLACK: f32 = 8.0;
+
+/// What the bar shows of the parts that give way: Day's long name, the summary and the filter's
+/// field, each while there is room.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BarFit {
+    pub short_name: bool,
+    pub summary: bool,
+    pub folded: bool,
 }
 
-/// The filter: what is typed, or what it filters while nothing is; a click starts typing.
-fn filter_field(s: &Desk, p: &Pal) -> El {
+/// What the bar's items need, in points: all but the parts that give way, with the bar's padding
+/// and gaps; Day's long and short names; the summary at its shortest (none for Day).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct BarNeeds {
+    pub fixed: f32,
+    pub name: (f32, f32),
+    pub summary: f32,
+}
+
+/// What the bar shows in a window `width` points wide: in the order of Day controls, Day's name
+/// goes short, then the summary goes, then the filter folds to its icon.
+pub fn bar_fit(width: f32, n: &BarNeeds) -> BarFit {
+    let summary = if n.summary > 0.0 { n.summary + BAR_GAP } else { 0.0 };
+    let fits = |name: f32, summary: f32, filter: f32| n.fixed + name + summary + filter + SLACK <= width;
+    let steps = [
+        (n.name.0, summary, FILTER_W, BarFit { short_name: false, summary: true, folded: false }),
+        (n.name.1, summary, FILTER_W, BarFit { short_name: true, summary: true, folded: false }),
+        (n.name.1, 0.0, FILTER_W, BarFit { short_name: true, summary: false, folded: false }),
+    ];
+    // A size not known yet is a wide window.
+    if width <= 0.0 {
+        return steps[0].3;
+    }
+    steps.into_iter().find(|&(a, b, c, _)| fits(a, b, c)).map(|t| t.3).unwrap_or(BarFit { short_name: true, summary: false, folded: true })
+}
+
+/// The width of a pill button with `label`.
+fn button_w(label: &str) -> f32 {
+    rune::text::advance(label, pal::STRONG) + 24.0
+}
+
+/// The width of the switch: five segments in a pill.
+fn switch_w() -> f32 {
+    4.0 + ["Day", "Week", "Month", "Quarter", "Year"].iter().map(|l| button_w(l)).sum::<f32>() + 4.0 * 2.0
+}
+
+/// What the bar's items need in the mode shown, for [`bar_fit`]. The status is left out: it is
+/// short-lived and cut to the room it has.
+pub fn bar_needs(s: &Desk, inset: f32) -> BarNeeds {
+    use crate::reports::Mode;
+    let mode = s.reports.mode;
+    let adv = rune::text::advance;
+    let switch = switch_w();
+    // The switch, `Sessions`, the spacer and the eye, with the gaps after each.
+    let mut items = vec![switch, button_w("Sessions"), 0.0, 28.0];
+    let mut needs = BarNeeds::default();
+    let updating = |on: bool| if on { 6.0 + adv("updating…", pal::SMALL) } else { 0.0 };
+    match mode {
+        Mode::Day => {
+            let noon = s.browser.day_noon();
+            needs.name = (adv(&local_time(noon, DAY_LONG), pal::DAY), adv(&local_time(noon, DAY_SHORT), pal::DAY));
+            items.extend([28.0, 28.0, button_w("Today")]);
+        }
+        Mode::Sessions => {
+            items.extend([4.0 + adv("All sessions", pal::DAY), button_w("Today")]);
+            needs.summary = adv(&crate::sessions::since_text(s), pal::BODY);
+        }
+        Mode::Week => {
+            let (name, again) = crate::week::bar_name(s);
+            items.extend([28.0, adv(&name, pal::DAY) + updating(again), 28.0, button_w("Today")]);
+            needs.summary = crate::week::shortest_summary(s).map_or(0.0, |t| adv(&t, pal::BODY));
+        }
+        _ => {
+            let (name, again) = crate::reports::bar_name(s);
+            items.extend([28.0, adv(&name, pal::DAY) + updating(again), 28.0, button_w("Today")]);
+            needs.summary = crate::reports::shortest_span(s).map_or(0.0, |t| adv(&t, pal::BODY));
+        }
+    }
+    if s.live {
+        items.push(12.0 + adv("Live", pal::SMALL_STRONG));
+    }
+    let pad = if inset > 0.0 { inset + PAGE_PAD } else { PAGE_PAD } + PAGE_PAD;
+    // The filter's and the name's gaps; the parts that give way add theirs in `bar_fit`.
+    let gaps = BAR_GAP * (items.len() + usize::from(mode == Mode::Day)) as f32;
+    needs.fixed = pad + items.iter().sum::<f32>() + gaps;
+    needs
+}
+
+/// The left edge of the folded filter's field while it is typed: right of `Sessions`.
+fn open_filter_x(inset: f32) -> f32 {
+    let left = if inset > 0.0 { inset + PAGE_PAD } else { PAGE_PAD };
+    left + switch_w() + BAR_GAP + button_w("Sessions") + BAR_GAP
+}
+
+/// The search glyph of the folded filter.
+static SEARCH: rune::Icon = rune::Icon {
+    name: "tokprof-search",
+    view: 16.0,
+    body: r#"<circle cx="7" cy="7" r="4.6" stroke="currentColor" stroke-width="1.4" fill="none"/><path d="M10.4 10.4l3.6 3.6" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>"#,
+};
+
+/// The filter folded in a narrow bar: a search icon with `/` on it, tinted with the accent and
+/// naming the filter in its tooltip while one is set; a click opens the field over the bar.
+fn folded_filter(s: &Desk, p: &Pal) -> El {
+    let f = s.browser.filter();
+    let set = !f.is_empty();
+    let help = if set { format!("Filter: {f}") } else { "Filter".to_string() };
+    let e = row()
+        .key("filter")
+        .w(FOLDED_W)
+        .h(28.0)
+        .pl(9.0)
+        .pr(4.0)
+        .gap(5.0)
+        .center_y()
+        .radius(PILL)
+        .fill(if set { p.sel } else { p.panel })
+        .hover(if set { p.sel } else { p.hover })
+        .role("searchbox")
+        .label(help.clone())
+        .help(help)
+        .on_press(|s: &mut Desk| {
+            if !s.browser.editing() {
+                let view = s.viewport();
+                s.browser.on_key(Key::Char('/'), view);
+            }
+        })
+        .child(rune::icon(&SEARCH, 15.0).color(if set { p.accent } else { p.ink2 }).key("filter-icon"))
+        .child(overlay::keycap_on("/", p.bar, p).key("filter-key"));
+    overlay::ring(e, s.browser.editing(), p)
+}
+
+/// The folded filter while it is typed: the field over the bar from the right of `Sessions` to
+/// the bar's right padding, and under it a clear cover of the window that folds it on a click.
+/// None while the filter is not folded or not typed.
+pub fn open_filter(s: &Desk, cx: &Cx<Desk>, p: &Pal) -> Option<[El; 2]> {
+    if !s.browser.editing()
+        || !matches!(s.reports.mode, crate::reports::Mode::Day | crate::reports::Mode::Sessions | crate::reports::Mode::Week) && !s.reports.mode.period()
+    {
+        return None;
+    }
+    let inset = cx.titlebar_inset();
+    let width = window_size(s, cx).0;
+    if !bar_fit(width, &bar_needs(s, inset)).folded {
+        return None;
+    }
+    let x = open_filter_x(inset);
+    let cover = el().key("filter-cover").absolute(0.0, 0.0).w_full().h_full().on_press_tx(|s: &mut Desk, tx| {
+        crate::browser_key(s, Key::Enter, tx);
+    });
+    let field = filter_field(s, p, Some((width - x - PAGE_PAD).max(FILTER_W))).key("filter-open").absolute(x, (BAR_H - 28.0) / 2.0);
+    Some([cover, field])
+}
+
+/// The filter: what is typed, or what it filters while nothing is; a click starts typing. `open`
+/// is its width when it lies over a narrow bar.
+fn filter_field(s: &Desk, p: &Pal, open: Option<f32>) -> El {
     let b = &s.browser;
     let editing = b.editing();
     let empty = b.filter().is_empty();
     let mut field = row()
         .key("filter")
-        .w(210.0)
-        .shrink()
-        // Short of room it folds down to its keycap, never past the window's edge.
-        .min_w(36.0)
+        .w(open.unwrap_or(FILTER_W))
         .h(28.0)
         .pl(12.0)
         .pr(5.0)
@@ -381,6 +540,9 @@ fn filter_field(s: &Desk, p: &Pal) -> El {
                 s.browser.on_key(Key::Char('/'), view);
             }
         });
+    if open.is_some() {
+        field = field.border(1.0, p.row_line).shadow(8.0, 24.0, Color::BLACK.alpha(0.18));
+    }
     field = overlay::ring(field, editing, p);
     // The placeholder, or what is typed; while typing, it ends at the caret, its start cut when long.
     if !(empty && editing) {

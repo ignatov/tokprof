@@ -727,14 +727,27 @@ fn enter_row(s: &mut Desk, part: Part, tx: &mut Tx) {
 /// The gap between the bar's controls.
 const BAR_GAP: f32 = 10.0;
 
-/// What the bar holds in Month, Quarter and Year: the period's name with the steps to the periods
-/// before and after, Today, and the span text as much of it as has room.
-pub fn bar_controls(s: &Desk, cx: &Cx<Desk>, p: &Pal) -> Vec<El> {
-    let period = s.reports.period();
-    let current = is_current(s);
-    let mut name = row().gap(6.0).center_y().child(text(period.name()).key("period-name").font(pal::DAY).ink(p.ink).single_line());
+/// The period's name in the bar, and whether `updating…` follows it.
+pub fn bar_name(s: &Desk) -> (String, bool) {
     let k = s.reports.key();
     let again = (s.reports.data.reading(&k) && s.reports.report().is_some()) || (s.reports.sums.summing(&k) && s.reports.sums().is_some());
+    (s.reports.period().name(), again)
+}
+
+/// The shortest form of the span text, which the bar measures before it gives way.
+pub fn shortest_span(s: &Desk) -> Option<String> {
+    let full = span_text(s);
+    let short = full.split_once(" · ").map_or(full.clone(), |(first, _)| first.to_string());
+    Some(short).filter(|t| !t.is_empty())
+}
+
+/// What the bar holds in Month, Quarter and Year: the period's name with the steps to the periods
+/// before and after, Today, and the span text as much of it as has room, while the bar keeps it
+/// (`summary`).
+pub fn bar_controls(s: &Desk, cx: &Cx<Desk>, p: &Pal, summary: bool) -> Vec<El> {
+    let current = is_current(s);
+    let (title, again) = bar_name(s);
+    let mut name = row().gap(6.0).center_y().child(text(title).key("period-name").font(pal::DAY).ink(p.ink).single_line());
     if again {
         name = name.child(text("updating…").key("period-updating").font(pal::SMALL).ink(p.ink3).single_line());
     }
@@ -744,6 +757,9 @@ pub fn bar_controls(s: &Desk, cx: &Cx<Desk>, p: &Pal) -> Vec<El> {
         view::step_button("period-on", "›", "The period after", !current, p).on_press_tx(|s: &mut Desk, tx| step(s, false, tx)),
         view::button("today", "Today", !current, p.panel, p).on_press_tx(|s: &mut Desk, tx| this_period(s, tx)),
     ];
+    if !summary {
+        return out;
+    }
     let today = cx.layout_with("today", |r| (r[0] + r[2]).round());
     let right = if s.status_shown() { cx.layout_with("status", |r| r[0].round()) } else { cx.layout_with("prices", |r| r[0].round()) };
     let room = today.zip(right).map(|(a, b)| b - a - 3.0 * BAR_GAP);

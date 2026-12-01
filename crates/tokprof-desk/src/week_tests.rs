@@ -416,15 +416,22 @@ fn the_bar_s_summary_gives_way_before_the_filter() {
     let full = in_week(week_desk(true), (1500.0, 900.0));
     let n = full.state.week.data.week(&WeekKey::new(date("2026-11-09"), "")).unwrap().totals.sittings.len();
     assert_eq!(text_of(&full, "week-summary"), format!("Mon–Thu so far · {n} sittings"));
-    for w in [1100.0, 1000.0, 960.0] {
-        let rt = in_week(week_desk(true), (w, 700.0));
-        assert_eq!(width(&rt, "filter"), Some(210.0), "the filter keeps its width at {w}");
-        if let Some(r) = rt.presented("week-summary") {
-            let t = text_of(&rt, "week-summary");
-            assert!(t == format!("Mon–Thu so far · {n} sittings") || t == "Mon–Thu so far", "{t} at {w}");
-            assert!(rune::text::advance(&t, crate::pal::BODY) <= r.0[2] + 0.5, "{t} is not cut at {w}: {:?}", r.0);
-        }
-    }
+    // At 960 the summary goes and the filter folds to its icon, its `/` inside the window.
+    let mut narrow = in_week(week_desk(true), (960.0, 700.0));
+    narrow.set_titlebar_inset(78.0);
+    settle(&mut narrow);
+    assert!(narrow.presented("week-summary").is_none(), "no summary at 960");
+    assert!(width(&narrow, "filter").unwrap() < 210.0, "the filter folded at 960");
+    let key = narrow.presented("filter-key").expect("the `/` keycap").0;
+    assert!(key[0] + key[2] <= 960.0 - 14.0, "the keycap ends inside the window: {key:?}");
+    // At 1100, without the window's buttons, the filter keeps its width and the summary as much
+    // of it as fits.
+    let rt = in_week(week_desk(true), (1100.0, 700.0));
+    assert_eq!(width(&rt, "filter"), Some(210.0), "the filter keeps its width at 1100");
+    let r = rt.presented("week-summary").expect("a summary at 1100");
+    let t = text_of(&rt, "week-summary");
+    assert!(t == format!("Mon–Thu so far · {n} sittings") || t == "Mon–Thu so far", "{t} at 1100");
+    assert!(rune::text::advance(&t, crate::pal::BODY) <= r.0[2] + 0.5, "{t} is not cut at 1100: {:?}", r.0);
 }
 
 #[test]

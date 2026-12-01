@@ -169,7 +169,7 @@ pub fn inspector(s: &Desk, cx: &Cx<Desk>, p: &Pal) -> El {
                 }
                 rest
             }
-            Tab::Spend => spend_tab(x, p),
+            Tab::Spend => spend_tab(x, pane_w, p),
             Tab::Work => work(x, p),
             Tab::Waits => waits(x, p),
             Tab::Prompts => prompts(x, p),
@@ -963,15 +963,41 @@ fn cache_line(s: &Desk, p: &Pal) -> Option<El> {
     Some(boxed("cache-line", "Cache", None, col().w_full().gap(5.0).child(returns).child(avoidable), p))
 }
 
-fn spend_tab(x: &XRay, p: &Pal) -> Vec<El> {
-    let mut out = vec![spend_box(x, p)];
-    if x.chains.len() > 1 {
-        let total: f64 = x.chains.iter().map(|(_, v)| if x.priced { v.usd } else { v.tokens }).sum();
-        let rows: Vec<_> =
-            x.chains.iter().map(|(n, v)| (n.clone(), (if x.priced { v.usd } else { v.tokens }) / total.max(1e-9), amount(x, v), String::new())).collect();
-        out.push(boxed("chains", "By chain", Some("the main conversation and its subagents".into()), bar_rows(&rows, p.bars, p), p));
+/// The widest a card of Spend is, and the pane's width from which its cards stand side by side.
+pub const SPEND_CARD_W: f32 = 680.0;
+pub const SPEND_WIDE: f32 = 1200.0;
+const SPEND_GAP: f32 = 14.0;
+
+/// The chains of a session, the largest first: by dollars, or by tokens without a price.
+fn chains_by_size(x: &XRay) -> Vec<&(String, tokprof_core::profile::Values)> {
+    let key = |v: &tokprof_core::profile::Values| if x.priced { v.usd } else { v.tokens };
+    let mut chains: Vec<_> = x.chains.iter().collect();
+    chains.sort_by(|a, b| key(&b.1).total_cmp(&key(&a.1)).then_with(|| a.0.cmp(&b.0)));
+    chains
+}
+
+/// Spend: the `Spend` card, and `By chain` with more than one chain, the largest first. From a
+/// pane of 1,200 points they stand side by side at the top, each at most 680 points wide and as
+/// tall as its own content; under it they stack across the pane. A `Spend` card alone is at
+/// most 680 points wide.
+fn spend_tab(x: &XRay, pane_w: f32, p: &Pal) -> Vec<El> {
+    let spend = spend_box(x, p);
+    if x.chains.len() < 2 {
+        return vec![row().key("spend-cols").w_full().child(col().w_full().max_w(SPEND_CARD_W).min_w(0.0).child(spend))];
     }
-    out
+    let total: f64 = x.chains.iter().map(|(_, v)| if x.priced { v.usd } else { v.tokens }).sum();
+    let rows: Vec<_> = chains_by_size(x)
+        .into_iter()
+        .map(|(n, v)| (n.clone(), (if x.priced { v.usd } else { v.tokens }) / total.max(1e-9), amount(x, v), String::new()))
+        .collect();
+    let chains = boxed("chains", "By chain", Some("the main conversation and its subagents".into()), bar_rows(&rows, p.bars, p), p);
+    if pane_w >= SPEND_WIDE {
+        let w = ((pane_w - 2.0 * view::PAGE_PAD - SPEND_GAP) / 2.0).min(SPEND_CARD_W);
+        let column = |e: El| col().w(w).child(e);
+        vec![row().key("spend-cols").w_full().gap(SPEND_GAP).items_start().child(column(spend)).child(column(chains))]
+    } else {
+        vec![spend, chains]
+    }
 }
 
 fn work(x: &XRay, p: &Pal) -> Vec<El> {

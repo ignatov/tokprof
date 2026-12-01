@@ -187,14 +187,97 @@ pub const GROUPS: &[(&str, &[Keys])] = &[
     ),
 ];
 
-/// The groups in the left column; the rest go in the right one.
-const LEFT: usize = 6;
-
-/// The card's width and the width of a column of groups in it.
-const CARD_W: f32 = 860.0;
-const COLUMN_W: f32 = (CARD_W - 2.0 * 24.0 - 18.0) / 2.0;
+/// The card's margin from each window edge, its widest, the window's width from which it has
+/// three columns, and the least width of a column.
+const EDGE: f32 = 24.0;
+const CARD_MAX: f32 = 1240.0;
+const THREE_FROM: f32 = 1200.0;
+/// The card's padding at its sides and the gap between two columns of groups.
+const SIDE: f32 = 24.0;
+const COLUMN_GAP: f32 = 18.0;
 /// The room between two groups of a column.
 const GROUP_GAP: f32 = 14.0;
+/// The parts of the card's height around its body: the head with its line, the body's padding,
+/// and the line with the foot.
+const HEAD_H: f32 = 20.0 + 26.0 + 16.0 + 1.0;
+const BODY_PAD: f32 = 14.0;
+const FOOT_H: f32 = 1.0 + 48.0;
+/// A group's name over its soft group, and the soft group's padding.
+const GROUP_HEAD: f32 = 16.0 + 10.0;
+const GROUP_PAD: f32 = 10.0;
+const GROUP_PX: f32 = 14.0;
+
+/// The groups of the screen that is open, which follow `Anywhere` (desk-window, Key help).
+fn screen_groups(mode: crate::reports::Mode) -> &'static [&'static str] {
+    use crate::reports::Mode;
+    match mode {
+        Mode::Day => &["Lanes", "The day", "Inspector", "Requests", "Flame"],
+        Mode::Sessions => &["Sessions", "Inspector"],
+        Mode::Week => &["Week"],
+        Mode::Month | Mode::Quarter => &["Month and Quarter"],
+        Mode::Year => &["Year"],
+    }
+}
+
+/// The groups in the order the card lays them out in `mode`: `Anywhere`, the open screen's, then
+/// the rest in the order of [`GROUPS`].
+pub fn ordered(mode: crate::reports::Mode) -> Vec<&'static (&'static str, &'static [Keys])> {
+    let first = screen_groups(mode);
+    let mut out: Vec<_> = GROUPS.iter().filter(|g| g.0 == "Anywhere").collect();
+    out.extend(first.iter().filter_map(|n| GROUPS.iter().find(|g| g.0 == *n)));
+    out.extend(GROUPS.iter().filter(|g| g.0 != "Anywhere" && !first.contains(&g.0)));
+    out
+}
+
+/// How the card lays out in a window: its size, its columns of groups by name, the width of a
+/// column, and whether its body scrolls.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Layout {
+    pub card: (f32, f32),
+    pub column_w: f32,
+    pub columns: Vec<Vec<&'static str>>,
+    pub scrolls: bool,
+}
+
+/// The card in a window of `size` in `mode`: 24 points from each edge, at most 1,240 wide, three
+/// columns from a window 1,200 wide and two under it; each group, whole, goes in the shortest
+/// column so far, in the order of the open screen; the body scrolls only when the tallest column
+/// is taller than its room.
+pub fn layout(size: (f32, f32), mode: crate::reports::Mode) -> Layout {
+    let card_w = (size.0 - 2.0 * EDGE).min(CARD_MAX);
+    let n = if size.0 >= THREE_FROM { 3 } else { 2 };
+    let column_w = (card_w - 2.0 * SIDE - COLUMN_GAP * (n - 1) as f32) / n as f32;
+    let mut columns: Vec<(f32, Vec<&'static str>)> = vec![(0.0, Vec::new()); n];
+    for (name, keys) in ordered(mode) {
+        let h = group_h(keys, column_w);
+        let shortest = (0..n).min_by(|&a, &b| columns[a].0.total_cmp(&columns[b].0)).unwrap_or(0);
+        let c = &mut columns[shortest];
+        c.0 += if c.1.is_empty() { h } else { GROUP_GAP + h };
+        c.1.push(name);
+    }
+    let tallest = columns.iter().map(|c| c.0).fold(0.0, f32::max);
+    let room = size.1 - 2.0 * EDGE - HEAD_H - FOOT_H - 2.0 * BODY_PAD;
+    let needed = HEAD_H + FOOT_H + 2.0 * BODY_PAD + tallest;
+    Layout { card: (card_w, needed.min(size.1 - 2.0 * EDGE)), column_w, columns: columns.into_iter().map(|c| c.1).collect(), scrolls: tallest > room + 0.5 }
+}
+
+/// The height of a group in a column `column_w` wide: its name, and its rows, each as tall as
+/// what it does wraps to beside its keys, at least a row.
+fn group_h(keys: &[Keys], column_w: f32) -> f32 {
+    let caps = caps_w(keys);
+    let room = what_w(caps, column_w);
+    GROUP_HEAD + 2.0 * GROUP_PAD + keys.iter().map(|k| row_h(k.what, room)).sum::<f32>()
+}
+
+/// The room of what a key does, right of keys `caps_w` wide, in a column `column_w` wide.
+fn what_w(caps_w: f32, column_w: f32) -> f32 {
+    (column_w - 2.0 * GROUP_PX - caps_w).max(60.0)
+}
+
+/// A row's height: what it does wrapped to `room`, with its padding, at least a row.
+fn row_h(what: &str, room: f32) -> f32 {
+    (rune::text::measure(what, &[], pal::BODY, Some(room)).1 + 2.0 + 2.0).max(ROW_H)
+}
 
 /// The key of the card's scrolling body.
 pub const BODY: &str = "keys-body";
@@ -222,60 +305,38 @@ impl Desk {
     }
 }
 
-/// The key help over the window: a card of the groups in two columns.
-pub fn view(p: &Pal, height: f32) -> El {
-    // One key column for all the groups of a card column, so that what the keys do lines up.
-    let column = |groups: &[(&'static str, &'static [Keys])]| {
-        let caps_w = groups.iter().map(|(_, keys)| caps_w(keys)).fold(0.0, f32::max);
-        col().w(COLUMN_W).gap(GROUP_GAP).children(groups.iter().map(|(name, keys)| group(name, keys, caps_w, p)))
+/// The key help over the window: a card of the groups in columns, as [`layout`] lays them.
+pub fn view(s: &Desk, p: &Pal, size: (f32, f32)) -> El {
+    let l = layout(size, s.reports.mode);
+    let column = |names: &[&'static str]| {
+        col().w(l.column_w).gap(GROUP_GAP).children(names.iter().filter_map(|n| GROUPS.iter().find(|g| g.0 == *n)).map(|(name, keys)| group(name, keys, p)))
     };
-    let head = row().w_full().px(24.0).pt(20.0).pb(16.0).center_y().child(text("Keys").key("keys-title").font(pal::TITLE).ink(p.ink).single_line());
-    let foot = row()
-        .key("keys-foot")
-        .w_full()
-        .px(24.0)
-        .py(14.0)
-        .gap(14.0)
-        .center_y()
-        .child(overlay::hint(&["↑", "↓"], "scroll", p))
-        .child(spacer().grow(1.0))
-        .child(overlay::hint(&["?", "esc"], "close", p));
-    let body = col()
-        .key(BODY)
-        .w_full()
-        .grow(1.0)
-        .min_h(0.0)
-        .scroll(ScrollSpec { stick_bottom: false })
-        .child(row().w_full().px(24.0).py(14.0).gap(18.0).child(column(&GROUPS[..LEFT])).child(column(&GROUPS[LEFT..])));
-    let card = overlay::card("keys", "Keys", CARD_W, R_CARD, p)
-        .h(card_height().min(height - 80.0).max(320.0))
+    let head = row().w_full().px(SIDE).pt(20.0).pb(16.0).center_y().child(text("Keys").key("keys-title").font(pal::TITLE).ink(p.ink).single_line());
+    let mut foot = row().key("keys-foot").w_full().px(SIDE).py(14.0).gap(14.0).center_y();
+    if l.scrolls {
+        foot = foot.child(overlay::hint(&["↑", "↓"], "scroll", p).key("keys-scroll"));
+    }
+    let foot = foot.child(spacer().grow(1.0)).child(overlay::hint(&["?", "esc"], "close", p));
+    let columns = row().key("keys-columns").w_full().px(SIDE).py(BODY_PAD).gap(COLUMN_GAP).items_start().children(l.columns.iter().map(|c| column(c)));
+    let body = col().key(BODY).w_full().grow(1.0).min_h(0.0);
+    let body = if l.scrolls { body.scroll(ScrollSpec { stick_bottom: false }).child(columns) } else { body.child(columns) };
+    let card = overlay::card("keys", "Keys", l.card.0, R_CARD, p)
+        .h(l.card.1)
         .child(head)
         .child(el().w_full().h(1.0).fill(p.row_line))
-        .child(if card_height() > height - 80.0 { overlay::faded(body, p.panel).grow(1.0) } else { body })
+        .child(if l.scrolls { overlay::faded(body, p.panel).grow(1.0) } else { body })
         .child(el().w_full().h(1.0).fill(p.row_line))
         .child(foot);
     overlay::scrim("keys-scrim", p, |s| s.help = false).center().child(card)
-}
-
-/// The height the card needs to show every group without scrolling: its head and line, and the
-/// taller column.
-fn card_height() -> f32 {
-    // A row of one line is ROW_H high; each line more of what it does adds a line of text.
-    let group_h = |keys: &[Keys], caps: f32| 16.0 + 10.0 + 20.0 + keys.iter().map(|k| ROW_H + (lines_of(k.what, caps) - 1.0) * 16.0).sum::<f32>();
-    let column_h = |groups: &[(&str, &[Keys])]| {
-        let caps = groups.iter().map(|(_, keys)| caps_w(keys)).fold(0.0, f32::max);
-        groups.iter().map(|(_, keys)| group_h(keys, caps)).sum::<f32>() + GROUP_GAP * (groups.len() as f32 - 1.0)
-    };
-    let body = column_h(&GROUPS[..LEFT]).max(column_h(&GROUPS[LEFT..])) + 28.0;
-    // The head, its line, the body, the line and the foot.
-    20.0 + 16.0 + 26.0 + 1.0 + body + 1.0 + 48.0
 }
 
 /// The height of a row of keys.
 const ROW_H: f32 = 22.0;
 
 /// A group of keys: its name over a soft group of rows, the keycaps left and what they do right.
-fn group(name: &'static str, keys: &'static [Keys], caps_w: f32, p: &Pal) -> El {
+fn group(name: &'static str, keys: &'static [Keys], p: &Pal) -> El {
+    // The key column is as wide as the group's widest row of keys, and 12 points more.
+    let caps_w = caps_w(keys);
     // What a key does wraps under itself, never cut: in a help sheet the words are the content.
     let rows = keys.iter().map(|k| {
         let caps = shown_caps(k.keys).into_iter().map(|c| match c {
@@ -286,17 +347,16 @@ fn group(name: &'static str, keys: &'static [Keys], caps_w: f32, p: &Pal) -> El 
             .w_full()
             .min_h(ROW_H)
             .py(1.0)
-            .gap(12.0)
             .items_start()
-            .child(row().w(caps_w).h(20.0).gap(3.0).center_y().children(caps))
-            .child(text(k.what).font(pal::BODY).ink(p.ink).wrap().pt(2.0).grow(1.0).shrink().min_w(0.0))
+            .child(row().key("keys-caps").w(caps_w).min_w(caps_w).h(20.0).gap(3.0).center_y().children(caps))
+            .child(text(k.what).key("keys-what").font(pal::BODY).ink(p.ink).wrap().pt(2.0).grow(1.0).shrink().min_w(0.0))
     });
     col()
         .key(format!("keys-{}", name.to_lowercase()))
         .w_full()
         .gap(10.0)
         .child(text(name).font(pal::HEAD).ink(p.ink2).single_line())
-        .child(col().w_full().px(14.0).py(10.0).radius(R_GROUP).fill(p.bar).children(rows))
+        .child(col().w_full().px(GROUP_PX).py(GROUP_PAD).radius(R_GROUP).fill(p.bar).children(rows))
 }
 
 /// A part of a row's keys as drawn: a keycap, or `…` between the ends of a run.
@@ -314,30 +374,27 @@ fn shown_caps(keys: &'static [&'static str]) -> Vec<Cap> {
     }
 }
 
-/// The width the widest keys of a group take, and 12 points more, so that what they do starts
-/// near them and never touches them.
-fn caps_w(keys: &[Keys]) -> f32 {
+/// The width the widest row of keys of a group takes, and 12 points more, so that what they do
+/// starts 12 points or more right of them.
+pub fn caps_w(keys: &[Keys]) -> f32 {
     keys.iter()
         .map(|k| {
-            shown_caps(k.keys)
-                .iter()
+            let caps = shown_caps(k.keys);
+            let gaps = 3.0 * (caps.len() as f32 - 1.0);
+            caps.iter()
                 .map(|c| match c {
-                    Cap::Key(c) => keycap_w(c) + 3.0,
-                    Cap::Through => 12.0 + 3.0,
+                    Cap::Key(c) => keycap_w(c),
+                    Cap::Through => rune::text::advance("…", pal::SMALL),
                 })
                 .sum::<f32>()
+                + gaps
         })
-        .fold(40.0, f32::max)
+        .fold(20.0, f32::max)
+        .ceil()
         + 12.0
 }
 
-/// About how wide a keycap of `k` is: its text and its padding, at least square.
+/// How wide a keycap of `k` is: its text and its padding, at least square.
 fn keycap_w(k: &str) -> f32 {
-    (pal::text_w(k, pal::SMALL_STRONG) + 12.0).max(20.0)
-}
-
-/// About how many lines what a key does takes beside keys `caps_w` wide in a column.
-fn lines_of(what: &str, caps_w: f32) -> f32 {
-    let room = (COLUMN_W - 28.0 - caps_w - 12.0).max(60.0);
-    (pal::text_w(what, pal::BODY) / room).ceil().max(1.0)
+    (rune::text::advance(k, pal::SMALL_STRONG) + 12.0 + 2.0).max(20.0)
 }

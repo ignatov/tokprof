@@ -879,3 +879,109 @@ fn the_selected_row_keeps_its_fill_and_frame_inside_the_row_on_every_side() {
     let sides = [cells[0] - row[0], cells[1] - row[1], row[0] + row[2] - cells[0] - cells[2], row[1] + row[3] - cells[1] - cells[3]];
     assert!(sides.iter().all(|&d| (d - sides[0]).abs() < 0.01 && d > 0.0), "the same room on the four sides: {sides:?}");
 }
+
+/// A desk of three projects with 9, 4 and 2 sessions; the third costs 0.1% of the first.
+fn three_projects() -> Desk {
+    let mut rows = Vec::new();
+    for (k, (project, n)) in [("~/src/zebrafish", 9), ("~/src/okapi", 4), ("~/src/quokka", 2)].into_iter().enumerate() {
+        for j in 0..n {
+            rows.push(srow(rows.len(), "claude", project, today_at(2 + (k * 10 + j) as i64)));
+        }
+    }
+    let costs: Vec<f64> = rows
+        .iter()
+        .map(|r| match r.project.as_str() {
+            "~/src/zebrafish" => 1000.0 / 9.0,
+            "~/src/okapi" => 400.0 / 4.0,
+            _ => 1.0 / 2.0,
+        })
+        .collect();
+    let mut desk = Desk::new(Browser::detached(Arc::new(Catalog::new(Vec::new(), PathBuf::new())), rows, Pricing::defaults(), frontend()), false);
+    for (i, cost) in costs.into_iter().enumerate() {
+        desk.browser.put_glance(
+            &format!("id{i}"),
+            glance(G {
+                cost,
+                requests: 10,
+                started: today_at(1),
+                avoidable: 0.0,
+                cold: 0,
+                models: vec![("claude-opus-5-5", 10)],
+                title: "t",
+                warm_until: None,
+                working: None,
+            }),
+        );
+    }
+    desk
+}
+
+fn in_projects(size: (f32, f32)) -> Runtime<Desk> {
+    let mut rt = in_sessions(three_projects(), size);
+    rt.update(|s, tx| sessions::set_projects(s, true, tx));
+    settle(&mut rt);
+    rt
+}
+
+#[test]
+fn project_bars_start_at_one_x_and_run_from_title_to_the_column_before_cost() {
+    for width in [1400.0, 960.0] {
+        let rt = in_projects((width, 900.0));
+        let projects = ["~/src/zebrafish", "~/src/okapi", "~/src/quokka"];
+        let rect = |p: &str, k: &str| inside(&rt, &format!("proj-{p}"), k).unwrap_or_else(|| panic!("{k} of {p}")).rect;
+        let counts: Vec<f32> = projects.iter().map(|p| rect(p, "project-sessions")).map(|r| r[0] + r[2]).collect();
+        let tracks: Vec<[f32; 4]> = projects.iter().map(|p| rect(p, "project-track")).collect();
+        let shares: Vec<f32> = projects.iter().map(|p| rect(p, "project-share")).map(|r| r[0] + r[2]).collect();
+        assert!(counts.iter().all(|&x| (x - counts[0]).abs() < 0.5), "at {width}: the counts end at one x: {counts:?}");
+        assert!(tracks.iter().all(|t| (t[0] - tracks[0][0]).abs() < 0.5), "at {width}: the bars start at one x: {tracks:?}");
+        assert!(shares.iter().all(|&x| (x - shares[0]).abs() < 0.5), "at {width}: the shares end at one x: {shares:?}");
+        // From `Title`'s left to the right of the last column before `Cost`.
+        let span = rect(projects[0], "project-span");
+        let title = rt.presented("head-title").unwrap().0;
+        let cost = rt.presented("head-cost").unwrap().0;
+        let cols = rt.state.sessions.layout.borrow().cols.clone();
+        let last_before_cost = cols.iter().take_while(|c| c.0 != sessions::Col::Cost).last().unwrap().0;
+        let before = rt.presented(&format!("head-{}", last_before_cost.name())).unwrap().0;
+        assert!(span[0] <= title[0] + 0.5, "at {width}: the span starts at Title: {span:?} {title:?}");
+        assert!(span[0] + span[2] >= before[0] + before[2] - 0.5 && span[0] + span[2] < cost[0], "at {width}: it ends at {last_before_cost:?}: {span:?}");
+        // The smallest share's bar is 2 points, on a track as long as the others'.
+        let small = rect(projects[2], "project-bar");
+        assert!((small[2] - sessions::BAR_MIN).abs() < 0.5, "a 0.05% project's bar is 2 points: {small:?}");
+        assert!((tracks[2][2] - tracks[0][2]).abs() < 0.5, "its track shows the bar's whole room");
+    }
+}
+
+#[test]
+fn headers_with_nothing_under_folded_projects_are_faint_and_still_sort() {
+    let mut rt = in_projects((1400.0, 900.0));
+    let p = pal::pal(rt.state.theme.get());
+    let color = |rt: &Runtime<Desk>, c: &str| inside(rt, &format!("head-{c}"), "head-text").unwrap().text_color;
+    for c in ["started", "duration", "requests", "next", "model"] {
+        assert_eq!(color(&rt, c), Some(sessions::faint(&p)), "{c} is faint while all are folded");
+    }
+    assert_ne!(color(&rt, "cost"), Some(sessions::faint(&p)), "Cost is not");
+    click(&mut rt, "head-duration");
+    settle(&mut rt);
+    assert_eq!(rt.state.browser.sort_order(), sessions::Col::Duration.sort(), "a click on a faint header still sorts");
+    click(&mut rt, "proj-~/src/quokka");
+    settle(&mut rt);
+    assert_ne!(color(&rt, "started"), Some(sessions::faint(&p)), "drawn as usual with a project open");
+}
+
+#[test]
+fn rows_under_an_open_project_leave_the_project_blank_and_indent_the_dot() {
+    let mut rt = in_projects((1400.0, 900.0));
+    // A session row's dot stands at the start of its column, where the project row's fold mark is.
+    let dot_x = inside(&rt, "proj-~/src/quokka", "fold").unwrap().rect[0];
+    click(&mut rt, "proj-~/src/quokka");
+    settle(&mut rt);
+    for id in ["id13", "id14"] {
+        assert!(rt.presented(id).is_some(), "{id} under quokka");
+        assert!(inside(&rt, id, "col-project").is_none(), "{id}: a blank Project cell");
+        let dot = inside(&rt, id, "col-agent").unwrap().rect;
+        assert!((dot[0] - dot_x - sessions::UNDER_INDENT).abs() < 0.5, "{id}: its dot 16 points right: {} vs {dot_x}", dot[0]);
+        assert!(inside(&rt, id, "col-title").is_some() && inside(&rt, id, "col-cost").is_some(), "{id}: its title and amounts in their columns");
+    }
+    let title = rt.presented("head-title").unwrap().0;
+    assert!((inside(&rt, "id13", "col-title").unwrap().rect[0] - title[0]).abs() < 0.5, "the title under its header");
+}
