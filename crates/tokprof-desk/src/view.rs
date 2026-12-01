@@ -14,6 +14,9 @@ use crate::Desk;
 use crate::overlay::{self, PILL};
 use crate::pal::{self, Pal};
 
+/// The page margin: every screen's content, the bar, the lanes, the details pane, the reports and
+/// Sessions, starts this far from the window's left edge and ends this far from its right one.
+pub const PAGE_PAD: f32 = 16.0;
 /// The height of the title bar.
 pub const BAR_H: f32 = 46.0;
 /// The height of the heads of the panes, so that the lines under them meet.
@@ -247,6 +250,39 @@ pub fn segment(key: String, label: &str, on: bool, p: &Pal) -> El {
         .child(text(label.to_string()).font(pal::STRONG).ink(if on { p.on_accent } else { p.ink2 }).single_line())
 }
 
+/// One segment of a control inside a screen: the chosen one tinted with the accent as its ink, so
+/// that only the bar's chosen screen and the primary buttons are solid accent.
+pub fn choice(key: String, label: &str, on: bool, p: &Pal) -> El {
+    row()
+        .key(key)
+        .h(24.0)
+        .px(12.0)
+        .center_y()
+        .radius(PILL)
+        .fill(if on { p.sel } else { Color::TRANSPARENT })
+        .hover(if on { p.sel } else { p.hover })
+        .role("radio")
+        .checked(on)
+        .label(label.to_string())
+        .child(text(label.to_string()).font(pal::STRONG).ink(if on { p.accent } else { p.ink2 }).single_line())
+}
+
+/// The `Off` of an off and on switch: chosen, a neutral fill, so that it does not read as on.
+pub fn off_choice(key: String, on: bool, p: &Pal) -> El {
+    row()
+        .key(key)
+        .h(24.0)
+        .px(12.0)
+        .center_y()
+        .radius(PILL)
+        .fill(if on { p.hover } else { Color::TRANSPARENT })
+        .hover(p.hover)
+        .role("radio")
+        .checked(on)
+        .label("Off")
+        .child(text("Off").font(pal::STRONG).ink(if on { p.ink } else { p.ink2 }).single_line())
+}
+
 /// Segments in a pill of `fill`: the bar's on the raised surface, the others on the bar's color.
 pub fn segments(key: &'static str, parts: Vec<El>, fill: Color) -> El {
     row().key(key).h(28.0).px(2.0).gap(2.0).center_y().radius(PILL).fill(fill).role("radiogroup").children(parts)
@@ -270,8 +306,8 @@ fn bar(s: &Desk, cx: &Cx<Desk>, p: &Pal) -> El {
         .h(BAR_H)
         .fill(p.bar)
         .window_drag()
-        .pl(if inset > 0.0 { inset + 16.0 } else { 16.0 })
-        .pr(14.0)
+        .pl(if inset > 0.0 { inset + PAGE_PAD } else { PAGE_PAD })
+        .pr(PAGE_PAD)
         .gap(10.0)
         .center_y()
         .child(crate::reports::switch(s, p))
@@ -292,7 +328,10 @@ fn bar(s: &Desk, cx: &Cx<Desk>, p: &Pal) -> El {
     if day {
         bar = bar
             .child(step_button("day-back", "‹", "The day before", true, p).on_press(|s: &mut Desk| s.step_day(-1)))
-            .child(text(local_time(b.day_noon(), "%A, %-d %B")).key("day-name").font(pal::DAY).ink(p.ink).single_line())
+            // In a narrow window the day's name goes short first, so that the filter keeps its room.
+            .child(
+                text(local_time(b.day_noon(), if narrow_bar(s) { "%a %-d %b" } else { "%A, %-d %B" })).key("day-name").font(pal::DAY).ink(p.ink).single_line(),
+            )
             .child(step_button("day-on", "›", "The day after", !latest, p).on_press(|s: &mut Desk| s.step_day(1)))
             .child(button("today", "Today", !latest, p.panel, p).on_press(|s: &mut Desk| s.show_latest()));
     }
@@ -311,6 +350,11 @@ fn bar(s: &Desk, cx: &Cx<Desk>, p: &Pal) -> El {
     bar
 }
 
+/// Whether the bar is short of room for the long forms of what it holds: under 1,200 points.
+fn narrow_bar(s: &Desk) -> bool {
+    s.window.0 > 0.0 && s.window.0 < 1200.0
+}
+
 /// The filter: what is typed, or what it filters while nothing is; a click starts typing.
 fn filter_field(s: &Desk, p: &Pal) -> El {
     let b = &s.browser;
@@ -320,7 +364,8 @@ fn filter_field(s: &Desk, p: &Pal) -> El {
         .key("filter")
         .w(210.0)
         .shrink()
-        .min_w(150.0)
+        // Short of room it folds down to its keycap, never past the window's edge.
+        .min_w(36.0)
         .h(28.0)
         .pl(12.0)
         .pr(5.0)
@@ -398,13 +443,14 @@ impl ProjectNames {
     }
 }
 
-/// A day's name in the list: Today, Yesterday, the weekday within the week, the date before.
+/// A day's name in the list: Today, Yesterday, the weekday with its date within the week
+/// (`Sunday, 29 Nov`), the date before.
 pub fn day_label(date: i64, today: i64) -> String {
     let noon = rhythm::midnight(date, &rhythm::local_offset) + 12 * 3_600_000;
     match today - date {
         0 => "Today".to_string(),
         1 => "Yesterday".to_string(),
-        2..=6 => local_time(noon, "%A"),
+        2..=6 => local_time(noon, "%A, %-d %b"),
         _ => local_time(noon, "%a %-d %b %Y"),
     }
 }
@@ -436,4 +482,23 @@ pub fn next_cell(c: &tokprof_browse::browser::Cells, now: i64, p: &Pal) -> El {
             .child(text(usd(usd_next)).key("next-text").font(pal::SMALL_NUM).ink(p.cold).single_line()),
         (None, None) => row().key("next").child(text("none").key("next-text").font(pal::SMALL).ink(p.ink3).single_line()),
     }
+}
+
+/// `1 miss`, `32,606 requests`: a count with the word for it, its thousands grouped as every
+/// count of the window is.
+pub fn count(n: impl Into<u64>, one: &str, many: &str) -> String {
+    let n = n.into();
+    format!("{} {}", tokprof_core::fmt::int(n), if n == 1 { one } else { many })
+}
+
+/// The window's date and time, as its other dates read: `21 Nov 12:31`.
+pub const DATE_TIME: &str = "%-d %b %H:%M";
+/// With its seconds: `25 Nov 09:17:45`.
+pub const DATE_TIME_SECS: &str = "%-d %b %H:%M:%S";
+
+/// A span of time: `21 Nov 12:31 to 07:14` within a day, `21 Nov 12:31 to 1 Dec 07:14` across
+/// days.
+pub fn span_text(a: i64, b: i64) -> String {
+    let same = local_time(a, "%Y-%m-%d") == local_time(b, "%Y-%m-%d");
+    format!("{} to {}", local_time(a, DATE_TIME), local_time(b, if same { "%H:%M" } else { DATE_TIME }))
 }

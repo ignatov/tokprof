@@ -29,10 +29,14 @@ fn unseen(at: std::ops::Range<usize>) -> Span {
 }
 
 /// The open layers, innermost last, and the masks of running text each took: the highlight key
-/// that finds the mask's place, the mask, and the color its own span gives it, if any.
+/// that finds the mask's place, the mask, and the color its own span gives it, if any. `taken`
+/// counts the masks the layer's own texts took, which name their keys: the masks an inner layer
+/// passes on (a part built in a memo that is kept in one frame and built in the next) do not
+/// count, so that a mask's key is the same from frame to frame and finds its own place.
 struct Open {
     key: String,
     masks: Vec<(String, String, Option<Color>)>,
+    taken: usize,
 }
 
 thread_local! {
@@ -73,7 +77,7 @@ pub struct Layer(usize);
 /// Opens a layer whose element will have `key`.
 pub fn layer(key: &str) -> Layer {
     OPEN.with_borrow_mut(|open| {
-        open.push(Open { key: key.to_string(), masks: Vec::new() });
+        open.push(Open { key: key.to_string(), masks: Vec::new(), taken: 0 });
         Layer(open.len())
     })
 }
@@ -83,7 +87,8 @@ pub fn layer(key: &str) -> Layer {
 fn take(mask: &str, color: Option<Color>) -> Option<String> {
     OPEN.with_borrow_mut(|open| {
         let top = open.last_mut()?;
-        let key = format!("{}/$mask{}", top.key, top.masks.len());
+        let key = format!("{}/$mask{}", top.key, top.taken);
+        top.taken += 1;
         top.masks.push((key.clone(), mask.to_string(), color));
         Some(key)
     })
@@ -96,7 +101,7 @@ impl Layer {
     /// above it) goes to the layer around this one. A mask not laid out yet is not drawn until
     /// the next frame, which its read asks for.
     pub fn over(self, el: El, ink: Color) -> El {
-        let Open { key, masks } = OPEN.with_borrow_mut(|open| {
+        let Open { key, masks, .. } = OPEN.with_borrow_mut(|open| {
             debug_assert_eq!(open.len(), self.0, "layers close innermost first");
             open.pop().expect("an open layer")
         });
@@ -304,5 +309,17 @@ mod tests {
         assert_eq!(take("$•", None).as_deref(), Some("outer/$mask0"));
         let _ = outer.over(rune::col(), Color::BLACK);
         assert_eq!(take("$•", None), None);
+    }
+
+    #[test]
+    fn a_mask_passed_on_by_an_inner_layer_does_not_move_the_keys_of_the_outer() {
+        // The month card over Month: Month's body, kept by its memo in one frame and built in
+        // the next, passes masks on to the root in one frame only. The card's masks must keep
+        // their keys, or each finds the place of the one before it and the last none.
+        let outer = layer("outer");
+        OPEN.with_borrow_mut(|open| open.last_mut().unwrap().masks.push(("body/$mask0".into(), "$•".into(), None)));
+        assert_eq!(take("$•", None).as_deref(), Some("outer/$mask0"));
+        assert_eq!(take("$•", None).as_deref(), Some("outer/$mask1"));
+        let _ = outer.over(rune::col(), Color::BLACK);
     }
 }

@@ -95,7 +95,7 @@ pub fn pal(t: &Theme) -> Pal {
         hour: c("strokeSubtle"),
         ink: c("content"),
         ink2: c("contentSecondary"),
-        ink3: c("contentTertiary"),
+        ink3: readable(c("contentTertiary"), c("contentSecondary"), &[c("canvas"), c("surfaceSubtle"), c("surfaceRaised"), c("accentDim")]),
         panel: c("surfaceRaised"),
         hover: c("controlHover"),
         accent: c("accent"),
@@ -124,6 +124,23 @@ pub fn pal(t: &Theme) -> Pal {
         tail: c("success").alpha(tail),
         neutral: c("contentTertiary"),
     }
+}
+
+/// The contrast small text needs on what it sits on, as WCAG's AA asks of body text.
+pub const TEXT_CONTRAST: f32 = 4.5;
+
+/// `light`, the theme's tertiary text, moved toward `strong`, its secondary text, in steps of 5%
+/// until it reaches [`TEXT_CONTRAST`] on each of `backs`: the small gray text carries real content
+/// (hints, asides, scales), so it must be read; `strong` when no step reaches it.
+pub fn readable(light: Color, strong: Color, backs: &[Color]) -> Color {
+    (0..=20).map(|i| mix_srgb(light, strong, i as f32 / 20.0)).find(|c| backs.iter().all(|b| contrast(*c, *b) >= TEXT_CONTRAST)).unwrap_or(strong)
+}
+
+/// The contrast of two opaque colors, as WCAG counts it: from 1 to 21.
+pub fn contrast(a: Color, b: Color) -> f32 {
+    let lum = |c: Color| 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
+    let (x, y) = (lum(a), lum(b));
+    (x.max(y) + 0.05) / (x.min(y) + 0.05)
 }
 
 /// How much of its color a large filled mark keeps over a dark theme's background, in sRGB.

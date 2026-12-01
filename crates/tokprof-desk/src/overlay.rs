@@ -113,6 +113,19 @@ pub fn keycap_on(k: &str, fill: Color, p: &Pal) -> El {
         .child(text(k.to_string()).font(pal::SMALL_STRONG).ink(p.ink2).single_line())
 }
 
+/// A keycap on an accent button: the accent's own ink on a fill of it at 20%, so that it reads
+/// on the solid accent.
+pub fn keycap_accent(k: &str, p: &Pal) -> El {
+    row()
+        .h(20.0)
+        .min_w(20.0)
+        .px(6.0)
+        .center()
+        .radius(5.0)
+        .fill(p.on_accent.alpha(0.2))
+        .child(text(k.to_string()).font(pal::SMALL_STRONG).ink(p.on_accent).single_line())
+}
+
 /// Keys and what they do, as the foot of a card names them.
 pub fn hint(keys: &[&str], what: &str, p: &Pal) -> El {
     let caps = keys.iter().map(|k| keycap(k, p));
