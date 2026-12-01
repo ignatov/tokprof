@@ -240,6 +240,8 @@ pub struct Desk {
     pub status: (String, Instant),
     /// The browser's status as the last poll saw it: as it was written, and as it was shown.
     pub browser_status: (String, String),
+    /// The bar's status and whether it showed, as the last poll saw them.
+    pub status_seen: (String, bool),
     /// The appearance and the themes, and the store that keeps them: the app's settings file in a
     /// window, memory without one.
     pub settings: settings::Settings,
@@ -338,6 +340,7 @@ impl Desk {
             palette: None,
             help: false,
             browser_status: (String::new(), String::new()),
+            status_seen: (String::new(), false),
             browser,
             theme: Cell::new(themes::default(true)),
             pane_offset: Rc::default(),
@@ -692,13 +695,17 @@ fn poll(s: &mut Desk, _: f64, tx: &mut Tx) -> bool {
         }
         s.browser_status.1 = shown;
     }
+    // A status that came, changed its form or went is drawn in the frame that saw it.
+    let seen = (s.status.0.clone(), s.status_shown());
+    let restatus = seen != s.status_seen;
+    s.status_seen = seen;
     if s.status_shown() {
         tx.wake_after(Duration::from_secs(view::STATUS_SECS).saturating_sub(s.status.1.elapsed()) + Duration::from_millis(5));
     }
     let reported = reports::poll(s, tx) | month::poll(s) | year::poll(s) | sessions::poll(s, tx) | week::poll(s, tx);
     // The menu bar counts down whether the window shows or not; it draws nothing in the window.
     menubar::poll(s, now, tx);
-    arrived || relisted || cooled || waited || filtered || counting || turned || reported || dropped || revealed
+    arrived || relisted || cooled || waited || filtered || counting || turned || reported || dropped || revealed || restatus
 }
 
 /// The browser's key for a key of the window, when it takes one.

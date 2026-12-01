@@ -2106,10 +2106,16 @@ fn turning_the_price_switch_shows_the_status_in_its_other_form_without_bringing_
         rt.state.browser.put_status(jfr, Some(without));
         settle(&mut rt);
         assert_eq!(rt.state.status.0, without);
+        let bar = |rt: &Runtime<Desk>| rt.elements().into_iter().find(|e| e.key.as_deref() == Some("status")).and_then(|e| e.text);
+        assert_eq!(bar(&rt).as_deref(), Some(without), "the bar draws it");
         let came = rt.state.status.1;
         typed(&mut rt, "$");
         assert!(!rt.state.prices_hidden());
         assert_eq!(rt.state.status, (jfr.to_string(), came));
+        assert_eq!(bar(&rt).as_deref(), Some(jfr), "the bar draws its other form");
+        typed(&mut rt, "$");
+        assert_eq!(bar(&rt).as_deref(), Some(without), "and the form without money again, with no other change");
+        typed(&mut rt, "$");
         // The window's own status is not replaced by the browser's.
         rt.state.status = ("saved ~/t/m.png".into(), Instant::now());
         typed(&mut rt, "$");
