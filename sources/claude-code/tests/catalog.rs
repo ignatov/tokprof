@@ -93,7 +93,12 @@ fn the_ui_export_leaves_out_unreadable_subagent_logs() {
         client: None,
     };
     let written = xray::export(&c, &row, &Pricing::defaults(), &d.join("x.html")).unwrap();
-    assert!(written.ends_with(", 1 unreadable log left out"), "{written}");
+    assert!(written.text.ends_with(", 1 unreadable log left out"), "{written}");
+    // A JFR's count of samples times their unit is the cost: the text without money names neither.
+    let jfr = xray::export(&c, &row, &Pricing::defaults(), &d.join("x.jfr")).unwrap();
+    assert!(jfr.text.contains(" samples (1 = $") || jfr.text.contains(" sample (1 = $"), "{jfr}");
+    assert!(jfr.without_money.starts_with("samples to ") && !jfr.without_money.contains('$'), "{}", jfr.without_money);
+    assert!(jfr.without_money.ends_with(", 1 unreadable log left out"), "{}", jfr.without_money);
     std::fs::remove_dir_all(d).unwrap();
 }
 

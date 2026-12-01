@@ -325,10 +325,16 @@ fn chart(s: &Desk, x: &XRay, cx: &Cx<Desk>, sel: usize, range: Option<(usize, us
         let label = text(t).font(pal::HOURS).ink(p.ink3).single_line().px(3.0).radius(3.0).fill(p.bar.alpha(0.92));
         if right { row().absolute(w - RIGHT_SCALE, y).w(RIGHT_SCALE).justify_end().child(label) } else { row().absolute(0.0, y).child(label) }
     };
-    chart = chart
-        .child(scale(amount(top, dollars), false, 0.0).key("scale-left"))
-        .child(scale(if window.is_some() { tokens(ctx_top) } else { "largest".into() }, true, 0.0).key("scale-right"))
-        .child(scale("0".into(), true, CHART_H - 12.0));
+    // A money scale has no number while prices are hidden, not even a mask: a mask shows how
+    // many digits the largest request has.
+    if !(dollars && tokprof_core::fmt::prices_hidden()) {
+        chart = chart.child(scale(amount(top, dollars), false, 0.0).key("scale-left"));
+    }
+    chart = chart.child(scale(if window.is_some() { tokens(ctx_top) } else { "largest".into() }, true, 0.0).key("scale-right")).child(scale(
+        "0".into(),
+        true,
+        CHART_H - 12.0,
+    ));
     // The card of the column under the pointer.
     let hovered = match s.requests.hover.filter(|_| s.requests.session == x.id) {
         Some(Hover::Slot(slot)) => column_at(&cols, slot as f32 * SLOT + SLOT / 2.0),
@@ -1234,6 +1240,22 @@ mod tests {
         let (time, what) = inspector::now_label(last + 5 * day + 9 * 3_600_000, last);
         assert_eq!(what, "now, 5.4d later");
         assert_eq!(time, local_time(last + 5 * day + 9 * 3_600_000, "%a %-d %b %H:%M"));
+    }
+
+    #[test]
+    fn a_money_scale_has_no_number_while_prices_are_hidden() {
+        tokprof_core::fmt::with_prices(false, || {
+            let mut rt = requests_desk();
+            let has = |rt: &Runtime<Desk>, k: &str| rt.elements().iter().any(|e| e.key.as_deref() == Some(k));
+            assert!(has(&rt, "scale-left"), "the dollar scale shows with prices");
+            key(&mut rt, RuneKey::Text("$".into()), false);
+            assert!(rt.state.prices_hidden());
+            assert!(!has(&rt, "scale-left"), "no number and no mask while prices are hidden");
+            assert!(has(&rt, "scale-right"), "the context scale stays");
+            // In tokens the scale is no money, so it shows.
+            key(&mut rt, RuneKey::Text("t".into()), false);
+            assert!(has(&rt, "scale-left"), "the token scale shows");
+        });
     }
 
     #[test]

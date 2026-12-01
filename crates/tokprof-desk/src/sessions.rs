@@ -1114,7 +1114,7 @@ fn session_row(s: &Desk, r: usize, layout: &Layout, p: &Pal) -> El {
         .h(ROW)
         .padding(INSET)
         .role("option")
-        .label(format!("{} {} {} {} {}", when(c.active_ms, layout.flat, now), c.agent, c.project, name, c.cost))
+        .label(crate::masked::spoken(format!("{} {} {} {} {}", when(c.active_ms, layout.flat, now), c.agent, c.project, name, c.cost)))
         .checked(selected)
         .help_when_truncated(format!("{name}\n{}", c.project))
         .on_press_tx(move |s: &mut Desk, tx| select(s, &press, tx))
@@ -1186,7 +1186,7 @@ fn project_row(s: &Desk, g: &Group, layout: &Layout, p: &Pal) -> El {
         .h(ROW)
         .padding(INSET)
         .role("treeitem")
-        .label(format!("{} {} sessions {}", g.project, n, usd(g.cost)))
+        .label(crate::masked::spoken(format!("{} {} sessions {}", g.project, n, usd(g.cost))))
         .checked(open)
         .on_press_tx(move |s: &mut Desk, tx| {
             s.sessions.keys_inspector = false;

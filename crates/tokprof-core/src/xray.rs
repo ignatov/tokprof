@@ -845,9 +845,24 @@ pub fn glances(catalog: &Catalog, rows: &[SessionRow], pricing: &Pricing, now_ms
     rows.par_iter().map(|r| glance(catalog, r, pricing, now_ms, &[])).collect()
 }
 
+/// What `export` wrote, like `27,370 samples (1 = $0.001) to ~/x.jfr`, and the same without
+/// money for a screen that hides prices, like `samples to ~/x.jfr`: a count of samples times
+/// their unit is the session's cost.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Written {
+    pub text: String,
+    pub without_money: String,
+}
+
+impl std::fmt::Display for Written {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.text)
+    }
+}
+
 /// Writes a session's profile to `path` (.jfr or .html), the same one `tokprof flame --session`
 /// writes; returns what was written.
-pub fn export(catalog: &Catalog, row: &SessionRow, pricing: &Pricing, path: &Path) -> Result<String> {
+pub fn export(catalog: &Catalog, row: &SessionRow, pricing: &Pricing, path: &Path) -> Result<Written> {
     use crate::export::{self, HtmlOptions};
     use crate::profile::Measure;
     use crate::report::{Collector, DEFAULT_STACK, DEFAULT_THREADS, dims};
@@ -869,11 +884,13 @@ pub fn export(catalog: &Catalog, row: &SessionRow, pricing: &Pricing, path: &Pat
     let shown = display_path(&path.to_string_lossy(), None, catalog.home());
     if jfr {
         let w = crate::jfr::write(path, &c.profile.timed, Measure::Cost)?;
-        Ok(format!("{} (1 = ${}) to {shown}{left_out}", count(w.samples, "sample", "samples"), w.quantum as f64 / 1e6))
+        let text = format!("{} (1 = ${}) to {shown}{left_out}", count(w.samples, "sample", "samples"), w.quantum as f64 / 1e6);
+        Ok(Written { text, without_money: format!("samples to {shown}{left_out}") })
     } else {
         let title = format!("tokprof: {} {} {}", row.file.agent.name(), row.project, row.id);
         let n = export::write(path, &c.profile.stacks, Measure::Cost, &HtmlOptions { title: &title, highlight: None })?;
-        Ok(format!("{} to {shown}{left_out}", count(n as u64, "frame", "frames")))
+        let text = format!("{} to {shown}{left_out}", count(n as u64, "frame", "frames"));
+        Ok(Written { without_money: text.clone(), text })
     }
 }
 

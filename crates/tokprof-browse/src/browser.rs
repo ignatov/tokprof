@@ -250,7 +250,7 @@ enum Note {
     /// The same for an X-ray: its text, and the X-ray itself unless it failed.
     Report(usize, u32, String, Option<Arc<XRay>>, Duration),
     Change(Change),
-    Status(String),
+    Status(Status),
     /// A day view: the day asked for (`None` for the day of the latest action), the date it shows,
     /// the count of log changes and the screen size it was computed for, the local hour its strip
     /// starts at, its text and its parts, and how long it took.
@@ -270,6 +270,20 @@ impl Notify {
         let sent = self.tx.send(note).is_ok();
         (self.wake)();
         sent
+    }
+}
+
+/// A status message as it was written, and the text to show in its place while prices are
+/// hidden when masking its amounts is not enough.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Status {
+    text: String,
+    without_money: Option<String>,
+}
+
+impl From<String> for Status {
+    fn from(text: String) -> Self {
+        Status { text, without_money: None }
     }
 }
 
@@ -394,7 +408,7 @@ pub struct Browser<T> {
     sort: Sort,
     /// The order runs the other way: least and Z first; unknown values still go last.
     reversed: bool,
-    status: String,
+    status: Status,
     notes: Receiver<Note>,
     notify: Notify,
     /// The X-ray worker; none for a detached browser.
@@ -528,7 +542,7 @@ impl<T> Browser<T> {
 
         let mut browser = Browser::new(catalog, rows, pricing, frontend, notes, notify, Some(xray_tx), Some(day_tx));
         match following {
-            Err(e) => browser.status = format!("not following the logs: {e:#}"),
+            Err(e) => browser.status = format!("not following the logs: {e:#}").into(),
             Ok(()) => {
                 let unfiltered = select.project.is_none() && select.session.is_none() && select.client.is_none();
                 browser.knows_all = follow && unfiltered && select.since_ms.is_none() && select.until_ms.is_none();
@@ -579,7 +593,7 @@ impl<T> Browser<T> {
             quick: QuickFilters::default(),
             sort: Sort::Time,
             reversed: false,
-            status: String::new(),
+            status: Status::default(),
             notes,
             notify,
             xray_tx,
@@ -1267,7 +1281,8 @@ impl<T> Browser<T> {
         self.status = match crate::clipboard::copy(&tokprof_core::handoff::line(&self.catalog, &row.file)) {
             Some(_) => format!("copied the handoff line for {}: paste it into a new session", row.id),
             None => format!("no clipboard tool ({}); run: tokprof handoff {}", crate::clipboard::TOOLS, row.id),
-        };
+        }
+        .into();
     }
 
     /// How far the full-screen X-ray or day scrolls: until its last line is at the bottom of a
@@ -1286,7 +1301,7 @@ impl<T> Browser<T> {
         let row = self.entries[i].row.clone();
         let dir = crate::paths::profile_dir();
         let path = dir.join(format!("{}.{ext}", row.id));
-        self.status = format!("writing {}…", display_path(&path.to_string_lossy(), None, self.catalog.home()));
+        self.status = format!("writing {}…", display_path(&path.to_string_lossy(), None, self.catalog.home())).into();
         let (catalog, pricing, notify) = (self.catalog.clone(), self.pricing.clone(), self.notify.clone());
         std::thread::spawn(move || {
             // An export that panicked fails as one that could not be written.
@@ -1301,9 +1316,9 @@ impl<T> Browser<T> {
                         let (program, target) = opener(&path);
                         let _ = std::process::Command::new(program).arg(target).spawn();
                     }
-                    format!("wrote {written}")
+                    Status { text: format!("wrote {}", written.text), without_money: Some(format!("wrote {}", written.without_money)) }
                 })
-                .unwrap_or_else(|e| format!("export failed: {e:#}"));
+                .unwrap_or_else(|e| format!("export failed: {e:#}").into());
             notify.send(Note::Status(note));
         });
     }
@@ -1720,7 +1735,6 @@ impl<T> Browser<T> {
         &self.filter
     }
 
-    /// The latest status message.
     /// Whether prices are hidden (see hidden-prices).
     pub fn prices_hidden(&self) -> bool {
         tokprof_core::fmt::prices_hidden()
@@ -1749,8 +1763,16 @@ impl<T> Browser<T> {
         DayText { date, text, raw, raw_parts, parts, changes, size }
     }
 
-    pub fn status(&self) -> &str {
-        &self.status
+    /// The latest status message, as the screen shows it: while prices are hidden, its amounts
+    /// are masked, and a written profile is named without its count of samples.
+    pub fn status(&self) -> String {
+        if !self.prices_hidden() {
+            return self.status.text.clone();
+        }
+        match &self.status.without_money {
+            Some(text) => tokprof_core::fmt::mask(text),
+            None => tokprof_core::fmt::mask(&self.status.text),
+        }
     }
 
     /// The list's title, like ` 756 sessions · $2,065 · by time · costing 396… · next = one more
@@ -2146,7 +2168,7 @@ mod tests {
         assert_eq!(a.dearest(), Some(12.0));
         take(&mut a, Change::Gone("/x/1.jsonl".into()));
         assert_eq!(a.next_due(), None, "a session that left holds nothing back");
-        a.notify.tx.send(Note::Status("hi".into())).unwrap();
+        a.notify.tx.send(Note::Status(String::from("hi").into())).unwrap();
         assert!(a.absorb(), "a note arrived");
     }
 
@@ -2860,6 +2882,24 @@ mod tests {
                 press(&mut a, Key::Char(c));
             }
             assert!(!a.prices_hidden() && a.filter() == "$");
+        });
+    }
+
+    #[test]
+    fn a_written_profile_shows_no_money_while_prices_are_hidden() {
+        tokprof_core::fmt::with_prices(false, || {
+            let mut a = app(&["~/a"]);
+            let wrote = Status { text: "wrote 27,370 samples (1 = $0.001) to ~/p/a.jfr".into(), without_money: Some("wrote samples to ~/p/a.jfr".into()) };
+            a.notify.tx.send(Note::Status(wrote)).unwrap();
+            a.absorb();
+            assert_eq!(a.status(), "wrote 27,370 samples (1 = $0.001) to ~/p/a.jfr");
+            press(&mut a, Key::Char('$'));
+            assert_eq!(a.status(), "wrote samples to ~/p/a.jfr", "neither the unit nor the count of samples");
+            a.notify.tx.send(Note::Status(String::from("export failed: $5 left").into())).unwrap();
+            a.absorb();
+            assert_eq!(a.status(), "export failed: $• left", "another status is masked");
+            press(&mut a, Key::Char('$'));
+            assert_eq!(a.status(), "export failed: $5 left");
         });
     }
 

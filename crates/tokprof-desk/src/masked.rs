@@ -183,6 +183,22 @@ fn moved(before: &str, after: &str, at: u32) -> u32 {
     }
 }
 
+/// A label for a screen reader: each amount reads `price hidden` while prices are hidden, as a
+/// cell that is all one mask reads.
+pub fn spoken(content: impl Into<String>) -> String {
+    let content = shown(content.into());
+    let masks = fmt::masks(&content);
+    let mut out = String::with_capacity(content.len());
+    let mut from = 0;
+    for at in masks {
+        out.push_str(&content[from..at.start]);
+        out.push_str(HIDDEN);
+        from = at.end;
+    }
+    out.push_str(&content[from..]);
+    out
+}
+
 /// `rune::text`, with its masks hidden.
 pub fn text(content: impl Into<String>) -> El {
     LAST.set(None);
@@ -273,6 +289,17 @@ pub fn button(s: &Desk, p: &Pal) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_label_reads_price_hidden_for_each_amount() {
+        let row = "2h ago Claude Code ~/a fix the bar $12.40";
+        fmt::with_prices(false, || assert_eq!(spoken(row), row));
+        fmt::with_prices_hidden(|| {
+            assert_eq!(spoken(row), "2h ago Claude Code ~/a fix the bar price hidden");
+            assert_eq!(spoken("~/a 3 sessions $1,204.50 and $0.20"), "~/a 3 sessions price hidden and price hidden");
+            assert_eq!(spoken(fmt::mask("~/a $5")), "~/a price hidden", "a text masked already");
+        });
+    }
 
     #[test]
     fn a_whole_mask_is_found_with_its_spaces() {
