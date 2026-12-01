@@ -361,14 +361,12 @@ pub fn panel(s: &Desk, panel: Panel, p: &Pal, height: f32) -> El {
     let card_h = (height - 80.0).clamp(320.0, 780.0);
     let shown = s.theme.get();
     let (keyboard, first) = panel.resolve(shown.dark());
+    // The theme shown, as plain text: a pill would read as a button.
     let badge = row()
         .key("settings-shown")
         .h(26.0)
-        .px(12.0)
         .gap(6.0)
         .center_y()
-        .radius(PILL)
-        .fill(p.bar)
         .child(text(if shown.dark() { "☾" } else { "☀" }).font(pal::BODY).ink(p.ink2).single_line())
         .child(text(shown.name.clone()).font(pal::SMALL_STRONG).ink(p.ink2).single_line());
     let head = row()
@@ -382,9 +380,9 @@ pub fn panel(s: &Desk, panel: Panel, p: &Pal, height: f32) -> El {
         .child(badge);
     let body = col().key("settings-body").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec { stick_bottom: false }).child(
         col().w_full().px(CARD_PAD).py(18.0).gap(22.0).children(Part::order(first).map(|part| match part {
-            Part::Appearance => section(part, "Appearance", appearance_tiles(s, p), keyboard, p),
-            Part::Light => section(part, "Light theme", theme_grid(s, false, p), keyboard, p),
-            Part::Dark => section(part, "Dark theme", theme_grid(s, true, p), keyboard, p),
+            Part::Appearance => section(part, "Appearance", appearance_tiles(s, keyboard == part, p), keyboard, p),
+            Part::Light => section(part, "Light theme", theme_grid(s, false, keyboard == part, p), keyboard, p),
+            Part::Dark => section(part, "Dark theme", theme_grid(s, true, keyboard == part, p), keyboard, p),
             Part::MenuBar => section(part, "Menu bar countdown", menu_bar_choice(s, p), keyboard, p),
             Part::Waiting => section(part, "Waiting order", waiting_choice(s, p), keyboard, p),
             Part::Prices => section(part, "Hide prices", prices_choice(s, p), keyboard, p),
@@ -436,7 +434,7 @@ fn section(part: Part, title: &'static str, content: El, keyboard: Part, p: &Pal
 
 /// The three appearances as tiles with a small window in each: the system's shows the light
 /// theme and the dark one side by side.
-fn appearance_tiles(s: &Desk, p: &Pal) -> El {
+fn appearance_tiles(s: &Desk, keys: bool, p: &Pal) -> El {
     let light = themes::pick(s.settings.theme_id(false), false);
     let dark = themes::pick(s.settings.theme_id(true), true);
     let tile_w = (CARD_W - 2.0 * CARD_PAD - 2.0 * GROUP_PAD - 2.0 * GAP) / 3.0;
@@ -453,7 +451,7 @@ fn appearance_tiles(s: &Desk, p: &Pal) -> El {
         // The edge over the picture, so that a tile as dark as the group around it still has one.
         let edge = el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).radius(R_TILE).border(1.0, if s.theme.get().dark() { p.line } else { p.row_line });
         let frame = el().w_full().h(74.0).radius(R_TILE).child(picture).child(edge);
-        let frame = if chosen { frame.outline(2.0, 2.0, p.accent) } else { frame };
+        let frame = if chosen { frame.outline(2.0, 2.0, chosen_ring(keys, p)) } else { frame };
         col()
             .key(format!("appearance-{}", a.name()))
             .w(tile_w)
@@ -465,7 +463,7 @@ fn appearance_tiles(s: &Desk, p: &Pal) -> El {
             .on_press(move |s: &mut Desk| s.pick_appearance(a))
             .child(frame)
             .child(
-                text(a.label())
+                text(checked_name(a.label(), chosen))
                     .key(format!("appearance-label-{}", a.name()))
                     .font(if chosen { pal::STRONG } else { pal::BODY })
                     .ink(if chosen { p.accent } else { p.ink })
@@ -481,8 +479,8 @@ fn menu_bar_choice(s: &Desk, p: &Pal) -> El {
     let choice = crate::view::segments(
         "menu-bar",
         vec![
-            crate::view::segment("menu-bar-off".into(), "Off", !on, p).on_press(|s: &mut Desk| s.pick_menu_bar(false)),
-            crate::view::segment("menu-bar-on".into(), "On", on, p).on_press(|s: &mut Desk| s.pick_menu_bar(true)),
+            crate::view::off_choice("menu-bar-off".into(), !on, p).on_press(|s: &mut Desk| s.pick_menu_bar(false)),
+            crate::view::choice("menu-bar-on".into(), "On", on, p).on_press(|s: &mut Desk| s.pick_menu_bar(true)),
         ],
         p.panel,
     );
@@ -496,8 +494,8 @@ fn waiting_choice(s: &Desk, p: &Pal) -> El {
     let choice = crate::view::segments(
         "waiting",
         vec![
-            crate::view::segment("waiting-off".into(), "Off", !on, p).on_press(|s: &mut Desk| s.pick_waiting(false)),
-            crate::view::segment("waiting-on".into(), "On", on, p).on_press(|s: &mut Desk| s.pick_waiting(true)),
+            crate::view::off_choice("waiting-off".into(), !on, p).on_press(|s: &mut Desk| s.pick_waiting(false)),
+            crate::view::choice("waiting-on".into(), "On", on, p).on_press(|s: &mut Desk| s.pick_waiting(true)),
         ],
         p.panel,
     );
@@ -511,8 +509,8 @@ fn prices_choice(s: &Desk, p: &Pal) -> El {
     let choice = crate::view::segments(
         "prices",
         vec![
-            crate::view::segment("prices-off".into(), "Off", !on, p).on_press(|s: &mut Desk| s.pick_prices_hidden(false)),
-            crate::view::segment("prices-on".into(), "On", on, p).on_press(|s: &mut Desk| s.pick_prices_hidden(true)),
+            crate::view::off_choice("prices-off".into(), !on, p).on_press(|s: &mut Desk| s.pick_prices_hidden(false)),
+            crate::view::choice("prices-on".into(), "On", on, p).on_press(|s: &mut Desk| s.pick_prices_hidden(true)),
         ],
         p.panel,
     );
@@ -534,16 +532,28 @@ fn window_picture(t: &Theme) -> El {
 }
 
 /// The light or the dark themes as a grid of cards, the chosen one ringed.
-fn theme_grid(s: &Desk, dark: bool, p: &Pal) -> El {
+fn theme_grid(s: &Desk, dark: bool, keys: bool, p: &Pal) -> El {
     let chosen = s.settings.theme_id(dark).to_string();
     let card_w = (CARD_W - 2.0 * CARD_PAD - 2.0 * GROUP_PAD - (COLUMNS as f32 - 1.0) * GAP) / COLUMNS as f32;
-    let cards = themes::of(dark).map(|t| theme_card(t, t.id == chosen, dark, card_w, p));
+    let cards = themes::of(dark).map(|t| theme_card(t, t.id == chosen, dark, keys, card_w, p));
     row().w_full().gap(GAP).flex_wrap().role("listbox").label(if dark { "Dark theme" } else { "Light theme" }).children(cards)
+}
+
+/// The ring of a chosen tile or card: the accent while its part has the keyboard, which rings the
+/// part in the accent too; a neutral one without it, so that "chosen" and "has the keyboard" do
+/// not look alike.
+fn chosen_ring(keys: bool, p: &Pal) -> Color {
+    if keys { p.accent } else { p.ink2 }
+}
+
+/// A choice's name, with a check mark before it when it is chosen.
+fn checked_name(name: &str, chosen: bool) -> String {
+    if chosen { format!("✓ {name}") } else { name.to_string() }
 }
 
 /// A theme's card: its background with a prompt in its text and dots of its accent, green,
 /// yellow, red and blue, and its name under it.
-fn theme_card(t: &'static Theme, chosen: bool, dark: bool, w: f32, p: &Pal) -> El {
+fn theme_card(t: &'static Theme, chosen: bool, dark: bool, keys: bool, w: f32, p: &Pal) -> El {
     let canvas = t.color("canvas");
     let dots = ["accent", "success", "warning", "danger", "info"]
         .iter()
@@ -573,7 +583,7 @@ fn theme_card(t: &'static Theme, chosen: bool, dark: bool, w: f32, p: &Pal) -> E
         .child(prompt)
         .child(spacer().grow(1.0))
         .child(el().w(16.0 + 4.0 * 11.0).h(16.0).children(dots));
-    let picture = if chosen { picture.outline(2.0, 2.0, p.accent) } else { picture };
+    let picture = if chosen { picture.outline(2.0, 2.0, chosen_ring(keys, p)) } else { picture };
     col()
         .key(row_key(t))
         .w(w)
@@ -584,7 +594,7 @@ fn theme_card(t: &'static Theme, chosen: bool, dark: bool, w: f32, p: &Pal) -> E
         .on_press(move |s: &mut Desk| s.pick_theme(dark, &t.id))
         .child(picture)
         .child(
-            text(t.name.clone())
+            text(checked_name(&t.name, chosen))
                 .key(format!("theme-name-{}", t.id))
                 .font(if chosen { pal::STRONG } else { pal::BODY })
                 .ink(if chosen { p.accent } else { p.ink })

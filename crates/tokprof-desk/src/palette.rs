@@ -781,7 +781,7 @@ impl Desk {
 /// The palette's width, the height of a row, and the most rows it shows before it scrolls.
 const CARD_W: f32 = 640.0;
 const ROW_H: f32 = 34.0;
-const ROWS: f32 = 10.0;
+const ROWS: f32 = 12.0;
 /// The most room a row's detail takes, so that the name keeps the rest.
 const DETAIL_W: f32 = 240.0;
 /// The key of the scrolling list of entries.
@@ -891,16 +891,11 @@ fn entry_row(i: usize, e: &Entry, on: bool, p: &Pal) -> El {
     }
     r = r.child(rich(e.title.clone(), spans(&e.title, &e.in_title, p.accent)).key("pick-title").font(pal::BODY).ink(p.ink).truncate().shrink().min_w(0.0));
     if !e.detail.is_empty() {
-        r = r.child(
-            rich(e.detail.clone(), spans(&e.detail, &e.in_detail, p.accent))
-                .key("pick-detail")
-                .font(pal::SMALL)
-                .ink(p.ink3)
-                .truncate()
-                .shrink()
-                .min_w(0.0)
-                .max_w(DETAIL_W),
-        );
+        // A path takes the free room of the row and is cut in its middle, so that its last
+        // folder stays.
+        let detail = rich(e.detail.clone(), spans(&e.detail, &e.in_detail, p.accent)).key("pick-detail").font(pal::SMALL).ink(p.ink3);
+        let detail = if e.detail.contains('/') { detail.truncate_middle() } else { detail.truncate() };
+        r = r.child(detail.shrink().min_w(0.0).max_w(DETAIL_W + 140.0));
     }
     r = r.child(spacer().grow(1.0));
     if !e.right.is_empty() {

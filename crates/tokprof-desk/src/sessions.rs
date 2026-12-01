@@ -22,7 +22,7 @@ use tokprof_core::rhythm;
 use crate::overlay::{self, PILL, R_ROW};
 use crate::pal::{self, Pal};
 use crate::reports::{self, Mode};
-use crate::view::{self, dot, segment, segments};
+use crate::view::{self, dot, segments};
 use crate::{Desk, plain};
 
 /// The keys of the table's and the inspector's scroll viewports.
@@ -37,7 +37,7 @@ const HEAD_H: f32 = 28.0;
 const FOOT_H: f32 = 34.0;
 /// The gap between cells, and the table's padding at each side.
 const GAP: f32 = 6.0;
-const PAD: f32 = 10.0;
+const PAD: f32 = view::PAGE_PAD;
 
 /// The room around a row's fill and its keyboard frame, the same on its four sides, so that the
 /// frame stays inside the row and inside the list.
@@ -91,6 +91,8 @@ pub struct Layout {
     pub years: bool,
     /// The columns shown, with their widths (0 for the title).
     pub cols: Vec<(Col, f32)>,
+    /// The width of the table the columns were fitted to.
+    pub width: f32,
     /// The days the rows are grouped by, and the day of now among them.
     pub days: Days,
     pub today: i64,
@@ -226,7 +228,7 @@ impl Col {
 
     /// Its cells are set right: times and numbers.
     fn right(self) -> bool {
-        !matches!(self, Col::Agent | Col::Project | Col::Title | Col::Model)
+        !matches!(self, Col::Last | Col::Agent | Col::Project | Col::Title | Col::Model)
     }
 
     /// Its width; 0 for the title, which takes the rest. `flat` for a table without day headers,
@@ -371,7 +373,8 @@ pub fn layout(s: &Desk) -> Layout {
         return out;
     }
     if b.sort_order() == Sort::Waiting {
-        out.flat = false;
+        // No day headers over the rows: a row's time carries its day, as in one list.
+        out.flat = true;
         let last = (0..n).rev().find(|&r| b.wait(r, now).is_some());
         out.slots.push(Slot::Label(if last.is_some() { "Waiting for you" } else { "Nobody waits for you" }));
         let others = last.map_or(0, |l| l + 1);
@@ -509,6 +512,7 @@ pub fn view(s: &Desk, cx: &Cx<Desk>, p: &Pal) -> El {
     let width = window_w - if shown { INSPECTOR_W + 1.0 } else { 0.0 };
     let mut layout = layout(s);
     layout.cols = fit(width, layout.flat, layout.years, shown);
+    layout.width = width;
     *s.sessions.layout.borrow_mut() = layout;
     let table = table_box(s, p);
     let mut body = row().key("sessions-body").w_full().grow(1.0).min_h(0.0).child(table);
@@ -547,9 +551,11 @@ fn pill_named(key: String, label: &str, named: bool, count: Option<usize>, agent
         .gap(5.0)
         .center_y()
         .radius(PILL)
-        .fill(if on { p.accent } else { p.panel })
+        // A chosen pill inside a screen is tinted, with the accent as its ink: the solid accent is the
+        // bar's chosen screen and the primary buttons'.
+        .fill(if on { p.sel } else { p.panel })
         .border(1.0, if on { p.accent } else { p.row_line })
-        .hover(if on { p.accent.alpha(0.88) } else { p.hover })
+        .hover(if on { p.sel } else { p.hover })
         .role("checkbox")
         .checked(on)
         .label(label.to_string());
@@ -560,11 +566,11 @@ fn pill_named(key: String, label: &str, named: bool, count: Option<usize>, agent
         pill = pill.help(label.to_string());
     } else {
         pill = pill.child(
-            text(label.to_string()).key("pill-label").font(if on { pal::STRONG } else { pal::BODY }).ink(if on { p.on_accent } else { p.ink }).single_line(),
+            text(label.to_string()).key("pill-label").font(if on { pal::STRONG } else { pal::BODY }).ink(if on { p.accent } else { p.ink }).single_line(),
         );
     }
     if let Some(n) = count {
-        pill = pill.child(text(int(n as u64)).key("pill-count").font(pal::SMALL_NUM).ink(if on { p.on_accent.alpha(0.8) } else { p.ink3 }).single_line());
+        pill = pill.child(text(int(n as u64)).key("pill-count").font(pal::SMALL_NUM).ink(if on { p.accent } else { p.ink3 }).single_line());
     }
     pill
 }
@@ -604,8 +610,8 @@ fn toolbar(s: &Desk, p: &Pal) -> El {
     let mode = segments(
         "sessions-mode",
         vec![
-            segment("mode-sessions".into(), "Sessions", !st.projects, p).on_press_tx(|s: &mut Desk, tx| set_projects(s, false, tx)),
-            segment("mode-projects".into(), "Projects", st.projects, p).on_press_tx(|s: &mut Desk, tx| set_projects(s, true, tx)),
+            view::choice("mode-sessions".into(), "Sessions", !st.projects, p).on_press_tx(|s: &mut Desk, tx| set_projects(s, false, tx)),
+            view::choice("mode-projects".into(), "Projects", st.projects, p).on_press_tx(|s: &mut Desk, tx| set_projects(s, true, tx)),
         ],
         p.panel,
     );
@@ -613,7 +619,7 @@ fn toolbar(s: &Desk, p: &Pal) -> El {
         .key("sessions-toolbar")
         .w_full()
         .h(TOOL_H)
-        .px(12.0)
+        .px(view::PAGE_PAD)
         .gap(8.0)
         .center_y()
         .child(mode)
@@ -661,7 +667,8 @@ fn toolbar(s: &Desk, p: &Pal) -> El {
     let what = if st.projects {
         "grouped by project".to_string()
     } else if b.sort_order() == Sort::Waiting {
-        "waiting first".to_string()
+        // The `Waiting first` pill says it.
+        String::new()
     } else if !layout.flat {
         "grouped by day".to_string()
     } else {
@@ -685,9 +692,9 @@ fn picker(s: &Desk, p: &Pal) -> El {
         .center_y()
         .max_w(220.0)
         .radius(PILL)
-        .fill(if on { p.accent } else { p.panel })
+        .fill(if on { p.sel } else { p.panel })
         .border(1.0, if on { p.accent } else { p.row_line })
-        .hover(if on { p.accent.alpha(0.88) } else { p.hover })
+        .hover(if on { p.sel } else { p.hover })
         .role("button")
         .label(picked.clone().unwrap_or_else(|| label.clone()))
         .on_press_tx(|s: &mut Desk, tx| {
@@ -702,13 +709,13 @@ fn picker(s: &Desk, p: &Pal) -> El {
             text(label)
                 .key("picker-label")
                 .font(if on { pal::STRONG } else { pal::BODY })
-                .ink(if on { p.on_accent } else { p.ink })
+                .ink(if on { p.accent } else { p.ink })
                 .single_line()
                 .truncate()
                 .shrink()
                 .min_w(0.0),
         )
-        .child(text("▾").font(pal::SMALL).ink(if on { p.on_accent } else { p.ink3 }).single_line())
+        .child(text("▾").font(pal::SMALL).ink(if on { p.accent } else { p.ink3 }).single_line())
 }
 
 /// The picker's menu: `any`, then each project by its name with its count, by its path where
@@ -787,7 +794,7 @@ fn table_box(s: &Desk, p: &Pal) -> El {
         .children(none)
         .child(table)
         .child(el().w_full().h(1.0).fill(p.line))
-        .child(footer(s, &layout.cols, p))
+        .child(footer(s, &layout.cols, layout.width, p))
 }
 
 /// A cell of a column: as wide as the column, its content set right for times and numbers.
@@ -855,7 +862,7 @@ fn slot_built(s: &Desk, i: usize, p: &Pal) -> El {
         Some(Slot::Row(r)) if r < s.browser.len() => session_row(s, r, &layout, p),
         Some(Slot::Day(date)) => day_header(date, layout.today, layout.headers.get(&date).copied().unwrap_or_default(), p),
         Some(Slot::Label(label)) => {
-            row().w_full().h(ROW).px(PAD + 2.0).center_y().fill(p.bg).child(text(label).key("group-label").font(pal::SMALL_STRONG).ink(p.ink2).single_line())
+            row().w_full().h(ROW).px(PAD).center_y().fill(p.bg).child(text(label).key("group-label").font(pal::SMALL_STRONG).ink(p.ink2).single_line())
         }
         Some(Slot::Project(g)) => match layout.groups.get(g) {
             Some(group) => project_row(s, group, &layout, p),
@@ -870,14 +877,16 @@ fn slot_built(s: &Desk, i: usize, p: &Pal) -> El {
 fn day_header(date: i64, today: i64, h: Header, p: &Pal) -> El {
     let label = view::day_label(date, today);
     let noon = rhythm::midnight(date, &rhythm::local_offset) + 12 * 3_600_000;
-    let near = today - date < 7;
+    // Today and Yesterday carry their date after them; a weekday has it in its label already,
+    // `Sunday, 29 Nov`, so that the weekday is not said twice.
+    let near = today - date < 2;
     let spend = h.spend.map_or_else(|| "…".to_string(), usd);
     let total = format!("{} {} · {spend} spent", int(h.count as u64), if h.count == 1 { "session" } else { "sessions" });
     row()
         .key("day-row")
         .w_full()
         .h(ROW)
-        .px(PAD + 2.0)
+        .px(PAD)
         .gap(10.0)
         .center_y()
         .fill(p.bg)
@@ -890,7 +899,7 @@ fn day_header(date: i64, today: i64, h: Header, p: &Pal) -> El {
             s.deselect(tx);
         })
         .child(text(label).key("day-label").font(pal::SMALL_STRONG).ink(p.ink2).single_line())
-        .children(near.then(|| text(local_time(noon, "%a %-d %b")).key("day-date").font(pal::SMALL).ink(p.ink3).single_line()))
+        .children(near.then(|| text(local_time(noon, "%-d %b")).key("day-date").font(pal::SMALL).ink(p.ink3).single_line()))
         .child(spacer().grow(1.0))
         .child(text(total).key("day-total").font(pal::SMALL_NUM).ink(p.ink3).single_line())
 }
@@ -923,6 +932,10 @@ fn session_row(s: &Desk, r: usize, layout: &Layout, p: &Pal) -> El {
             Col::Last => match b.wait(r, now) {
                 Some(wait) => t("col-last", rhythm::duration(wait), pal::SMALL_NUM, p.wait),
                 None if running => t("col-last", when(c.active_ms, layout.flat, now), pal::SMALL_STRONG, p.warm),
+                // In the waiting order a row of today needs no date.
+                None if b.sort_order() == Sort::Waiting && layout.days.date_of(c.active_ms) == layout.today => {
+                    t("col-last", when(c.active_ms, false, now), pal::SMALL_NUM, p.ink2)
+                }
                 None => t("col-last", when(c.active_ms, layout.flat, now), pal::SMALL_NUM, p.ink2),
             },
             Col::Agent => dot(agent, 7.0).key("col-agent"),
@@ -1040,28 +1053,45 @@ pub fn percent(share: f64) -> String {
 /// The footer: the count of the filtered set and what keeps it, and the sums of its whole-life
 /// costs, avoidable dollars and cold returns, with the avoidable share; `costing <n>…` while some
 /// are being costed.
-fn footer(s: &Desk, cols: &[(Col, f32)], p: &Pal) -> El {
+/// The least room of the footer's sentence that holds the words after the avoidable share.
+const SHARE_NOTE_W: f32 = 360.0;
+
+fn footer(s: &Desk, cols: &[(Col, f32)], width: f32, p: &Pal) -> El {
     let t_ = totals(s);
     let share = if t_.cost > 0.0 { format!("{:.1}%", 100.0 * t_.avoidable / t_.cost) } else { "—".to_string() };
     let mut what = format!("{} {} · {}", int(t_.count as u64), if t_.count == 1 { "session" } else { "sessions" }, kept_by(s));
     if t_.pending > 0 {
         what += &format!(" · costing {}…", int(t_.pending as u64));
     }
+    // The sentence has the room of the columns left of the numbers.
+    let numbers: f32 = cols.iter().filter(|c| !matches!(c.0, Col::Last | Col::Agent | Col::Project | Col::Title)).map(|c| c.1 + GAP).sum();
+    let room = width - 2.0 * PAD - numbers;
     row().key("sessions-foot").w_full().h(FOOT_H).px(PAD).gap(GAP).center_y().fill(p.bar).children(
         cols.iter().filter(|c| !matches!(c.0, Col::Last | Col::Agent | Col::Project)).map(|&(c, w)| {
             let content = match c {
                 // `Total` and the set take the room of the columns left of the numbers.
-                Col::Title => row().w_full().gap(10.0).center_y().child(text("Total").key("foot-label").font(pal::BODY).ink(p.ink3).single_line()).child(t(
-                    "foot-title",
-                    what.clone(),
-                    pal::STRONG,
-                    p.ink,
-                )),
+                // The avoidable share ends the sentence of the set, not a column of other values.
+                Col::Title => row()
+                    .w_full()
+                    .gap(10.0)
+                    .center_y()
+                    .child(text("Total").key("foot-label").font(pal::BODY).ink(p.ink3).single_line())
+                    .child(t("foot-title", what.clone(), pal::STRONG, p.ink).shrink())
+                    .child(
+                        row()
+                            .gap(4.0)
+                            .center_y()
+                            .help("the avoidable share of the cost")
+                            .child(text(share.clone()).key("foot-share").font(pal::BODY_NUM).ink(p.ink2).single_line())
+                            // In a narrow window the words give way to the count of the set; the
+                            // share's help still names it.
+                            .children(
+                                (room >= SHARE_NOTE_W).then(|| text("of the cost avoidable").key("foot-share-note").font(pal::SMALL).ink(p.ink3).single_line()),
+                            ),
+                    ),
                 Col::Cost => t("foot-cost", usd(t_.cost), pal::STRONG_NUM, p.ink),
                 Col::Avoidable => t("foot-avoidable", usd(t_.avoidable), pal::STRONG_NUM, if t_.avoidable >= 0.005 { p.cold } else { p.ink3 }),
                 Col::Cold => t("foot-cold", int(t_.cold), pal::STRONG_NUM, if t_.cold > 0 { p.cold } else { p.ink3 }),
-                Col::Next => t("foot-share", share.clone(), pal::BODY_NUM, p.ink2).help("the avoidable share of the cost"),
-                Col::Model => t("foot-model", "avoidable share", pal::SMALL, p.ink3).pl(MODEL_PAD),
                 _ => el(),
             };
             cell(c, w, content)
@@ -1148,25 +1178,26 @@ fn inspector(s: &Desk, cx: &Cx<Desk>, p: &Pal) -> El {
             }
         })
         .child(text("Open in Day").font(pal::STRONG).ink(p.on_accent).single_line())
-        .child(overlay::keycap_on("⏎", p.accent, p));
+        .child(overlay::keycap_accent("⏎", p));
     let handoff = view::button("handoff", "Copy handoff line", true, p.bar, p).pr(5.0).child(overlay::keycap_on("c", p.panel, p)).on_press(|s: &mut Desk| {
         let view = s.viewport();
         s.browser.on_key(Key::Char('c'), view);
     });
     let close = row()
         .key("inspector-close")
-        .h(24.0)
-        .px(4.0)
+        .w(28.0)
+        .h(28.0)
         .center()
         .radius(PILL)
         .hover(p.hover)
         .role("button")
         .label("Close the inspector")
+        .help("Close the inspector (esc)")
         .on_press(|s: &mut Desk| {
             s.sessions.inspector = false;
             s.sessions.keys_inspector = false;
         })
-        .child(overlay::keycap_on("esc", p.panel, p));
+        .child(text("×").font(pal::DAY).ink(p.ink2).single_line());
     let head =
         row().key("inspector-head").w_full().h(view::HEAD_H).px(12.0).gap(8.0).center_y().child(open).child(handoff).child(spacer().grow(1.0)).child(close);
     let masks = crate::masked::layer("sessions-pane-body");
@@ -1174,7 +1205,28 @@ fn inspector(s: &Desk, cx: &Cx<Desk>, p: &Pal) -> El {
         Some(x) => crate::inspector::summary_column(s, x, cx, p),
         None => vec![match s.browser.report() {
             tokprof_browse::browser::Pane::Text(t) => text(t.text.clone()).w_full().wrap().font(pal::BODY).ink(p.ink2),
-            tokprof_browse::browser::Pane::Computing(n) => text(n).key("computing").w_full().wrap().font(pal::BODY).ink(p.ink2),
+            // While the X-ray is computed, what the row knows already, and the progress under it.
+            tokprof_browse::browser::Pane::Computing(n) => match s.current() {
+                Some(r) => {
+                    let now = now_ms();
+                    let c = s.browser.cells(r, now);
+                    col()
+                        .key("computing-known")
+                        .w_full()
+                        .gap(6.0)
+                        .child(text(c.title.unwrap_or("Untitled session").to_string()).key("known-title").w_full().wrap().font(pal::DAY).ink(p.ink))
+                        .child(text(format!("{} · {}", c.agent, c.project)).key("known-project").w_full().wrap().font(pal::SMALL).ink(p.ink2))
+                        .child(
+                            row()
+                                .gap(10.0)
+                                .center_y()
+                                .child(text(c.cost.clone()).key("known-cost").font(pal::STRONG_NUM).ink(p.ink).single_line())
+                                .child(view::next_cell(&c, now, p)),
+                        )
+                        .child(text(n).key("computing").w_full().wrap().pt(6.0).font(pal::SMALL).ink(p.ink3))
+                }
+                None => text(n).key("computing").w_full().wrap().font(pal::BODY).ink(p.ink2),
+            },
             tokprof_browse::browser::Pane::Empty(n) => text(n).w_full().wrap().font(pal::BODY).ink(p.ink2),
         }],
     };
@@ -1253,9 +1305,12 @@ pub fn open_in_day(s: &mut Desk, id: &str, tx: &mut Tx) {
 
 /// Lays the rows out again for the list as it is now, keeping the columns the view fitted.
 fn relayout(s: &Desk) {
-    let cols = std::mem::take(&mut s.sessions.layout.borrow_mut().cols);
+    let (cols, width) = {
+        let mut l = s.sessions.layout.borrow_mut();
+        (std::mem::take(&mut l.cols), l.width)
+    };
     let fresh = layout(s);
-    *s.sessions.layout.borrow_mut() = Layout { cols, ..fresh };
+    *s.sessions.layout.borrow_mut() = Layout { cols, width, ..fresh };
 }
 
 /// The slots the cursor stops at: the sessions' rows and the projects' rows.

@@ -260,8 +260,12 @@ pub fn view(p: &Pal, height: f32) -> El {
 /// The height the card needs to show every group without scrolling: its head and line, and the
 /// taller column.
 fn card_height() -> f32 {
-    let group_h = |keys: &[Keys]| 16.0 + 10.0 + 20.0 + keys.len() as f32 * ROW_H;
-    let column_h = |groups: &[(&str, &[Keys])]| groups.iter().map(|(_, keys)| group_h(keys)).sum::<f32>() + GROUP_GAP * (groups.len() as f32 - 1.0);
+    // A row of one line is ROW_H high; each line more of what it does adds a line of text.
+    let group_h = |keys: &[Keys], caps: f32| 16.0 + 10.0 + 20.0 + keys.iter().map(|k| ROW_H + (lines_of(k.what, caps) - 1.0) * 16.0).sum::<f32>();
+    let column_h = |groups: &[(&str, &[Keys])]| {
+        let caps = groups.iter().map(|(_, keys)| caps_w(keys)).fold(0.0, f32::max);
+        groups.iter().map(|(_, keys)| group_h(keys, caps)).sum::<f32>() + GROUP_GAP * (groups.len() as f32 - 1.0)
+    };
     let body = column_h(&GROUPS[..LEFT]).max(column_h(&GROUPS[LEFT..])) + 28.0;
     // The head, its line, the body, the line and the foot.
     20.0 + 16.0 + 26.0 + 1.0 + body + 1.0 + 48.0
@@ -272,14 +276,20 @@ const ROW_H: f32 = 22.0;
 
 /// A group of keys: its name over a soft group of rows, the keycaps left and what they do right.
 fn group(name: &'static str, keys: &'static [Keys], caps_w: f32, p: &Pal) -> El {
+    // What a key does wraps under itself, never cut: in a help sheet the words are the content.
     let rows = keys.iter().map(|k| {
+        let caps = shown_caps(k.keys).into_iter().map(|c| match c {
+            Cap::Key(c) => overlay::keycap_on(c, p.panel, p),
+            Cap::Through => text("…").font(pal::SMALL).ink(p.ink2).single_line(),
+        });
         row()
             .w_full()
-            .h(ROW_H)
+            .min_h(ROW_H)
+            .py(1.0)
             .gap(12.0)
-            .center_y()
-            .child(row().w(caps_w).gap(3.0).center_y().children(k.keys.iter().map(|c| overlay::keycap_on(c, p.panel, p))))
-            .child(text(k.what).font(pal::BODY).ink(p.ink).single_line().truncate().grow(1.0).shrink().min_w(0.0))
+            .items_start()
+            .child(row().w(caps_w).h(20.0).gap(3.0).center_y().children(caps))
+            .child(text(k.what).font(pal::BODY).ink(p.ink).wrap().pt(2.0).grow(1.0).shrink().min_w(0.0))
     });
     col()
         .key(format!("keys-{}", name.to_lowercase()))
@@ -289,12 +299,45 @@ fn group(name: &'static str, keys: &'static [Keys], caps_w: f32, p: &Pal) -> El 
         .child(col().w_full().px(14.0).py(10.0).radius(R_GROUP).fill(p.bar).children(rows))
 }
 
-/// The width the widest keys of a group take, so that what they do starts near them.
+/// A part of a row's keys as drawn: a keycap, or `…` between the ends of a run.
+enum Cap {
+    Key(&'static str),
+    Through,
+}
+
+/// The keys of a row as drawn: a run of four or more, as `⌘1 ⌘2 ⌘3 ⌘4 ⌘5`, as its ends with
+/// `…` between them, `⌘1 … ⌘5`; others as they are.
+fn shown_caps(keys: &'static [&'static str]) -> Vec<Cap> {
+    match keys {
+        [first, .., last] if keys.len() >= 4 && keys.iter().all(|k| k.starts_with('⌘')) => vec![Cap::Key(first), Cap::Through, Cap::Key(last)],
+        _ => keys.iter().map(|k| Cap::Key(k)).collect(),
+    }
+}
+
+/// The width the widest keys of a group take, and 12 points more, so that what they do starts
+/// near them and never touches them.
 fn caps_w(keys: &[Keys]) -> f32 {
-    keys.iter().map(|k| k.keys.iter().map(|c| keycap_w(c) + 3.0).sum::<f32>()).fold(40.0, f32::max) + 8.0
+    keys.iter()
+        .map(|k| {
+            shown_caps(k.keys)
+                .iter()
+                .map(|c| match c {
+                    Cap::Key(c) => keycap_w(c) + 3.0,
+                    Cap::Through => 12.0 + 3.0,
+                })
+                .sum::<f32>()
+        })
+        .fold(40.0, f32::max)
+        + 12.0
 }
 
 /// About how wide a keycap of `k` is: its text and its padding, at least square.
 fn keycap_w(k: &str) -> f32 {
     (pal::text_w(k, pal::SMALL_STRONG) + 12.0).max(20.0)
+}
+
+/// About how many lines what a key does takes beside keys `caps_w` wide in a column.
+fn lines_of(what: &str, caps_w: f32) -> f32 {
+    let room = (COLUMN_W - 28.0 - caps_w - 12.0).max(60.0);
+    (pal::text_w(what, pal::BODY) / room).ceil().max(1.0)
 }
