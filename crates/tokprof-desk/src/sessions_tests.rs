@@ -869,3 +869,13 @@ fn hidden_prices_blur_the_spend_of_a_day_header_built_with_the_rows() {
         assert!(blurred, "a blurred copy of the mask lies over the header's spend");
     });
 }
+
+#[test]
+fn the_selected_row_keeps_its_fill_and_frame_inside_the_row_on_every_side() {
+    let rt = in_sessions(table_desk(true), (1400.0, 900.0));
+    let id = rt.state.browser.session(rt.state.browser.selected().expect("a row selected")).to_string();
+    let row = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(id.as_str())).expect("its row").rect;
+    let cells = inside(&rt, &id, "cells").expect("its cells").rect;
+    let sides = [cells[0] - row[0], cells[1] - row[1], row[0] + row[2] - cells[0] - cells[2], row[1] + row[3] - cells[1] - cells[3]];
+    assert!(sides.iter().all(|&d| (d - sides[0]).abs() < 0.01 && d > 0.0), "the same room on the four sides: {sides:?}");
+}

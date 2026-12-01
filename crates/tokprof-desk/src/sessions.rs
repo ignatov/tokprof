@@ -38,6 +38,13 @@ const FOOT_H: f32 = 34.0;
 /// The gap between cells, and the table's padding at each side.
 const GAP: f32 = 6.0;
 const PAD: f32 = 10.0;
+
+/// The room around a row's fill and its keyboard frame, the same on its four sides, so that the
+/// frame stays inside the row and inside the list.
+const INSET: f32 = 3.0;
+
+/// The width of the keyboard frame, drawn inside the row's fill.
+const RING_W: f32 = 2.0;
 /// The least width of the title, which takes the room the other columns leave.
 const TITLE_MIN: f32 = 100.0;
 /// The room before the model, which follows the right-set `Next`.
@@ -946,20 +953,19 @@ fn session_row(s: &Desk, r: usize, layout: &Layout, p: &Pal) -> El {
         .key("cells")
         .w_full()
         .h_full()
-        .px(PAD - 6.0)
+        .px(PAD - INSET)
         .gap(GAP)
         .center_y()
         .radius(R_ROW)
         .fill(if selected { p.sel } else { Color::TRANSPARENT })
         .hover(if selected { p.sel } else { p.hover })
         .children(cells);
-    let inner = overlay::ring_at(inner, selected && table_has_keys(s), 1.0, p);
+    let inner = overlay::ring_at(inner, selected && table_has_keys(s), -RING_W, p);
     let (press, open) = (b.session(r).to_string(), b.session(r).to_string());
     row()
         .w_full()
         .h(ROW)
-        .px(6.0)
-        .py(1.0)
+        .padding(INSET)
         .role("option")
         .label(format!("{} {} {} {} {}", when(c.active_ms, layout.flat, now), c.agent, c.project, name, c.cost))
         .checked(selected)
@@ -1003,20 +1009,19 @@ fn project_row(s: &Desk, g: &Group, layout: &Layout, p: &Pal) -> El {
         .key("cells")
         .w_full()
         .h_full()
-        .px(PAD - 6.0)
+        .px(PAD - INSET)
         .gap(GAP)
         .center_y()
         .radius(R_ROW)
         .fill(if on { p.sel } else { p.bar })
         .hover(p.hover)
         .children(cells);
-    let inner = overlay::ring_at(inner, on && table_has_keys(s), 1.0, p);
+    let inner = overlay::ring_at(inner, on && table_has_keys(s), -RING_W, p);
     let project = g.project.clone();
     row()
         .w_full()
         .h(ROW)
-        .px(6.0)
-        .py(1.0)
+        .padding(INSET)
         .role("treeitem")
         .label(format!("{} {} sessions {}", g.project, n, usd(g.cost)))
         .checked(open)
