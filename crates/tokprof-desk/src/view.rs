@@ -642,7 +642,8 @@ pub fn next_cell(c: &tokprof_browse::browser::Cells, now: i64, p: &Pal) -> El {
             .center_y()
             .child(dot(p.cold_dot, 7.0))
             .child(text(usd(usd_next)).key("next-text").font(pal::SMALL_NUM).ink(p.cold).single_line()),
-        (None, None) => row().key("next").child(text("none").key("next-text").font(pal::SMALL).ink(p.ink3).single_line()),
+        // No request: `—` in the dim ink, as the other empty cells read.
+        (None, None) => row().key("next").child(text("—").key("next-text").font(pal::SMALL).ink(p.ink3).single_line()),
     }
 }
 

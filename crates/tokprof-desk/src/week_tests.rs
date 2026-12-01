@@ -347,6 +347,7 @@ fn the_column_shows_the_tiles_what_to_change_next_week_and_by_project() {
     assert_eq!(text_in(&rt, "tile-spend", "value"), "$355");
     assert_eq!(text_in(&rt, "tile-spend", "change"), "↑ $205 (+137%)");
     assert_eq!(text_in(&rt, "tile-avoidable", "value"), "$14.00");
+    assert!(text_in(&rt, "tile-avoidable", "change").ends_with(" pt"), "the share's change in pt, on one line");
     assert_eq!(text_in(&rt, "tile-cold", "value"), "1");
     assert_eq!(text_in(&rt, "tile-cold", "small"), "…", "the cold returns' dollars wait for the read");
     assert_eq!(text_in(&rt, "tile-cold", "change"), "↓ 1 (−50%)");

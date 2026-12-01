@@ -298,7 +298,6 @@ pub fn summary(s: &Desk, cx: &Cx<Desk>, p: &Pal) -> El {
         .gap(10.0)
         .center_y()
         .child(text("The day").key("day-title").font(pal::HEAD).ink(if keys { p.accent } else { p.ink }).single_line())
-        .child(text(local_time(b.day_noon(), "%A, %-d %B")).key("day-date").font(pal::BODY).ink(p.ink2).single_line())
         .child(spacer().grow(1.0))
         .children(has_lanes.then(|| {
             text("Click a lane, or press ↓ in the lanes, to see a session")

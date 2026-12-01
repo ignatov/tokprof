@@ -976,7 +976,8 @@ pub fn cards_row(cards: Vec<El>, per: usize, w: f32) -> El {
 }
 
 /// The title of the band: the period, `so far` while it runs, and the filter; and the note of
-/// what it compares with.
+/// what it compares with. Month has a title only when it adds to the bar's name: the current
+/// month, or a filter.
 fn band_head(s: &Desk, p: &Pal) -> El {
     let r = &s.reports;
     let period = r.period();
@@ -987,6 +988,9 @@ fn band_head(s: &Desk, p: &Pal) -> El {
     let t = r.text.trim();
     if !t.is_empty() {
         title += &format!(" · {t}");
+    }
+    if r.mode == Mode::Month && !is_current(s) && t.is_empty() {
+        title.clear();
     }
     let note = r.sums().map(|x| x.before.note(period.previous(), offset())).unwrap_or_default();
     row()
@@ -1134,12 +1138,26 @@ pub fn band(s: &Desk, sums: &PeriodSums, p: &Pal, w: f32) -> El {
     let share = k.avoidable_share().map(|x| format!("{:.1}% of spend · ", 100.0 * x)).unwrap_or_default();
     // Seven in a row where they fit, else four over three.
     let per = if w >= 1000.0 { 7 } else { 4 };
-    let tw = (w - 8.0 * (per as f32 - 1.0)) / per as f32;
+    let sub = format!("{share}{}", count(k.cold as u64, "cold return", "cold returns"));
+    // In a row of seven, the avoidable tile is as wide as its line of share and cold returns
+    // needs, so that the line does not wrap and every tile keeps three lines; the others share
+    // the rest.
+    let avoidable_w = (pal::text_w(&sub, pal::SMALL) + 28.0 + 2.0).min(w / 4.0);
+    let tw = if per == 7 {
+        let even = (w - 8.0 * 6.0) / 7.0;
+        if avoidable_w > even { (w - 8.0 * 6.0 - avoidable_w) / 6.0 } else { even }
+    } else {
+        (w - 8.0 * (per as f32 - 1.0)) / per as f32
+    };
     // Four over three leaves a hole: there the avoidable tile, which has the most text, takes two
     // columns, so that the rows are four and four.
     let wide = per == 4;
     let tile = |key: &'static str, label, value, color, sub, under, p| {
-        let w = if wide && key == "kpi-avoidable" { 2.0 * tw + 8.0 } else { tw };
+        let w = match key {
+            "kpi-avoidable" if wide => 2.0 * tw + 8.0,
+            "kpi-avoidable" => avoidable_w.max(tw),
+            _ => tw,
+        };
         tile(key, w, label, value, color, sub, under, p)
     };
     let tiles = vec![
@@ -1147,15 +1165,13 @@ pub fn band(s: &Desk, sums: &PeriodSums, p: &Pal, w: f32) -> El {
         tile("kpi-agent", "Agent hours", big_hours(k.agent_minutes as i64 * 60_000), p.ink, None, next(), p),
         tile("kpi-keyboard", "At the keyboard", big_hours(k.keyboard_ms), p.ink, None, next(), p),
         tile("kpi-sessions", "Sessions", int(k.sessions as u64), p.ink, None, next(), p),
-        tile(
-            "kpi-avoidable",
-            "Avoidable on misses",
-            usd_whole(k.avoidable_usd),
-            p.cold,
-            Some(format!("{share}{}", count(k.cold as u64, "cold return", "cold returns"))),
-            next(),
-            p,
-        ),
+        {
+            let t = tile("kpi-avoidable", "Avoidable on misses", usd_whole(k.avoidable_usd), p.cold, Some(sub.clone()), next(), p);
+            match crate::deltas::avoidable_tip(sums) {
+                Some(tip) => t.help(tip),
+                None => t,
+            }
+        },
         tile("kpi-saved", "Saved by the cache", usd_whole(k.saved_usd), p.ink, None, next(), p),
         tile("kpi-commits", "Commits", int(k.commits), p.ink, None, next(), p),
     ];

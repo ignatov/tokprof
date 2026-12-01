@@ -136,6 +136,13 @@ fn the_switch_shows_month_and_quarter_and_steps_their_periods() {
     assert_eq!(text_of(&rt, "period-span"), "1–12 Nov so far · vs 1–12 Oct");
     assert_eq!(text_of(&rt, "rep-title"), "November 2026 so far");
     assert_eq!(text_of(&rt, "rep-vs"), "against 1–12 Oct, to 15:00");
+    // The avoidable tile: its dollars' change under it, the rest in its tooltip.
+    let tip = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("kpi-avoidable")).and_then(|e| e.help).expect("the avoidable tile's tooltip");
+    assert!(tip.starts_with("share of spend ") && tip.contains(" pt\ncold returns "), "{tip}");
+    assert!(inside(&rt, "kpi-avoidable", "change-2").is_none(), "one change line");
+    assert!(!text_in(&rt, "kpi-avoidable", "change").contains("pt"), "the dollars only");
+    let sub = inside(&rt, "kpi-avoidable", "sub").expect("the share and cold returns").rect;
+    assert!(sub[3] < 20.0, "the line of share and cold returns does not wrap: {sub:?}");
     for gone in ["lanes", "details", "day-name", "zoom", "rep-period"] {
         assert!(rt.presented(gone).is_none(), "{gone} is not shown in Month");
     }
@@ -147,6 +154,7 @@ fn the_switch_shows_month_and_quarter_and_steps_their_periods() {
     fill(&mut rt);
     assert_eq!(text_of(&rt, "period-name"), "October 2026");
     assert_eq!(text_of(&rt, "period-span"), "Thu 1 – Sat 31 Oct · vs September");
+    assert_eq!(text_of(&rt, "rep-title"), "", "a complete month without a filter has no title: the bar names it");
     // Month → Quarter → Month keeps October.
     command(&mut rt, '4');
     fill(&mut rt);

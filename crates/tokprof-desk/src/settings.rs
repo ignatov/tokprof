@@ -149,11 +149,11 @@ pub enum Part {
 
 impl Part {
     /// The parts in the order the panel draws them and Tab moves through them: the appearance,
-    /// then the grid of the appearance the window was in when the panel opened, then the other,
-    /// then the menu bar countdown, the waiting order, and hide prices last.
+    /// the menu bar countdown, the waiting order and hide prices, then the grid of the appearance
+    /// the window was in when the panel opened, then the other, so that the switches need no scroll.
     pub fn order(dark_first: bool) -> [Part; 6] {
         let (first, second) = if dark_first { (Part::Dark, Part::Light) } else { (Part::Light, Part::Dark) };
-        [Part::Appearance, first, second, Part::MenuBar, Part::Waiting, Part::Prices]
+        [Part::Appearance, Part::MenuBar, Part::Waiting, Part::Prices, first, second]
     }
 
     fn step(self, back: bool, dark_first: bool) -> Part {

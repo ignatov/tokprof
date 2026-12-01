@@ -178,7 +178,9 @@ fn the_grid_has_53_or_54_columns_days_without_logs_and_days_to_come() {
     assert!(rt.presented(&format!("year-day-{}", date("2026-08-06"))).is_some(), "the logs begin on 6 Aug");
     assert!(rt.presented(&format!("year-tocome-{}", date("2026-11-13"))).is_some(), "13 Nov is to come");
     assert!(rt.presented(&format!("year-day-{}", date("2026-11-13"))).is_none());
-    assert_eq!(text_of(&rt, "year-quiet-text"), "Logs since 6 Aug. January to July have no logs, so these days are unknown, not idle.");
+    assert!(rt.presented("year-quiet").is_none(), "no box over the days without logs");
+    assert_eq!(text_of(&rt, "year-months-nologs"), "no logs from January to 5 August", "the label under the bars says when the logs begin");
+    assert!(texts(&rt).iter().any(|t| t == "Agent hours") && !texts(&rt).iter().any(|t| t == "Agent time"), "the pill is named as the tile");
     assert_eq!(text_in(&rt, "year-active", "value"), "99 of 99", "never of the year's 316 days");
     for key in ["year-streaks", "year-busiest", "year-kept"] {
         assert!(rt.presented(key).is_some(), "{key} stands under the grid");
@@ -201,6 +203,19 @@ fn a_day_without_logs_has_no_tooltip_and_a_day_with_logs_has_one() {
     settle(&mut rt);
     assert_eq!(text_in(&rt, "year-tip", "tip-0"), "Thu 5 Nov 2026");
     assert_eq!(text_in(&rt, "year-tip", "tip-1"), "$10.00 spent, $1.00 of it avoidable");
+    // Thursday is in the grid's lower half: the tooltip stands above its square, in the card.
+    let square = rt.presented(&format!("year-day-{}", date("2026-11-05"))).unwrap().0;
+    let tip = rt.presented("year-tip").unwrap().0;
+    let card = rt.presented("year-grid").unwrap().0;
+    assert!(tip[1] + tip[3] <= square[1], "above the square: {tip:?} {square:?}");
+    assert!(tip[0] + tip[2] <= square[0] + square[2] + 0.5 && tip[0] >= card[0], "kept inside: {tip:?}");
+    // Tuesday is in the upper half: beside its square, at its top, left of it in the year's
+    // right half, and over the grid's rows, not the month bars.
+    rt.update(|s, _| s.reports.hover = Some(reports::Hover::Cell(date("2026-11-03"))));
+    settle(&mut rt);
+    let square = rt.presented(&format!("year-day-{}", date("2026-11-03"))).unwrap().0;
+    let tip = rt.presented("year-tip").unwrap().0;
+    assert!(tip[0] + tip[2] <= square[0] && (tip[1] - square[1]).abs() < 1.0, "beside the square: {tip:?} {square:?}");
     click(&mut rt, &format!("year-day-{}", date("2026-11-05")));
     settle(&mut rt);
     assert_eq!(rt.state.reports.mode, reports::Mode::Day);

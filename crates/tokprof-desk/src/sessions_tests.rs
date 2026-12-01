@@ -239,21 +239,28 @@ fn the_button_command_0_and_the_palette_show_sessions_from_every_screen() {
 }
 
 #[test]
-fn every_column_shows_at_1400_and_model_started_and_requests_go_at_960() {
+fn every_column_shows_at_1400_and_only_model_goes_at_960_under_the_inspector() {
     let rt = in_sessions(with_selection(table_desk(true)), (1400.0, 900.0));
     assert!(sessions::inspector_shown(&rt.state), "the inspector is open");
     for c in Col::ALL.into_iter().filter(|&c| c != Col::Agent) {
         assert!(rt.presented(&format!("head-{}", c.name())).is_some(), "{} at 1400 points", c.title());
     }
-    let rt = in_sessions(with_selection(table_desk(true)), (960.0, 640.0));
-    for c in [Col::Model, Col::Started, Col::Requests] {
-        assert!(rt.presented(&format!("head-{}", c.name())).is_none(), "{} is left out at 960 points", c.title());
-    }
-    for c in [Col::Last, Col::Project, Col::Title, Col::Duration, Col::Cost, Col::Avoidable, Col::Cold, Col::Next] {
+    // At 960 the inspector starts closed, and a click opens it over the table, which keeps the
+    // window's width: only `Model` is left out, and the title keeps more than 200 points.
+    let mut rt = in_sessions(with_selection(table_desk(true)), (960.0, 640.0));
+    assert!(rt.state.current().is_some() && !sessions::inspector_shown(&rt.state), "selected, the inspector closed");
+    click(&mut rt, "id0");
+    settle(&mut rt);
+    assert!(sessions::inspector_shown(&rt.state), "a click opens it");
+    let over = rt.presented("sessions-over").expect("over the table").0;
+    assert!((over[0] + over[2] - 960.0).abs() < 1.0 && (over[2] - 361.0).abs() < 1.0, "at the right edge: {over:?}");
+    assert!((rt.presented("sessions-box").unwrap().0[2] - 960.0).abs() < 1.0, "the table keeps the window's width");
+    assert!(rt.presented("head-model").is_none(), "Model is left out at 960 points");
+    for c in [Col::Last, Col::Project, Col::Title, Col::Started, Col::Duration, Col::Requests, Col::Cost, Col::Avoidable, Col::Cold, Col::Next] {
         assert!(rt.presented(&format!("head-{}", c.name())).is_some(), "{} stays at 960 points", c.title());
     }
-    let title = inside(&rt, "id0", "col-title").expect("the title");
-    assert!(title.rect[2] >= 60.0, "the title keeps the room that is left: {:?}", title.rect);
+    let (title, cost) = (rt.presented("head-title").unwrap().0, rt.presented("head-started").unwrap().0);
+    assert!(cost[0] - title[0] > 200.0, "the title keeps the room that is left: {title:?} {cost:?}");
     assert_eq!(sessions::fit(1400.0 - 361.0, false, false, true).len(), 12);
 }
 
@@ -285,6 +292,12 @@ fn the_cells_read_their_values_and_dots_while_being_costed() {
     let next = cell("id0", "next-text");
     assert!(next.starts_with("19:") || next.starts_with("20:"), "{next}");
     assert_eq!(inside(&rt, "id0", "next-text").and_then(|e| e.text_color), Some(p.warm));
+    // No next request: `—` in the dim ink, as the other empty cells.
+    let mut rt = rt;
+    rt.update(|s, _| s.browser.put_glance("id3", Glance { cost: 38.20, cold_at_ms: now - MIN, ..Glance::default() }));
+    settle(&mut rt);
+    assert_eq!(text_in(&rt, "id3", "next-text"), "—");
+    assert_eq!(inside(&rt, "id3", "next-text").and_then(|e| e.text_color), Some(p.ink3));
 }
 
 #[test]
@@ -984,4 +997,39 @@ fn rows_under_an_open_project_leave_the_project_blank_and_indent_the_dot() {
     }
     let title = rt.presented("head-title").unwrap().0;
     assert!((inside(&rt, "id13", "col-title").unwrap().rect[0] - title[0]).abs() < 0.5, "the title under its header");
+}
+
+#[test]
+fn a_narrow_window_folds_the_agent_pills_into_a_picker_and_the_toolbar_fits() {
+    let rt = in_sessions(table_desk(true), (1400.0, 900.0));
+    assert!(rt.presented("pill-agent-claude").is_some() && rt.presented("agent-picker").is_none(), "pills in a wide window");
+    let mut rt = in_sessions(table_desk(true), (960.0, 640.0));
+    assert!(rt.presented("pill-agent-claude").is_none() && rt.presented("pill-agent-codex").is_none(), "no agent pills at 960");
+    assert_eq!(text_of(&rt, "agent-picker-label"), "Agent: any");
+    let menu = sessions::agent_menu(&rt.state);
+    assert_eq!(menu.find("any").map(|i| i.title()), Some("Agent: any"));
+    assert!(menu.find("a:codex").is_some_and(|i| i.title().starts_with("codex · ")), "each agent with its count");
+    rt.update(|s, tx| sessions::pick_agent(s, "a:codex", tx));
+    settle(&mut rt);
+    assert_eq!(text_of(&rt, "agent-picker-label"), "codex");
+    assert_eq!(rt.state.browser.quick_filters().agents, vec!["codex".to_string()]);
+    rt.update(|s, tx| {
+        let mut q = s.browser.quick_filters().clone();
+        q.agents.push("claude".into());
+        s.browser.set_quick_filters(q);
+        let _ = tx;
+    });
+    settle(&mut rt);
+    assert_eq!(text_of(&rt, "agent-picker-label"), "codex +1", "two agents on from a wide window");
+    rt.update(|s, tx| sessions::pick_agent(s, "any", tx));
+    settle(&mut rt);
+    assert!(rt.state.browser.quick_filters().agents.is_empty());
+    // With `Waiting first`, every item of the toolbar ends inside the window.
+    rt.update(|s, _| s.browser.set_waiting(true));
+    settle(&mut rt);
+    assert!(rt.presented("waiting-first").is_some());
+    let bar = rt.presented("sessions-toolbar").unwrap().0;
+    for e in rt.elements().into_iter().filter(|e| e.rect[1] >= bar[1] && e.rect[1] + e.rect[3] <= bar[1] + bar[3] && e.rect[2] > 0.0) {
+        assert!(e.rect[0] + e.rect[2] <= 960.0 + 0.5, "{:?} ends past the window: {:?}", e.key, e.rect);
+    }
 }

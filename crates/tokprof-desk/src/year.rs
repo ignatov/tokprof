@@ -47,8 +47,6 @@ const LEGEND_H: f32 = 18.0;
 const CLIENT_H: f32 = 16.0;
 const CARD_GAP: f32 = 10.0;
 const TIP_W: f32 = 340.0;
-/// The days without logs that a quiet line names, in columns.
-const QUIET_COLUMNS: usize = 15;
 /// How far into the accent each level is, from the card's background.
 const RAMP: [f32; 4] = [0.3, 0.55, 0.8, 1.0];
 const WEEKDAYS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
@@ -213,24 +211,6 @@ fn counted_days(sums: &PeriodSums) -> Vec<&Day> {
     (from..=c.last).filter_map(|d| c.day(d)).collect()
 }
 
-/// The quiet line inside the days without logs: `Logs since 6 Aug. January to July have no logs,
-/// so these days are unknown, not idle.`
-pub fn quiet_line(sums: &PeriodSums) -> String {
-    let Period::Year(y) = sums.period else { return String::new() };
-    let Some(f) = sums.first_data else { return "No logs yet, so these days are unknown, not idle.".into() };
-    if f > sums.period.last_date() {
-        return format!("No logs in {y}: the logs begin {}, so these days are unknown, not idle.", naive(f).format("%-d %b %Y"));
-    }
-    let month = tokprof_core::month::Ym::of_date(f).month;
-    let name = |m: u32| tokprof_core::month::Ym { year: y, month: m }.month_name();
-    let before = match month {
-        1 => String::new(),
-        2 => " January has no logs, so these days are unknown, not idle.".to_string(),
-        m => format!(" January to {} have no logs, so these days are unknown, not idle.", name(m - 1)),
-    };
-    format!("Logs since {}.{before}", naive(f).format("%-d %b"))
-}
-
 /// The label under the months without logs: `no logs from January to 5 August`.
 pub fn no_logs_label(sums: &PeriodSums) -> String {
     let Period::Year(y) = sums.period else { return String::new() };
@@ -381,7 +361,7 @@ pub fn has_logs(sums: &PeriodSums) -> bool {
     sums.first_data.is_some_and(|f| f <= sums.period.last_date())
 }
 
-/// A year without logs: its grid of days without logs, whose quiet line says when they begin.
+/// A year without logs: its grid of days without logs; the label under its month bars says so.
 pub fn without_logs(s: &Desk, sums: &PeriodSums, p: &Pal, w: f32) -> Vec<El> {
     vec![grid_card(s, sums, p, w)]
 }
@@ -409,13 +389,18 @@ pub fn no_logs_cell(p: &Pal, w: f32, r: f32) -> El {
     el().w(w).h(w).radius(r).border(1.0, if p.dark { p.ink3.alpha(0.55) } else { p.ink3.alpha(0.45) }).border_dash(2.5, 2.0)
 }
 
+/// A metric's pill: its title, but `Agent hours` for agent time, as the key number names it.
+pub fn pill_title(m: Metric) -> &'static str {
+    if m == Metric::Agent { "Agent hours" } else { m.title() }
+}
+
 /// The metric's pills, as one segmented group.
 fn pills(s: &Desk, p: &Pal) -> El {
     crate::view::segments(
         "year-metrics",
         Metric::ALL
             .iter()
-            .map(|&m| crate::view::choice(format!("metric-{}", m.name()), m.title(), m == s.year.metric, p).on_press(move |s: &mut Desk| pick_metric(s, m)))
+            .map(|&m| crate::view::choice(format!("metric-{}", m.name()), pill_title(m), m == s.year.metric, p).on_press(move |s: &mut Desk| pick_metric(s, m)))
             .collect(),
         p.panel,
     )
@@ -515,34 +500,7 @@ fn grid_card(s: &Desk, sums: &PeriodSums, p: &Pal, w: f32) -> El {
             }
         }
     }
-    // The quiet line in a tinted box inside the days without logs, when they fill 15 columns.
-    let empty_cols = match sums.first_data {
-        Some(f) if f <= last => col_of(f.max(first)),
-        _ => weeks,
-    };
-    if empty_cols >= QUIET_COLUMNS {
-        let line = quiet_line(sums);
-        let run = (empty_cols as f32 - 1.0) * step - GAP;
-        let want = rune::text::advance(&line, pal::SMALL) + 36.0;
-        let (bw, lines) = if want <= run { (want, 1.0f32) } else { (run, 3.0) };
-        let bh = (lines * 16.0 + 16.0).max(2.0 * step - GAP);
-        let (bx, by) = (LABEL_W + (run - bw) / 2.0 + step / 2.0, MONTH_H + 3.5 * step - bh / 2.0);
-        plot = plot.child(
-            row()
-                .key("year-quiet")
-                .absolute(bx, by)
-                .w(bw)
-                .h(bh)
-                .px(16.0)
-                .center()
-                .radius(10.0)
-                .fill(pal::mix_srgb(p.bar, p.panel, 0.85))
-                .border(1.0, p.row_line)
-                .child(text(line).key("year-quiet-text").w_full().wrap().max_lines(3).align(rune::Align::Center).font(pal::SMALL).ink(p.ink2)),
-        );
-    }
     plot = month_bars(s, sums, plot, p, (grid_h, step, first_monday));
-    let mut top = PILLS_H + CARD_GAP + LEGEND_H + CARD_GAP;
     let mut content = col().w_full().gap(CARD_GAP);
     let read = if s.reports.sums.summing(&s.reports.key()) { "updating…" } else { "" };
     content = content.child(
@@ -559,25 +517,23 @@ fn grid_card(s: &Desk, sums: &PeriodSums, p: &Pal, w: f32) -> El {
     if s.reports.client_ignored {
         content = content
             .child(text("Year counts every client: the day store has no client").key("year-client").h(CLIENT_H).font(pal::SMALL).ink(p.ink3).single_line());
-        top += CLIENT_H + CARD_GAP;
     }
     if let Some(w) = s.calendar.data.get().and_then(|x| x.warnings.first()) {
         content = content.child(
             text(w.trim_start_matches("warning: ").to_string()).key("year-warning").w_full().h(CLIENT_H).single_line().truncate().font(pal::SMALL).ink(p.cold),
         );
-        top += CLIENT_H + CARD_GAP;
     }
     content = content.child(plot);
     if has_logs(sums) {
         content = content.child(numbers(sums, m, p, inner));
     }
-    // The tooltip of the day marked, under the grid at its column, kept inside the card, over
-    // the bars and the numbers: the card's last child.
+    // The tooltip of the day marked, next to its square (see `tip_place`), so that it covers no
+    // month bar and stays inside the card.
     if let Some(date) = marked
         && let Some(d) = cal.day(date)
     {
-        let x = x_of(col_of(date)).min(inner - TIP_W).max(0.0);
-        content = content.child(tooltip(d, p).absolute(x, top + grid_h + 6.0));
+        let (side, align) = tip_place(date - first_monday, weeks);
+        content = content.child(tooltip(d, p).anchored(format!("year-day-{date}"), side, align, 6.0));
     }
     card(Some(Part::Grid), "Days of the year", Some("a click opens the day, a month bar opens Month".into()), content, &s.reports, p)
 }
@@ -833,6 +789,20 @@ fn num(n: u64, one: &str, many: &str) -> String {
 /// `3 commits`, `1 push`, `no pull request`.
 fn counted(n: u64, one: &str, many: &str) -> String {
     if n == 0 { format!("no {one}") } else { num(n, one, many) }
+}
+
+/// Where a day's tooltip goes, from the day's place in the grid (days after the first column's
+/// Monday) and the grid's columns. From Thursday on, above the square, from its start in the
+/// left half of the columns, else from its end. Monday to Wednesday, beside the square, its top
+/// at the square's top: right of it in the left half, left of it in the right half, so that it
+/// stays over the grid and covers no month bar.
+pub fn tip_place(days: i64, weeks: usize) -> (rune::Side, rune::Align) {
+    let left_half = ((days / 7) as usize) * 2 < weeks;
+    if days.rem_euclid(7) >= 3 {
+        (rune::Side::Top, if left_half { rune::Align::Start } else { rune::Align::End })
+    } else {
+        (if left_half { rune::Side::Right } else { rune::Side::Left }, rune::Align::Start)
+    }
 }
 
 fn tooltip(d: &Day, p: &Pal) -> El {

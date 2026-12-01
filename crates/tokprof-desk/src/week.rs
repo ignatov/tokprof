@@ -1079,7 +1079,7 @@ fn under(w: &Week, n: Num, p: &Pal) -> Option<Vec<(String, Color)>> {
             Num::Avoidable => {
                 let (now, was) = (100.0 * t.avoidable_share().unwrap_or(0.0), 100.0 * b.avoidable_share().unwrap_or(0.0));
                 let share = verdict_color(compare::verdict((now * 10.0).round(), (was * 10.0).round(), Sense::LowerIsBetter, false), p);
-                vec![money(t.avoidable_usd, b.avoidable_usd, Sense::LowerIsBetter), (" · ".into(), p.ink3), (compare::points(now, was), share)]
+                vec![money(t.avoidable_usd, b.avoidable_usd, Sense::LowerIsBetter), (" · ".into(), p.ink3), (crate::deltas::pt(now, was), share)]
             }
             Num::CacheHit => {
                 let (now, was) = (100.0 * t.cache_hit()?, 100.0 * b.cache_hit()?);

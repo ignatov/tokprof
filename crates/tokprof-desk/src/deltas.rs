@@ -33,27 +33,26 @@ fn hours_delta(now_ms: i64, was_ms: i64) -> String {
     format!("{arrow} {amount}{percent}")
 }
 
+/// The change of a share in points, short as the month card writes it: `↓ 5.3 pt`.
+pub fn pt(now: f64, was: f64) -> String {
+    compare::points(now, was).replace(" points", " pt")
+}
+
 /// The lines under the seven key numbers, in their order: spend, agent hours, at the keyboard,
-/// sessions, avoidable (its change and its share's in points, then its cold returns'), saved by
-/// the cache and commits; each a line of runs in their colors. Without a comparison, each number's
+/// sessions, avoidable (its dollars' change; its share's and cold returns' are in its tooltip,
+/// see `avoidable_tip`), saved by the cache and commits; each a line of runs in their colors. Without a comparison, each number's
 /// pace per day.
 pub fn key_lines(sums: &PeriodSums, p: &Pal) -> Vec<Vec<Vec<(String, Color)>>> {
     let k = &sums.key;
     if let Some(b) = sums.before.numbers() {
         let plain = |t: String| vec![vec![(t, p.ink2)]];
         let money = |now: f64, was: f64| (compare::delta(now, was, true), color(compare::verdict(now, was, Sense::LowerIsBetter, true), p));
-        let share = |x: &KeyNumbers| 100.0 * x.avoidable_share().unwrap_or(0.0);
-        let points = (
-            compare::points(share(k), share(b)),
-            color(compare::verdict((share(k) * 10.0).round(), (share(b) * 10.0).round(), Sense::LowerIsBetter, false), p),
-        );
-        let cold = (compare::delta(k.cold as f64, b.cold as f64, false), color(compare::verdict(k.cold as f64, b.cold as f64, Sense::LowerIsBetter, false), p));
         return vec![
             plain(compare::delta(k.usd, b.usd, true)),
             plain(hours_delta(k.agent_minutes as i64 * 60_000, b.agent_minutes as i64 * 60_000)),
             plain(hours_delta(k.keyboard_ms, b.keyboard_ms)),
             plain(compare::delta(k.sessions as f64, b.sessions as f64, false)),
-            vec![vec![money(k.avoidable_usd, b.avoidable_usd), (" · ".into(), p.ink3), points], vec![cold, (" cold returns".into(), p.ink3)]],
+            vec![vec![money(k.avoidable_usd, b.avoidable_usd)]],
             plain(compare::delta(k.saved_usd, b.saved_usd, true)),
             plain(compare::delta(k.commits as f64, b.commits as f64, false)),
         ];
@@ -71,6 +70,14 @@ pub fn key_lines(sums: &PeriodSums, p: &Pal) -> Vec<Vec<Vec<(String, Color)>>> {
         sums.saved_multiple().map(|t| vec![vec![(t, p.ink2)]]).unwrap_or_default(),
         pace(k.commits as f64, &n),
     ]
+}
+
+/// The avoidable tile's tooltip: the changes of its share of spend and of the cold returns, one
+/// per line, `share of spend ↓ 1.2 pt` and `cold returns ↑ 16 (+18%)`; none without a comparison.
+pub fn avoidable_tip(sums: &PeriodSums) -> Option<String> {
+    let (k, b) = (&sums.key, sums.before.numbers()?);
+    let share = |x: &KeyNumbers| 100.0 * x.avoidable_share().unwrap_or(0.0);
+    Some(format!("share of spend {}\ncold returns {}", pt(share(k), share(b)), compare::delta(k.cold as f64, b.cold as f64, false)))
 }
 
 /// The numbers the causes compare with: the period before's, when the key numbers have a

@@ -130,7 +130,7 @@ fn the_day_summary_shows_the_cards_of_a_past_day() {
     let mut rt = runtime(day_desk(), (1400.0, 900.0));
     assert_eq!(rt.state.current(), None, "no session selected");
     assert_eq!(text_of(&rt, "day-title"), "The day");
-    assert_eq!(text_of(&rt, "day-date"), local_time(at(12, 0), "%A, %-d %B"));
+    assert!(rt.presented("day-date").is_none(), "the bar names the day");
     // Spend: the day's requests within its bounds, the subagent's included, the 03:00 request not.
     assert_eq!(card(&rt, "card-spend", "card-value"), "$60.50", "28 + 5 + 12 + 6 + 4 + 3 + 1.50 + 1");
     assert_eq!(card(&rt, "card-spend", "spend-before"), "vs $92.00 the day before", "the whole day before, with 03:00 of this date");
@@ -156,9 +156,9 @@ fn the_day_summary_shows_the_cards_of_a_past_day() {
     assert!(cards.iter().all(|c| c[1] == cards[0][1] && c[3] == cards[0][3]), "{cards:?}");
     // No Waiting for you now on a past day.
     assert!(rt.presented("day-waiting").is_none());
-    // The lanes' header names the day by its date, with the Spend card's dollars.
+    // The lanes' header starts with the times, not the day's name, and ends with the Spend card's dollars.
     let caption = text_of(&rt, "day-caption");
-    assert!(caption.starts_with(&format!("{}: 09:00 to ", local_time(at(12, 0), "%a %-d %b"))), "{caption}");
+    assert!(caption.starts_with("09:00 to "), "{caption}");
     assert!(caption.ends_with(", 1 sitting, 3 in the lanes, $60.50") || caption.ends_with(", 7 sittings, 3 in the lanes, $60.50"), "{caption}");
     assert!(rt.presented("zoom-fit").is_some() && rt.presented("zoom-day").is_some(), "with the zoom");
     // A filter: the lanes it keeps, of all of them.
@@ -248,9 +248,9 @@ fn the_current_day_lists_who_waits_now_and_compares_with_yesterday_by_the_clock(
     settle(&mut rt);
     assert_eq!(text_in(&rt, "waiting-0", "title"), "Session 5");
     assert!(rt.presented("waiting-1").is_none());
-    // The lanes' header names the current day by its weekday, to now.
+    // The lanes' header of the current day runs to now, with no weekday.
     let caption = text_of(&rt, "day-caption");
-    assert!(caption.starts_with(&format!("{}: ", local_time(now, "%A"))) && caption.contains(" to now, "), "{caption}");
+    assert!(!caption.starts_with(&local_time(now, "%A")) && caption.contains(" to now, "), "{caption}");
     // Nobody waits.
     rt.update(|s, _| s.browser.put_glance("id5", Glance { cold_at_ms: now - HOUR, ..Glance::default() }));
     settle(&mut rt);

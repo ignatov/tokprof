@@ -292,14 +292,24 @@ const PROJECT_MORE: f32 = 48.0;
 const PROJECT_LESS: f32 = 30.0;
 /// Under this window width the agents' pills show their dots and counts without their names.
 const COMPACT_W: f32 = 1240.0;
+/// Under this window width the agents' pills fold into one picker, and the inspector starts closed
+/// and opens over the table's right part.
+pub const NARROW_W: f32 = 1100.0;
+
+/// Whether the window is narrower than `NARROW_W`.
+pub fn narrow(s: &Desk) -> bool {
+    s.window.0 > 0.0 && s.window.0 < NARROW_W
+}
 
 /// When Sessions shows: the table has the keyboard, the inspector shows the selected session,
 /// and in Projects mode the cursor is on its project's row.
 pub fn entered(s: &mut Desk) {
     let current = s.current();
     let project = current.map(|r| s.browser.cells(r, now_ms()).project.to_string());
+    let narrow = narrow(s);
     let st = &mut s.sessions;
-    st.inspector = current.is_some();
+    // In a narrow window the inspector starts closed: a click on a row opens it over the table.
+    st.inspector = current.is_some() && !narrow;
     st.keys_inspector = false;
     st.cursor = None;
     if st.projects
@@ -520,9 +530,12 @@ pub fn today(s: &mut Desk, tx: &mut Tx) {
 pub fn view(s: &Desk, cx: &Cx<Desk>, p: &Pal) -> El {
     let shown = inspector_shown(s);
     let window_w = view::window_size(s, cx).0;
-    let width = window_w - if shown { INSPECTOR_W + 1.0 } else { 0.0 };
+    // In a narrow window the inspector stands over the table, which keeps the window's width.
+    let over = window_w < NARROW_W;
+    let beside = shown && !over;
+    let width = window_w - if beside { INSPECTOR_W + 1.0 } else { 0.0 };
     let mut layout = layout(s);
-    layout.cols = fit(width, layout.flat, layout.years, shown);
+    layout.cols = fit(width, layout.flat, layout.years, beside);
     layout.width = width;
     *s.sessions.layout.borrow_mut() = layout;
     let table = table_box(s, p);
@@ -535,9 +548,21 @@ pub fn view(s: &Desk, cx: &Cx<Desk>, p: &Pal) -> El {
             glance_version(s),
             cx.layout_size(PANE).map(|sz| sz[0].to_bits()),
         ));
-        body =
-            body.child(el().w(1.0).h_full().fill(p.line))
-                .child(rune::memo("sessions-inspector", crate::view::hash_of((version, s.prices_hidden())), || inspector(s, cx, p)));
+        let inspector = rune::memo("sessions-inspector", crate::view::hash_of((version, s.prices_hidden())), || inspector(s, cx, p));
+        body = if over {
+            body.child(
+                row()
+                    .key("sessions-over")
+                    .absolute(window_w - INSPECTOR_W - 1.0, 0.0)
+                    .h_full()
+                    .fill(p.bg)
+                    .shadow(14.0, 30.0, rune::Color::BLACK.alpha(0.18))
+                    .child(el().w(1.0).h_full().fill(p.line))
+                    .child(inspector),
+            )
+        } else {
+            body.child(el().w(1.0).h_full().fill(p.line)).child(inspector)
+        };
     }
     col().key("sessions").w_full().grow(1.0).min_h(0.0).child(toolbar(s, p)).child(el().w_full().h(1.0).fill(p.line)).child(body)
 }
@@ -629,9 +654,12 @@ fn toolbar(s: &Desk, p: &Pal) -> El {
     let mut bar = row()
         .key("sessions-toolbar")
         .w_full()
-        .h(TOOL_H)
+        .min_h(TOOL_H)
         .px(view::PAGE_PAD)
-        .gap(8.0)
+        .py(8.0)
+        // The last resort when the items do not fit: a second line, nothing cut.
+        .flex_wrap()
+        .gaps(8.0, 8.0)
         .center_y()
         .child(mode)
         .child(vsep(p))
@@ -650,7 +678,11 @@ fn toolbar(s: &Desk, p: &Pal) -> El {
         )
         .child(vsep(p));
     let compact = s.window.0 > 0.0 && s.window.0 < COMPACT_W;
-    for (agent, _) in b.agents() {
+    let agents = if narrow(s) { Vec::new() } else { b.agents() };
+    if narrow(s) {
+        bar = bar.child(agent_picker(s, p));
+    }
+    for (agent, _) in agents {
         let on = q.agents.contains(&agent);
         let place = s.browser.agent_place(&agent).unwrap_or(0);
         let n = count(QuickFilters { agents: vec![agent.clone()], ..Default::default() });
@@ -727,6 +759,73 @@ fn picker(s: &Desk, p: &Pal) -> El {
                 .min_w(0.0),
         )
         .child(text("▾").font(pal::SMALL).ink(if on { p.accent } else { p.ink3 }).single_line())
+}
+
+/// The agent picker of a narrow window: `Agent: any`, the agent picked, or the first one on and
+/// how many others, as `claude +1`; a click opens `any` and each agent with its count.
+fn agent_picker(s: &Desk, p: &Pal) -> El {
+    let on = &s.browser.quick_filters().agents;
+    let label = match on.as_slice() {
+        [] => "Agent: any".to_string(),
+        [one] => one.clone(),
+        [first, rest @ ..] => format!("{first} +{}", rest.len()),
+    };
+    let picked = !on.is_empty();
+    row()
+        .key("agent-picker")
+        .h(24.0)
+        .pl(10.0)
+        .pr(8.0)
+        .gap(5.0)
+        .center_y()
+        .max_w(220.0)
+        .radius(PILL)
+        .fill(if picked { p.sel } else { p.panel })
+        .border(1.0, if picked { p.accent } else { p.row_line })
+        .hover(if picked { p.sel } else { p.hover })
+        .role("button")
+        .label(label.clone())
+        .on_press_tx(|s: &mut Desk, tx| {
+            let menu = agent_menu(s);
+            tx.popup_menu(menu, "agent-picker", |s: &mut Desk, picked, tx| {
+                if let Some(id) = picked {
+                    pick_agent(s, id, tx);
+                }
+            });
+        })
+        .child(
+            text(label)
+                .key("agent-picker-label")
+                .font(if picked { pal::STRONG } else { pal::BODY })
+                .ink(if picked { p.accent } else { p.ink })
+                .single_line()
+                .truncate()
+                .shrink()
+                .min_w(0.0),
+        )
+        .child(text("▾").font(pal::SMALL).ink(if picked { p.accent } else { p.ink3 }).single_line())
+}
+
+/// The agent picker's menu: `any`, then each agent with the count it keeps, as its pill counts;
+/// its ids are `any` and `a:<agent>`.
+pub fn agent_menu(s: &Desk) -> PopupMenu {
+    let b = &s.browser;
+    let now = now_ms();
+    let selected = match b.quick_filters().agents.as_slice() {
+        [one] => format!("a:{one}"),
+        _ => "any".to_string(),
+    };
+    let options = std::iter::once(("any".to_string(), "Agent: any".to_string())).chain(b.agents().into_iter().map(|(a, _)| {
+        let n = b.quick_count(&QuickFilters { agents: vec![a.clone()], ..Default::default() }, now);
+        (format!("a:{a}"), format!("{a} · {}", int(n as u64)))
+    }));
+    PopupMenu::picker(options, &selected)
+}
+
+/// Picks `any` or `a:<agent>` in the agent picker: that agent alone, or every agent.
+pub fn pick_agent(s: &mut Desk, id: &str, tx: &mut Tx) {
+    let agent = id.strip_prefix("a:").map(str::to_string);
+    quick(s, tx, |q| q.agents = agent.into_iter().collect());
 }
 
 /// The picker's menu: `any`, then each project by its name with its count, by its path where

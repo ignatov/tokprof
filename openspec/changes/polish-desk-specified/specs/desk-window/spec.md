@@ -171,7 +171,7 @@ The pointer over a day's square SHALL show a tooltip with the day's date and wee
 
 #### Scenario: A day in the grid's upper half
 - **WHEN** the pointer rests over a Monday, Tuesday or Wednesday
-- **THEN** the tooltip opens under that day's square
+- **THEN** the tooltip opens beside that day's square, its top at the square's top, right of it in the year's left half and left of it in the right half, and covers no month bar
 
 #### Scenario: A day longer than 24 hours
 - **WHEN** the day of 20 September ran from Sun 05:10 to Mon 07:16

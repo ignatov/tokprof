@@ -186,20 +186,19 @@ fn filtered_in(s: &Desk, lane: &tokprof_core::rhythm::StripLane) -> bool {
     s.browser.filter().is_empty() || s.browser.row_of(&lane.id).is_some()
 }
 
-/// The lanes' caption: the day's name, when its first action was, to now or to its last, its
-/// sittings, its sessions with a lane (of them the ones a filter lists while one is set) and the
-/// Spend card's dollars once the day store gives them: `Thursday: 09:24 to now, 7 sittings, 11 in
-/// the lanes, $146`. The current day is named by its weekday, another by its date.
-pub fn caption(s: &Desk) -> (String, Option<String>) {
+/// The lanes' caption: when the day's first action was, to now or to its last, its sittings, its
+/// sessions with a lane (of them the ones a filter lists while one is set) and the Spend card's
+/// dollars once the day store gives them: `09:24 to now, 7 sittings, 11 in the lanes, $146`. The
+/// bar names the day; a day with no action has no caption.
+pub fn caption(s: &Desk) -> Option<String> {
     let b = &s.browser;
-    let name = if b.day_is_latest() { local_time(b.day_noon(), "%A") } else { local_time(b.day_noon(), "%a %-d %b") };
-    let Some(parts) = b.day_parts() else { return (name, None) };
-    let Some((_, lanes)) = parts.strip.as_ref() else { return (name, None) };
+    let parts = b.day_parts()?;
+    let (_, lanes) = parts.strip.as_ref()?;
     let marks = lanes.lanes.iter().flat_map(|l| l.marks.iter().map(|m| (m.0, m.1)));
     let (Some(first), Some(last)) =
         (lanes.you.iter().copied().chain(marks.clone()).map(|m| m.0).min(), lanes.you.iter().copied().chain(marks).map(|m| m.1).max())
     else {
-        return (name, None);
+        return None;
     };
     let to = if b.day_is_latest() { "now".to_string() } else { local_time(last, "%H:%M") };
     let sittings = line_of(&parts.below, "sittings").and_then(|l| l.split(|c: char| !c.is_ascii_digit()).find(|n| !n.is_empty()).map(str::to_string));
@@ -214,7 +213,7 @@ pub fn caption(s: &Desk) -> (String, Option<String>) {
     if let Some(Ok(spend)) = crate::details::day_spend(s) {
         rest.push_str(&format!(", {}", tokprof_core::fmt::usd(spend.day.usd)));
     }
-    (name, Some(rest))
+    Some(rest)
 }
 
 /// The line of the lanes' header that says the selected session has no lane on the day shown:
@@ -229,12 +228,7 @@ pub fn no_lane(s: &Desk) -> Option<String> {
 /// The lanes' header: the caption at its left, the line about a session without a lane, and the
 /// zoom at its right.
 fn header(s: &Desk, p: &Pal) -> El {
-    let (name, rest) = caption(s);
-    let shown = match &rest {
-        Some(r) => format!("{name}: {r}"),
-        None => name.clone(),
-    };
-    let caption = crate::masked::rich(shown, vec![rune::Span::new(0, name.len()).color(p.ink).weight(700.0)])
+    let caption = crate::masked::rich(caption(s).unwrap_or_default(), Vec::new())
         .key("day-caption")
         .font(pal::BODY)
         .color(p.ink2)

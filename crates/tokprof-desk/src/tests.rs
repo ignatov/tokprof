@@ -828,7 +828,7 @@ fn command_comma_opens_the_settings_and_keys_stay_with_them() {
     typed(&mut rt, "qj");
     assert_eq!(rt.shell_request, None, "q does not quit behind the panel");
     assert_eq!(rt.state.browser.selected(), selected, "j does not move the list");
-    // The window is dark: the keyboard starts in Dark theme, which comes right after Appearance.
+    // The window is dark: the keyboard starts in Dark theme, the first grid after the switches.
     assert_eq!(rt.state.panel.unwrap().resolve(true), (settings::Part::Dark, true));
     assert!(rt.presented("part-dark").unwrap().0[1] < rt.presented("part-light").unwrap().0[1], "the dark grid above the light one");
     let dark: Vec<&str> = themes::of(true).map(|t| t.id.as_str()).collect();
@@ -840,12 +840,16 @@ fn command_comma_opens_the_settings_and_keys_stay_with_them() {
     assert_eq!(rt.state.settings.dark_theme, after, "→ in Dark theme picks the next dark theme");
     press(&mut rt, RuneKey::End);
     assert_eq!(rt.state.settings.dark_theme, *dark.last().unwrap());
-    shift_tab(&mut rt);
+    // Back over the three switches to the appearance.
+    for _ in 0..4 {
+        shift_tab(&mut rt);
+    }
     press(&mut rt, RuneKey::Right);
     assert_eq!(rt.state.settings.appearance, settings::Appearance::Light, "→ from As in system picks Light");
     assert!(rt.presented("part-dark").unwrap().0[1] < rt.presented("part-light").unwrap().0[1], "the grids stay where they were");
-    press(&mut rt, RuneKey::Tab);
-    press(&mut rt, RuneKey::Tab);
+    for _ in 0..5 {
+        press(&mut rt, RuneKey::Tab);
+    }
     let light: Vec<&str> = themes::of(false).map(|t| t.id.as_str()).collect();
     press(&mut rt, RuneKey::Home);
     assert_eq!(rt.state.settings.light_theme, light[0], "Home in Light theme picks its first card");
@@ -1684,12 +1688,17 @@ fn the_menu_bar_countdown_is_picked_in_the_settings_and_a_frame_makes_no_item() 
     let mut rt = runtime(desk_of(3), (1400.0, 900.0));
     assert!(!rt.state.settings.menu_bar, "off by default");
     command(&mut rt, ',');
-    // The keyboard starts in the grid of the window's appearance; the other grid, then the menu
-    // bar countdown, last.
+    // The keyboard starts in the grid of the window's appearance; the other grid, then round to
+    // the appearance and the menu bar countdown right after it.
     let part = |rt: &Runtime<Desk>| rt.state.panel.map(|p| p.resolve(rt.state.theme.get().dark()).0);
+    assert!(matches!(part(&rt), Some(settings::Part::Light | settings::Part::Dark)), "the keyboard starts in the window's grid");
     press(&mut rt, RuneKey::Tab);
     press(&mut rt, RuneKey::Tab);
-    assert_eq!(part(&rt), Some(settings::Part::MenuBar), "after both grids");
+    assert_eq!(part(&rt), Some(settings::Part::Appearance));
+    press(&mut rt, RuneKey::Tab);
+    assert_eq!(part(&rt), Some(settings::Part::MenuBar), "right after the appearance");
+    let (menu, grid) = (rt.presented("part-menu-bar").unwrap().0, rt.presented("part-light").unwrap().0);
+    assert!(menu[1] < grid[1], "the switches come before the grids");
     press(&mut rt, RuneKey::Right);
     assert!(rt.state.settings.menu_bar, "→ picks On");
     assert_eq!(rt.state.prefs.get::<String>("menu_bar").as_deref(), Some("on"));
@@ -1701,7 +1710,10 @@ fn the_menu_bar_countdown_is_picked_in_the_settings_and_a_frame_makes_no_item() 
     press(&mut rt, RuneKey::Tab);
     assert_eq!(part(&rt), Some(settings::Part::Waiting), "the waiting order after the menu bar countdown");
     press(&mut rt, RuneKey::Tab);
-    assert_eq!(part(&rt), Some(settings::Part::Prices), "hide prices comes last");
+    assert_eq!(part(&rt), Some(settings::Part::Prices), "hide prices after the waiting order");
+    press(&mut rt, RuneKey::Tab);
+    assert!(matches!(part(&rt), Some(settings::Part::Light | settings::Part::Dark)), "then the grids");
+    press(&mut rt, RuneKey::Tab);
     press(&mut rt, RuneKey::Tab);
     assert_eq!(part(&rt), Some(settings::Part::Appearance), "Tab goes round");
 }
@@ -1782,7 +1794,7 @@ fn the_waiting_order_is_a_setting_off_by_default() {
 
     command(&mut rt, ',');
     let part = |rt: &Runtime<Desk>| rt.state.panel.map(|p| p.resolve(rt.state.theme.get().dark()).0);
-    for _ in 0..3 {
+    for _ in 0..4 {
         press(&mut rt, RuneKey::Tab);
     }
     assert_eq!(part(&rt), Some(settings::Part::Waiting), "after the menu bar countdown");
@@ -1802,7 +1814,7 @@ fn the_waiting_order_is_a_setting_off_by_default() {
     assert_eq!(rt.state.browser.session(0), "id1");
 
     command(&mut rt, ',');
-    for _ in 0..3 {
+    for _ in 0..4 {
         press(&mut rt, RuneKey::Tab);
     }
     press(&mut rt, RuneKey::Left);
@@ -1896,10 +1908,10 @@ fn dollar_the_eye_the_palette_and_settings_hide_prices_for_this_run() {
 
         command(&mut rt, ',');
         let part = |rt: &Runtime<Desk>| rt.state.panel.map(|p| p.resolve(rt.state.theme.get().dark()).0);
-        for _ in 0..4 {
+        for _ in 0..5 {
             press(&mut rt, RuneKey::Tab);
         }
-        assert_eq!(part(&rt), Some(settings::Part::Prices), "last in the panel");
+        assert_eq!(part(&rt), Some(settings::Part::Prices), "the last switch, before the grids");
         press(&mut rt, RuneKey::Right);
         assert!(rt.state.prices_hidden(), "Settings hides them too");
         press(&mut rt, RuneKey::Left);
