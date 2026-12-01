@@ -7,9 +7,10 @@ use rune::{Color, Cx, Drag, El, KeyEvent, Phase, Shape, Tx, canvas, col, el, row
 
 use crate::masked::Ink;
 use crate::masked::text;
+use crate::view::count;
 use tokprof_browse::browser::now_ms;
 use tokprof_core::analysis::Component;
-use tokprof_core::fmt::{count, human_duration, local_time, tokens, usd};
+use tokprof_core::fmt::{human_duration, local_time, tokens, usd};
 use tokprof_core::timeline::{self, MarkKind, RequestPoint};
 use tokprof_core::xray::XRay;
 
@@ -296,7 +297,15 @@ fn chart(s: &Desk, x: &XRay, cx: &Cx<Desk>, sel: usize, range: Option<(usize, us
         }
         let lw = pal::text_w(&usd(n), pal::SMALL_STRONG) + 4.0;
         chart = chart.child(
-            text(usd(n)).key("next-value").font(pal::SMALL_STRONG).ink(c).single_line().absolute((x0 + 7.0 - lw).max(0.0), (CHART_H - nh - 16.0).max(14.0)),
+            text(usd(n))
+                .key("next-value")
+                .font(pal::SMALL_STRONG)
+                .ink(c)
+                .single_line()
+                .px(2.0)
+                .radius(3.0)
+                .fill(p.bar.alpha(0.92))
+                .absolute((x0 + 5.0 - lw).max(0.0), (CHART_H - nh - 16.0).max(14.0)),
         );
         chart = chart.child(
             el().key("next-request")
@@ -310,9 +319,11 @@ fn chart(s: &Desk, x: &XRay, cx: &Cx<Desk>, sel: usize, range: Option<(usize, us
         );
     }
     // The scales: dollars or tokens at the left, the context at the right.
+    // A label inside the plot sits on a small fill of the card's color, so that the columns and
+    // the lines under it do not cross its figures.
     let scale = |t: String, right: bool, y: f32| {
-        let label = text(t).font(pal::HOURS).ink(p.ink3).single_line();
-        if right { row().absolute(w - RIGHT_SCALE, y).w(RIGHT_SCALE).justify_end().child(label) } else { row().absolute(2.0, y).child(label) }
+        let label = text(t).font(pal::HOURS).ink(p.ink3).single_line().px(3.0).radius(3.0).fill(p.bar.alpha(0.92));
+        if right { row().absolute(w - RIGHT_SCALE, y).w(RIGHT_SCALE).justify_end().child(label) } else { row().absolute(0.0, y).child(label) }
     };
     chart = chart
         .child(scale(amount(top, dollars), false, 0.0).key("scale-left"))
@@ -361,11 +372,11 @@ fn chart(s: &Desk, x: &XRay, cx: &Cx<Desk>, sel: usize, range: Option<(usize, us
         }
     }
     // The commits on their own row just above the axis, as diamonds.
-    let mut commits = el().key("commit-marks").w_full().h(11.0);
+    let mut commits = el().key("commit-marks").w_full().h(14.0);
     for (i, q) in x.points.iter().enumerate() {
         let at = xs(q.ts_ms);
         if q.commits > 0 {
-            commits = commits.child(text("◆").key(format!("commit-{i}")).font(pal::HOURS).ink(p.ink).single_line().absolute(at - 3.5, -1.0));
+            commits = commits.child(text("◆").key(format!("commit-{i}")).font(pal::HOURS).ink(p.ink).single_line().absolute(at - 3.5, 0.0));
         }
         if q.streak {
             marks = marks.child(text("▲").key(format!("streak-{i}")).font(pal::HOURS).ink(p.cold).single_line().absolute(at - 4.0, -1.0));
@@ -391,9 +402,9 @@ fn chart(s: &Desk, x: &XRay, cx: &Cx<Desk>, sel: usize, range: Option<(usize, us
     let first = x.points[0].ts_ms;
     // In the order of their claim to room: the start, the last request, then the cache.
     let times = vec![
-        (xs(first), local_time(first, "%H:%M"), "start"),
-        (xs(f.last), local_time(f.last, "%H:%M"), "last request"),
-        (xs(f.cold_at), local_time(f.cold_at, "%H:%M"), if cold { "cache cold" } else { "cold then" }),
+        (xs(first), inspector::axis_time(first, f.now), "start"),
+        (xs(f.last), inspector::axis_time(f.last, f.now), "last request"),
+        (xs(f.cold_at), inspector::axis_time(f.cold_at, f.now), if cold { "cache cold" } else { "cold then" }),
     ];
     axis_row = axis_row.children(inspector::axis_times(times, w - inspector::now_w(f.now, f.last), p));
     axis_row = axis_row.child(inspector::now_el(f.now, f.last, w, p));
@@ -407,7 +418,7 @@ fn chart(s: &Desk, x: &XRay, cx: &Cx<Desk>, sel: usize, range: Option<(usize, us
         .child(el().w_full().h(1.0).fill(p.line))
         .child(axis_row)
         .child(legend(x, p));
-    let aside = format!("{} of the main conversation, {} to now", count(x.points.len() as u64, "request", "requests"), local_time(first, "%H:%M"));
+    let aside = format!("{} of the main conversation, {} to now", count(x.points.len() as u64, "request", "requests"), inspector::axis_time(first, f.now));
     let head = row()
         .w_full()
         .gap(8.0)
@@ -478,14 +489,15 @@ fn legend(x: &XRay, p: &Pal) -> El {
         row().gap(5.0).center_y().child(el().w(w).h(10.0).fill(c)).child(text(t.to_string()).font(pal::SMALL).ink(p.ink2).single_line())
     };
     let parts: Vec<usize> = (0..5).filter(|&i| x.points.iter().any(|q| q.parts[i].tokens > 0.0)).collect();
-    let mut out = row()
-        .key("timeline-legend")
+    // Two lines by meaning: what a column is made of, then the marks on and around it.
+    let first = row()
+        .key("legend-parts")
         .w_full()
-        .pt(4.0)
         .gap(12.0)
         .flex_wrap()
-        .children(parts.into_iter().map(|i| swatch(part_color(i, p), Component::ALL[i].name())));
-    out = out.child(row().gap(5.0).center_y().child(el().w(14.0).h(1.5).fill(p.ink2)).child(text("context").font(pal::SMALL).ink(p.ink2).single_line()));
+        .children(parts.into_iter().map(|i| swatch(part_color(i, p), Component::ALL[i].name())))
+        .child(row().gap(5.0).center_y().child(el().w(14.0).h(1.5).fill(p.ink2)).child(text("context").font(pal::SMALL).ink(p.ink2).single_line()));
+    let mut out = row().key("legend-marks").w_full().gap(12.0).flex_wrap();
     out = out.child(line(p.cold, &format!("miss ≥ {}", usd(RED_USD)), 1.5)).child(line(p.write, "miss", 1.5));
     out = out.child(
         row()
@@ -551,7 +563,7 @@ fn legend(x: &XRay, p: &Pal) -> El {
                 .child(text("subagent").font(pal::SMALL).ink(p.ink2).single_line()),
         );
     }
-    out
+    col().key("timeline-legend").w_full().pt(4.0).gap(6.0).child(first).child(out)
 }
 
 /// The card over a column: its request or requests, their parts and context, and the cause of
@@ -561,7 +573,7 @@ fn hover_card(x: &XRay, c: &Column, dollars: bool, p: &Pal) -> El {
     let one = pts.len() == 1;
     let q = &pts[0];
     let head = if one {
-        let mut t = format!("#{} · {} · {}", c.first + 1, local_time(q.ts_ms, "%m-%d %H:%M:%S"), q.model);
+        let mut t = format!("#{} · {} · {}", c.first + 1, local_time(q.ts_ms, crate::view::DATE_TIME_SECS), q.model);
         if let Some(e) = &q.effort {
             t += &format!(" · effort {e}");
         }
@@ -666,7 +678,7 @@ fn card_box(key: &str, title: String, aside: String, body: El, p: &Pal) -> El {
 
 fn request_card(x: &XRay, i: usize, _dollars: bool, p: &Pal) -> El {
     let q = &x.points[i];
-    let mut aside = format!("{} · {}", local_time(q.ts_ms, "%m-%d %H:%M:%S"), q.model);
+    let mut aside = format!("{} · {}", local_time(q.ts_ms, crate::view::DATE_TIME_SECS), q.model);
     if let Some(e) = &q.effort {
         aside += &format!(" · effort {e}");
     }
@@ -715,7 +727,8 @@ fn request_card(x: &XRay, i: usize, _dollars: bool, p: &Pal) -> El {
                         .w_full()
                         .gap(8.0)
                         .center_y()
-                        .child(row().w(52.0).justify_end().child(text(tokens(g.tokens)).font(pal::BODY_NUM).ink(p.ink).single_line()))
+                        // From the block's left edge, as the lines of what changed are.
+                        .child(row().w(44.0).child(text(tokens(g.tokens)).font(pal::BODY_NUM).ink(p.ink).single_line()))
                         .child(text(what).font(pal::BODY).ink(p.ink).single_line().truncate_middle().grow(1.0).min_w(0.0)),
                 );
             }
@@ -736,7 +749,7 @@ fn request_card(x: &XRay, i: usize, _dollars: bool, p: &Pal) -> El {
         }
     }
     let body = col().w_full().gap(12.0).child(why).child(row().w_full().gap(18.0).items_start().child(left).child(right));
-    card_box("request-card", format!("Request {} of {}", i + 1, x.points.len()), aside, body, p)
+    card_box("request-card", format!("Request {} of {}", tokprof_core::fmt::int(i as u64 + 1), tokprof_core::fmt::int(x.points.len() as u64)), aside, body, p)
 }
 
 /// A change in the card's words: tools with their names.
@@ -803,7 +816,7 @@ fn table(s: &Desk, x: &XRay, sel: usize, p: &Pal) -> El {
         let cost = if q.priced { usd(q.usd) } else { format!("{} tok", tokens(q.total(false))) };
         vec![
             ((i + 1).to_string(), None),
-            (local_time(q.ts_ms, "%m-%d %H:%M:%S"), None),
+            (local_time(q.ts_ms, crate::view::DATE_TIME_SECS), None),
             (q.gap_ms.map_or(String::new(), |g| human_duration(g as f64 / 1000.0)), q.past_ttl().then_some(p.cold)),
             (tokens(q.prompt_tokens as f64), None),
             (tokens(u.cache_read as f64), None),

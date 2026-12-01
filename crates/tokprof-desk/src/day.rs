@@ -28,7 +28,7 @@ const BAR: f32 = 11.0;
 const TICK: (f32, f32) = (2.0, 15.0);
 const TAIL: f32 = 5.0;
 /// Room right of the tracks, so that the last hour's label fits.
-const RIGHT: f32 = 16.0;
+const RIGHT: f32 = view::PAGE_PAD;
 /// The key of the hours row's scale, whose width every lane's track has.
 pub const SCALE: &str = "scale";
 const HOUR_MS: i64 = 3_600_000;
@@ -245,8 +245,8 @@ fn header(s: &Desk, p: &Pal) -> El {
     let zoom = view::segments(
         "zoom",
         vec![
-            view::segment("zoom-fit".into(), "Fit", s.fit, p).on_press(|s: &mut Desk| s.fit = true),
-            view::segment("zoom-day".into(), "24 h", !s.fit, p).on_press(|s: &mut Desk| s.fit = false),
+            view::choice("zoom-fit".into(), "Fit", s.fit, p).on_press(|s: &mut Desk| s.fit = true),
+            view::choice("zoom-day".into(), "24 h", !s.fit, p).on_press(|s: &mut Desk| s.fit = false),
         ],
         p.panel,
     );
@@ -254,7 +254,7 @@ fn header(s: &Desk, p: &Pal) -> El {
         .key("lanes-header")
         .w_full()
         .h(HEADER)
-        .pl(14.0)
+        .pl(view::PAGE_PAD)
         .pr(RIGHT)
         .gap(12.0)
         .center_y()
@@ -293,7 +293,7 @@ pub fn lanes(s: &Desk, cx: &Cx<Desk>, p: &Pal, max_h: f32) -> El {
         Some(parts) => lanes_of(s, parts, cx, p, max_h),
         None => {
             let note = format!("computing the day of {}…", local_time(s.browser.day_noon(), "%Y-%m-%d"));
-            frame(s, row().h(3.0 * LANE).px(16.0).center_y().child(text(note).key("lanes-note").font(pal::BODY).ink(p.ink2)), p)
+            frame(s, row().h(3.0 * LANE).px(view::PAGE_PAD).center_y().child(text(note).key("lanes-note").font(pal::BODY).ink(p.ink2)), p)
         }
     };
     masks.over(lanes, p.ink2)
@@ -310,7 +310,9 @@ pub fn lanes_of(s: &Desk, parts: &DayParts, cx: &Cx<Desk>, p: &Pal, max_h: f32) 
     let b = &s.browser;
     let frame = |body: El| frame(s, body, p);
     let Some((_, lanes)) = &parts.strip else {
-        return frame(row().h(3.0 * LANE).px(16.0).center_y().child(text("nobody typed in a session this day").key("lanes-note").font(pal::BODY).ink(p.ink2)));
+        return frame(
+            row().h(3.0 * LANE).px(view::PAGE_PAD).center_y().child(text("nobody typed in a session this day").key("lanes-note").font(pal::BODY).ink(p.ink2)),
+        );
     };
     let width = cx.layout_size(SCALE).map_or(1000.0, |sz| sz[0]).max(120.0);
     let now = now_ms();
@@ -351,8 +353,9 @@ pub fn lanes_of(s: &Desk, parts: &DayParts, cx: &Cx<Desk>, p: &Pal, max_h: f32) 
         row().key("lanes-more").w_full().h(MORE_H).pl(LABEL_WIDTH + 14.0).center_y().child(text(line).font(pal::SMALL).ink(p.ink3).single_line())
     }));
     let pointer = s.pointer.as_ref().map(|ptr| pointer_text(lanes, &lives, range, ptr, width)).unwrap_or_default();
-    // Under the tracks when they leave room; from the window's edge in a narrow one.
-    let lead = if width >= 900.0 { LABEL_WIDTH + 14.0 } else { 14.0 };
+    // From the plot's left edge where the legend fits beside the labels' column, else from the
+    // page margin, under the lane names: never between the two.
+    let lead = if width >= 900.0 { LABEL_WIDTH } else { view::PAGE_PAD };
     frame(col().w_full().pb(8.0).child(scroller).child(legend(pointer, lead, p)))
 }
 
@@ -477,7 +480,14 @@ fn ruler(lanes: &StripLanes, g: &Grid, keys: bool, p: &Pal) -> El {
         let x = g.range.x(h, g.width);
         // The now label covers the hours next to it.
         if hour % every == 0 && now_x.is_none_or(|n| (x - n).abs() > 40.0) {
-            scale = scale.child(text(format!("{hour:02}:00")).key(format!("hour-{hour}")).font(pal::HOURS).ink(p.ink3).single_line().absolute(x - 14.0, 7.0));
+            scale = scale.child(
+                text(format!("{hour:02}:00"))
+                    .key(format!("hour-{hour}"))
+                    .font(pal::HOURS)
+                    .ink(p.ink3)
+                    .single_line()
+                    .absolute((x - 14.0).min(g.width + RIGHT - 30.0), 7.0),
+            );
         }
     }
     if let Some(now) = g.now {
@@ -501,7 +511,7 @@ fn ruler(lanes: &StripLanes, g: &Grid, keys: bool, p: &Pal) -> El {
         .fill(p.track)
         .sticky_top(0.0)
         .child(
-            row().w(LABEL_WIDTH).h(RULER).px(14.0).center_y().child(
+            row().w(LABEL_WIDTH).h(RULER).px(view::PAGE_PAD).center_y().child(
                 text("Lanes, most actions first")
                     .key("lanes-title")
                     .font(if keys { pal::SMALL_STRONG } else { pal::SMALL })
@@ -513,7 +523,7 @@ fn ruler(lanes: &StripLanes, g: &Grid, keys: bool, p: &Pal) -> El {
 }
 
 fn label(head: String, rest: String, agent: Option<Color>, p: &Pal) -> El {
-    let mut l = row().w(LABEL_WIDTH).h(LANE).pl(14.0).pr(10.0).gap(7.0).center_y();
+    let mut l = row().w(LABEL_WIDTH).h(LANE).pl(view::PAGE_PAD).pr(10.0).gap(7.0).center_y();
     if let Some(c) = agent {
         l = l.child(dot(c, 7.0));
     }
@@ -658,11 +668,11 @@ fn session_lane(
         });
     if is_selected {
         // The selected lane: a light inset band under its marks, so the waits still show through,
-        // with an accent bar at its label, ringed while the lanes have the keyboard.
-        let band = el().key("lane-band").pin(Some(3.0), Some(1.0), Some(3.0), Some(1.0)).radius(R_ROW).fill(p.sel.alpha(p.sel.a * 0.6));
-        lane_row = lane_row
-            .child(overlay::ring_at(band, keys, 0.0, p))
-            .child(el().key("lane-mark").absolute(5.0, 6.0).w(3.0).h(LANE - 12.0).radius(1.5).fill(p.accent));
+        // ringed while the lanes have the keyboard; half the page margin inside the window's
+        // edges, so that it holds the label and the track and touches neither edge.
+        let inset = view::PAGE_PAD / 2.0;
+        let band = el().key("lane-band").pin(Some(inset), Some(1.0), Some(inset), Some(1.0)).radius(R_ROW).fill(p.sel.alpha(p.sel.a * 0.6));
+        lane_row = lane_row.child(overlay::ring_at(band, keys, 0.0, p));
     } else {
         lane_row = lane_row.hover(p.hover);
     }

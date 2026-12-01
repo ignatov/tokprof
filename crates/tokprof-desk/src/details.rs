@@ -11,10 +11,11 @@ use rune::{Color, Cx, El, Key as RuneKey, KeyEvent, ScrollSpec, Span, Tx, col, e
 
 use crate::masked::Ink;
 use crate::masked::{rich, text};
+use crate::view::count;
 use tokprof_browse::browser::now_ms;
 use tokprof_core::calendar::{SessionKey, Spend, day_bounds, spend_between};
 use tokprof_core::daystore::Entry;
-use tokprof_core::fmt::{count, local_time, usd};
+use tokprof_core::fmt::{local_time, usd};
 use tokprof_core::rhythm;
 
 use crate::overlay::{self, R_GROUP, R_ROW, R_TILE};
@@ -28,7 +29,7 @@ pub const TOP: usize = 5;
 /// Under this window width the cards go three in a row.
 pub const WIDE: f32 = 1200.0;
 /// The padding of the pane, the gap between the cards, and the height of a row of a list.
-const PAD: f32 = 18.0;
+const PAD: f32 = crate::view::PAGE_PAD;
 const GAP: f32 = 10.0;
 const ROW_H: f32 = 26.0;
 
@@ -203,12 +204,12 @@ pub fn lines(s: &Desk) -> Vec<Line> {
     let b = &s.browser;
     let mut out = Vec::new();
     if let Some(Ok(spend)) = day_spend(s) {
-        for ((_, main), _) in spend.day.sessions.iter().take(TOP) {
+        for ((_, main), _) in spend.day.sessions.iter().filter(|x| kept(s, &x.0.1)).take(TOP) {
             out.push(Line { kind: Kind::Top, session: b.row_of(main).map(|r| b.session(r).to_string()) });
         }
     }
     if let Some(parts) = b.day_parts() {
-        for c in &parts.returns {
+        for c in parts.returns.iter().filter(|c| kept(s, &c.session)) {
             out.push(Line { kind: Kind::Return, session: b.row_of(&c.session).map(|r| b.session(r).to_string()) });
         }
     }
@@ -218,6 +219,31 @@ pub fn lines(s: &Desk) -> Vec<Line> {
         }
     }
     out
+}
+
+/// Whether the summary's lists show a session: all of them without a filter, else the ones it
+/// keeps, as the lanes do.
+fn kept(s: &Desk, session: &str) -> bool {
+    s.browser.filter().is_empty() || s.browser.row_of(session).is_some()
+}
+
+/// The row under a list's rows that says how many sessions of the day the filter leaves out.
+fn left_out(key: &'static str, n: usize, p: &Pal) -> Option<El> {
+    (n > 0).then(|| {
+        let t =
+            if n == 1 { "1 session of this day does not match the filter".to_string() } else { format!("{n} sessions of this day do not match the filter") };
+        row().key(key).w_full().h(ROW_H).px(8.0).center_y().child(text(t).key("left-out").font(pal::SMALL).ink(p.ink3).single_line().truncate().min_w(0.0))
+    })
+}
+
+/// The heads of a list's number columns, right-aligned over them inside its group: each a title
+/// and the width of the room it ends over, from the right, after the rest of the row.
+fn col_heads(heads: &[(&str, f32)], p: &Pal) -> El {
+    let mut r = row().key("list-heads").w_full().h(16.0).px(8.0).gap(8.0).center_y().child(spacer().grow(1.0));
+    for &(t, w) in heads {
+        r = r.child(row().w(w).justify_end().child(text(t.to_string()).font(pal::SMALL).ink(p.ink3).single_line()));
+    }
+    r
 }
 
 /// Whether Day shows the day summary.
@@ -262,6 +288,8 @@ pub fn summary(s: &Desk, cx: &Cx<Desk>, p: &Pal) -> El {
     let b = &s.browser;
     let keys = has_keys(s);
     let width = view::window_size(s, cx).0;
+    // The hint names the lanes; a day without one has none to click.
+    let has_lanes = b.day_parts().and_then(|parts| parts.strip.as_ref()).is_some_and(|(_, l)| !l.lanes.is_empty());
     let head = row()
         .key("day-head")
         .w_full()
@@ -272,7 +300,7 @@ pub fn summary(s: &Desk, cx: &Cx<Desk>, p: &Pal) -> El {
         .child(text("The day").key("day-title").font(pal::HEAD).ink(if keys { p.accent } else { p.ink }).single_line())
         .child(text(local_time(b.day_noon(), "%A, %-d %B")).key("day-date").font(pal::BODY).ink(p.ink2).single_line())
         .child(spacer().grow(1.0))
-        .child(
+        .children(has_lanes.then(|| {
             text("Click a lane, or press ↓ in the lanes, to see a session")
                 .key("day-hint")
                 .font(pal::SMALL)
@@ -280,8 +308,8 @@ pub fn summary(s: &Desk, cx: &Cx<Desk>, p: &Pal) -> El {
                 .single_line()
                 .truncate()
                 .shrink()
-                .min_w(0.0),
-        );
+                .min_w(0.0)
+        }));
     let masks = crate::masked::layer("day-body");
     let body = match b.day_parts() {
         Some(parts) => {
@@ -468,7 +496,7 @@ fn line_row(key: String, n: usize, session: Option<String>, ring: Option<usize>,
 
 /// A session as a row names it: its agent's dot, its project's last part in the ink and its title,
 /// or the store's project and the id when the list does not hold it.
-fn who(s: &Desk, session: Option<&str>, project: Option<&str>, id: &str, p: &Pal) -> Vec<El> {
+fn who(s: &Desk, session: Option<&str>, project: Option<&str>, title: bool, p: &Pal) -> Vec<El> {
     let b = &s.browser;
     let (color, head, rest) = match session.and_then(|id| b.row_of(id)) {
         Some(r) => {
@@ -476,16 +504,19 @@ fn who(s: &Desk, session: Option<&str>, project: Option<&str>, id: &str, p: &Pal
             let head = c.project.rsplit(['/', '\\']).next().unwrap_or(c.project).to_string();
             (p.agents[c.agent_place % p.agents.len()], head, c.title.unwrap_or(c.project).to_string())
         }
+        // A session the list does not hold: its project, and no id in place of a title.
         None => {
             let project = project.unwrap_or("");
-            (p.ink3, project.rsplit(['/', '\\']).next().unwrap_or(project).to_string(), id.chars().take(8).collect())
+            (p.ink3, project.rsplit(['/', '\\']).next().unwrap_or(project).to_string(), "not in the list".to_string())
         }
     };
-    vec![
-        dot(color, 7.0).key("agent"),
-        text(head).key("project").font(pal::STRONG).ink(p.ink).single_line().truncate().max_w(140.0),
-        text(rest).key("title").font(pal::BODY).ink(p.ink2).single_line().truncate().grow(1.0).shrink().min_w(0.0),
-    ]
+    let mut out = vec![dot(color, 7.0).key("agent"), text(head).key("project").font(pal::STRONG).ink(p.ink).single_line().truncate().max_w(140.0)];
+    out.push(if title {
+        text(rest).key("title").font(pal::BODY).ink(p.ink2).single_line().truncate().grow(1.0).shrink().min_w(0.0)
+    } else {
+        spacer().grow(1.0)
+    });
+    out
 }
 
 /// `Top sessions of the day`: the 5 with the most spend that day, a bar as long as each one's
@@ -493,7 +524,7 @@ fn who(s: &Desk, session: Option<&str>, project: Option<&str>, id: &str, p: &Pal
 fn top_box(s: &Desk, spend: Option<&Result<Arc<DaySpend>, String>>, first: usize, ring: Option<usize>, w: f32, p: &Pal) -> El {
     let b = &s.browser;
     let now = now_ms();
-    let aside = Some("spend that day · next request");
+    let aside = None;
     let d = match spend {
         Some(Ok(d)) => d,
         Some(Err(e)) => {
@@ -507,20 +538,30 @@ fn top_box(s: &Desk, spend: Option<&Result<Arc<DaySpend>, String>>, first: usize
         }
         None => return section("day-top", "Top sessions of the day", aside, Vec::new(), p),
     };
-    let sessions = &d.day.sessions;
+    let all = &d.day.sessions;
+    let sessions: Vec<_> = all.iter().filter(|x| kept(s, &x.0.1)).collect();
+    let hidden = all.len() - sessions.len();
     if sessions.is_empty() {
         return section(
             "day-top",
             "Top sessions of the day",
             aside,
-            vec![text("No spend this day.").key("top-none").font(pal::BODY).ink(p.ink2).padding(8.0)],
+            std::iter::once(
+                text(if hidden > 0 { "No session of this day matches the filter." } else { "No spend this day." })
+                    .key("top-none")
+                    .font(pal::BODY)
+                    .ink(p.ink2)
+                    .padding(8.0),
+            )
+            .chain(left_out("top-left-out", hidden, p))
+            .collect(),
             p,
         );
     }
     let max = sessions[0].1.max(1e-9);
     let bar_w = if w >= 640.0 { 140.0 } else { 60.0 };
-    let mut rows = Vec::new();
-    for (i, ((agent, main), v)) in sessions.iter().take(TOP).enumerate() {
+    let mut rows = vec![col_heads(&[("spend that day", bar_w + 8.0 + 64.0), ("next request", 72.0)], p)];
+    for (i, ((agent, main), v)) in sessions.iter().copied().take(TOP).enumerate() {
         let row_of = b.row_of(main);
         let id = row_of.map(|r| b.session(r).to_string());
         let project = d.projects.get(&(agent.clone(), main.clone())).map(String::as_str);
@@ -530,7 +571,7 @@ fn top_box(s: &Desk, spend: Option<&Result<Arc<DaySpend>, String>>, first: usize
         };
         rows.push(
             line_row(format!("top-{i}"), first + i, id.clone(), ring, p)
-                .children(who(s, id.as_deref(), project, main, p))
+                .children(who(s, id.as_deref(), project, true, p))
                 .child(overlay::meter(v / max, p.read, p, 6.0).key("top-bar").w(bar_w).min_w(bar_w).grow(0.0))
                 .child(row().w(64.0).justify_end().child(text(usd(*v)).key("top-spend").font(pal::STRONG_NUM).ink(p.ink).single_line()))
                 .child(row().w(72.0).justify_end().child(next)),
@@ -553,6 +594,7 @@ fn top_box(s: &Desk, spend: Option<&Result<Arc<DaySpend>, String>>, first: usize
                 .child(el().w(72.0)),
         );
     }
+    rows.extend(left_out("top-left-out", hidden, p));
     section("day-top", "Top sessions of the day", aside, rows, p)
 }
 
@@ -560,31 +602,44 @@ fn top_box(s: &Desk, spend: Option<&Result<Arc<DaySpend>, String>>, first: usize
 /// request's cost and its avoidable dollars.
 fn returns_box(s: &Desk, parts: &tokprof_browse::render_rhythm::DayParts, first: usize, ring: Option<usize>, w: f32, p: &Pal) -> El {
     let b = &s.browser;
-    let aside = Some("first request · avoidable");
-    if parts.returns.is_empty() {
+    let aside = None;
+    let returns: Vec<_> = parts.returns.iter().filter(|c| kept(s, &c.session)).collect();
+    let hidden = parts.returns.len() - returns.len();
+    if returns.is_empty() {
         return section(
             "day-returns",
             "Cold returns of the day",
             aside,
-            vec![text("No cold returns.").key("returns-none").font(pal::BODY).ink(p.ink2).padding(8.0)],
+            std::iter::once(
+                text(if hidden > 0 { "No cold return of a session the filter keeps." } else { "No cold returns." })
+                    .key("returns-none")
+                    .font(pal::BODY)
+                    .ink(p.ink2)
+                    .padding(8.0),
+            )
+            .chain(left_out("returns-left-out", hidden, p))
+            .collect(),
             p,
         );
     }
     let after_w = if w >= 420.0 { 80.0 } else { 64.0 };
-    let rows = parts
-        .returns
-        .iter()
+    // In a narrow window the project names the session; the title's room goes to the pause.
+    let titles = s.window.0 <= 0.0 || s.window.0 >= 1200.0;
+    let heads = col_heads(&[("first request", 52.0), ("avoidable", 52.0)], p);
+    let rows = returns
+        .into_iter()
         .enumerate()
         .map(|(i, c)| {
             let id = b.row_of(&c.session).map(|r| b.session(r).to_string());
             line_row(format!("return-{i}"), first + i, id.clone(), ring, p)
                 .child(text(local_time(c.ts_ms, "%H:%M")).key("return-time").font(pal::STRONG_NUM).ink(p.ink).single_line().w(38.0))
-                .children(who(s, id.as_deref(), None, &c.session, p))
+                .children(who(s, id.as_deref(), None, titles, p))
                 .child(text(format!("after {}", rhythm::duration(c.pause_ms))).key("return-pause").font(pal::SMALL).ink(p.ink3).single_line().w(after_w))
                 .child(row().w(52.0).justify_end().child(text(usd(c.usd)).key("return-cost").font(pal::BODY_NUM).ink(p.ink).single_line()))
                 .child(row().w(52.0).justify_end().child(text(usd(c.premium_usd)).key("return-avoidable").font(pal::STRONG_NUM).ink(p.cold).single_line()))
         })
-        .collect();
+        .collect::<Vec<_>>();
+    let rows = std::iter::once(heads).chain(rows).chain(left_out("returns-left-out", hidden, p)).collect();
     section("day-returns", "Cold returns of the day", aside, rows, p)
 }
 
@@ -616,7 +671,7 @@ fn waiting_box(s: &Desk, first: usize, ring: Option<usize>, p: &Pal) -> El {
         .enumerate()
         .map(|(i, (r, since))| {
             let id = b.session(r).to_string();
-            line_row(format!("waiting-{i}"), first + i, Some(id.clone()), ring, p).children(who(s, Some(&id), None, &id, p)).child(
+            line_row(format!("waiting-{i}"), first + i, Some(id.clone()), ring, p).children(who(s, Some(&id), None, true, p)).child(
                 text(format!("since {}, {}", local_time(since, "%H:%M"), wait_text(now - since)))
                     .key("waiting-since")
                     .font(pal::SMALL_NUM)

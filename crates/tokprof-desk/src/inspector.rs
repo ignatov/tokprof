@@ -6,11 +6,12 @@ use rune::{Color, Cx, El, ScrollSpec, Tx, col, el, row, spacer};
 
 use crate::masked::Ink;
 use crate::masked::text;
+use crate::view::count;
 use tokprof_browse::browser::{Pane, now_ms};
 use tokprof_core::advice::{Topic, Way};
 use tokprof_core::analysis::Component;
 use tokprof_core::busy;
-use tokprof_core::fmt::{count, human_duration, local_time, tokens, usd};
+use tokprof_core::fmt::{human_duration, local_time, tokens, usd};
 use tokprof_core::model::BlockKind;
 use tokprof_core::profile::Values;
 use tokprof_core::report::Spend;
@@ -197,15 +198,13 @@ pub fn inspector(s: &Desk, cx: &Cx<Desk>, p: &Pal) -> El {
     // Under the lanes, `‹ The day` before the tabs goes back to the day summary.
     let back = (!s.browser.zoomed()).then(|| back_button(p));
     let (pad, digits) = tab_fit(pane_w - if back.is_some() { BACK_W + 8.0 } else { 0.0 });
-    let tabs = row().key("tabs").w_full().h(view::HEAD_H).px(10.0).gap(1.0).center_y().children(back.map(|b| b.mr(8.0))).children(
+    let tabs = row().key("tabs").w_full().h(view::HEAD_H).px(view::PAGE_PAD).gap(1.0).center_y().children(back.map(|b| b.mr(8.0))).children(
         Tab::ALL.into_iter().enumerate().map(|(i, t)| {
             let on = s.tab == t;
             let tab = row()
                 .key(format!("tab-{}", t.name()))
                 .h(28.0)
-                // Where the digits fit, a tab keeps their room without the keyboard too, around its
-                // name, so that the tabs stay where they are when the keyboard comes and goes.
-                .px(if digits && !keyboard(s) { pad + (DIGIT_W + 5.0) / 2.0 } else { pad })
+                .px(pad)
                 .gap(5.0)
                 .center_y()
                 .radius(PILL)
@@ -219,7 +218,12 @@ pub fn inspector(s: &Desk, cx: &Cx<Desk>, p: &Pal) -> El {
                     s.pane = crate::Focus::Inspector;
                 })
                 .child(text(t.name()).font(pal::HEAD).ink(if on { if keyboard(s) { p.accent } else { p.ink } } else { p.ink2 }).single_line())
-                .children((digits && keyboard(s)).then(|| overlay::keycap_on(&((i + 1) % 10).to_string(), p.panel, p).key("tab-digit")));
+                // Where the digits fit, each tab keeps its keycap's room: the keycap shows with the
+                // keyboard and is not drawn without it, so that no tab moves on Tab.
+                .children(digits.then(|| {
+                    let cap = overlay::keycap_on(&((i + 1) % 10).to_string(), p.panel, p);
+                    if keyboard(s) { cap.key("tab-digit") } else { cap.key("tab-digit-room").opacity(0.0) }
+                }));
             overlay::ring(tab, on && ring_tab, p)
         }),
     );
@@ -232,8 +236,8 @@ pub fn inspector(s: &Desk, cx: &Cx<Desk>, p: &Pal) -> El {
         .scroll(ScrollSpec { stick_bottom: false })
         .on_scroll_offset(move |at| offset.set(at.offset[1]))
         .on_layout(|s: &mut Desk, r| s.pane_height = r[3])
-        .child(masks.over(col().key("pane-body").w_full().px(18.0).pt(14.0).pb(26.0).gap(14.0).children(body), p.ink2));
-    let pinned = pinned.map(|t| col().key("pinned").w_full().px(18.0).pt(14.0).child(t));
+        .child(masks.over(col().key("pane-body").w_full().px(view::PAGE_PAD).pt(14.0).pb(26.0).gap(14.0).children(body), p.ink2));
+    let pinned = pinned.map(|t| col().key("pinned").w_full().px(view::PAGE_PAD).pt(14.0).child(t));
     around.over(
         col().key("inspector").grow(1.0).h_full().min_w(0.0).min_h(0.0).child(tabs).child(el().w_full().h(1.0).fill(p.line)).children(pinned).child(pane),
         p.ink2,
@@ -351,12 +355,23 @@ pub fn fitting(cols: &[(f32, &str)], drop: &[&str], room: f32) -> Vec<bool> {
     keep
 }
 
+/// The room inside a table row's ends: the cursor's ring, a point outside the row, stands 8
+/// points from its text at both sides.
+const ROW_PAD: f32 = 7.0;
+
 /// The least width of a table's text column.
 const TEXT_MIN: f32 = 120.0;
 
 thread_local! {
     /// The width a card's content has in the inspector, as it was last laid out.
     static ROOM: std::cell::Cell<f32> = const { std::cell::Cell::new(f32::MAX) };
+}
+
+/// The width of a table's column that takes `share` of the card's content, at least `least`:
+/// for a column whose text is cut while the rest of the row has room.
+fn share_w(share: f32, least: f32) -> f32 {
+    let room = ROOM.get();
+    if room < f32::MAX { (room * share).max(least) } else { least }
 }
 
 /// A table whose columns named in `drop` are left out, first to last, when the card is too narrow.
@@ -366,7 +381,7 @@ pub(crate) fn table_dropping(cols: &[Column], rows: Vec<Vec<(String, Option<Colo
 
 /// The same, with what a double click on a row does.
 pub(crate) fn table_open(cols: &[Column], rows: Vec<Vec<(String, Option<Color>)>>, drop: &[&str], open: Option<Open>, p: &Pal) -> El {
-    let keep = fitting(&cols.iter().map(|c| (c.1, c.0)).collect::<Vec<_>>(), drop, ROOM.get());
+    let keep = fitting(&cols.iter().map(|c| (c.1, c.0)).collect::<Vec<_>>(), drop, ROOM.get() - 2.0 * ROW_PAD);
     let cols: Vec<&Column> = cols.iter().zip(&keep).filter(|(_, k)| **k).map(|(c, _)| c).collect();
     let rows: Vec<Vec<(String, Option<Color>)>> = rows.into_iter().map(|r| r.into_iter().zip(&keep).filter(|(_, k)| **k).map(|(c, _)| c).collect()).collect();
     let cell = |t: String, c: &Column, color: Color, font| {
@@ -380,10 +395,10 @@ pub(crate) fn table_open(cols: &[Column], rows: Vec<Vec<(String, Option<Color>)>
             (w, false) => row().w(w).child(t),
         }
     };
-    let head = row().w_full().h(22.0).gap(12.0).center_y().children(cols.iter().map(|c| cell(c.0.to_string(), c, p.ink2, pal::SMALL_STRONG)));
+    let head = row().w_full().h(22.0).px(ROW_PAD).gap(12.0).center_y().children(cols.iter().map(|c| cell(c.0.to_string(), c, p.ink2, pal::SMALL_STRONG)));
     let mut out = col().w_full().child(head).child(el().w_full().h(1.0).fill(p.line));
     for r in rows {
-        let line = row().w_full().h(24.0).gap(12.0).center_y().children(r.into_iter().zip(cols.iter().copied()).map(|((t, color), c)| {
+        let line = row().w_full().h(24.0).px(ROW_PAD).gap(12.0).center_y().children(r.into_iter().zip(cols.iter().copied()).map(|((t, color), c)| {
             let font = if c.2 { pal::BODY_NUM } else { pal::BODY };
             cell(t, c, color.unwrap_or(p.ink), font)
         }));
@@ -491,7 +506,7 @@ fn header(s: &Desk, x: &XRay, p: &Pal) -> El {
         what += &format!(" in {}, {} of work", count(r.turns as u64, "turn", "turns"), duration(r.work_ms));
     }
     if let Some((a, b)) = x.span_ms {
-        what = format!("{} to {}, {}; {what}", local_time(a, "%m-%d %H:%M"), local_time(b, "%H:%M"), human_duration((b - a) as f64 / 1000.0));
+        what = format!("{}, {}; {what}", view::span_text(a, b), human_duration((b - a) as f64 / 1000.0));
     }
     let title = x.title.clone().unwrap_or_else(|| "Untitled session".to_string());
     let mut lines = col()
@@ -612,6 +627,12 @@ pub fn axis_times(marks: Vec<(f32, String, &'static str)>, now_at: f32, p: &Pal)
     out
 }
 
+/// A time under an axis that ends at `now`: `12:31` on now's day, `21 Nov 12:31` on another, so
+/// that a session of days says when it began.
+pub fn axis_time(ts: i64, now: i64) -> String {
+    if local_time(ts, "%Y-%m-%d") == local_time(now, "%Y-%m-%d") { local_time(ts, "%H:%M") } else { local_time(ts, view::DATE_TIME) }
+}
+
 /// About how wide now's label is, in points.
 pub fn now_w(now: i64, last: i64) -> f32 {
     let (time, what) = now_label(now, last);
@@ -704,14 +725,13 @@ fn request_track(s: &Desk, x: &XRay, cx: &Cx<Desk>, p: &Pal, tall: f32) -> Optio
         }
     }
     // The times under the axis, each where there is room.
-    let mut marks: Vec<(f32, String, &'static str)> =
-        vec![(xs(first), local_time(first, "%H:%M"), "start"), (xs(last), local_time(last, "%H:%M"), "last request")];
-    marks.push((xs(cold_at), local_time(cold_at, "%H:%M"), if cold { "cache cold" } else { "cold then" }));
+    let mut marks: Vec<(f32, String, &'static str)> = vec![(xs(first), axis_time(first, now), "start"), (xs(last), axis_time(last, now), "last request")];
+    marks.push((xs(cold_at), axis_time(cold_at, now), if cold { "cache cold" } else { "cold then" }));
     // The cache's band along the axis, and the times under it.
     let mut axis_row = el().w_full().h(30.0 + BAND_H).child(cache_band(&axis, width, p).absolute(0.0, 0.0));
     axis_row = axis_row.children(axis_times(marks, width - now_w(now, last), p));
     axis_row = axis_row.child(now_el(now, last, width, p));
-    let since = format!("{} to now", local_time(first, "%H:%M"));
+    let since = format!("{} to now", axis_time(first, now));
     let body = col().w_full().child(track).child(el().w_full().h(1.0).fill(p.line)).child(axis_row);
     Some(boxed("requests-track", "Requests and the cache", Some(since), body, p))
 }
@@ -861,8 +881,8 @@ fn summary(s: &Desk, x: &XRay, cx: &Cx<Desk>, p: &Pal) -> Vec<El> {
             .key("summary-boxes")
             .w_full()
             .gap(12.0)
-            .items_stretch()
-            .children([next_box(s, x, p), ways_box(x, p), spend_box(x, p)].map(|b| col().grow(1.0).min_w(0.0).child(b.grow(1.0)))),
+            .items_start()
+            .children([next_box(s, x, p), ways_box(x, p), spend_box(x, p)].map(|b| col().grow(1.0).min_w(0.0).child(b))),
     );
     out.extend(tips(x, p));
     out
@@ -921,7 +941,7 @@ fn narrow_header(s: &Desk, x: &XRay, p: &Pal) -> El {
     }
     let mut what = count(x.requests, "request", "requests");
     if let Some((a, b)) = x.span_ms {
-        what = format!("{} to {}, {}; {what}", local_time(a, "%m-%d %H:%M"), local_time(b, "%H:%M"), human_duration((b - a) as f64 / 1000.0));
+        what = format!("{}, {}; {what}", view::span_text(a, b), human_duration((b - a) as f64 / 1000.0));
     }
     lines.child(text(what).key("what").w_full().wrap().font(pal::BODY).ink(p.ink2).selectable(true))
 }
@@ -960,7 +980,7 @@ fn work(x: &XRay, p: &Pal) -> Vec<El> {
     let origins = x.work.origins();
     let total: f64 = origins.iter().map(|(_, s)| key(s)).sum();
     let rows: Vec<_> = origins.iter().map(|(o, s)| (o.to_string(), key(s) / total.max(1e-9), spend_amount(x, s), String::new())).collect();
-    out.push(boxed("origins", "By origin", Some("the kind of work each request was part of".into()), bar_rows(&rows, p.work, p), p));
+    out.push(boxed("origins", "By origin", Some("the kind of work each request was part of".into()), bar_rows(&rows, p.bars, p), p));
     let tasks = x.work.tasks();
     if tasks.len() > 1 {
         let rows = tasks.iter().take(12).map(|(t, o, s)| vec![plain(spend_amount(x, s)), plain(t.to_string()), (o.to_string(), Some(p.ink2))]).collect();
@@ -975,7 +995,7 @@ fn work(x: &XRay, p: &Pal) -> Vec<El> {
     let activities = x.work.activities();
     let total: f64 = activities.iter().map(|(_, t)| key(&t.spend)).sum();
     let rows: Vec<_> = activities.iter().map(|(a, t)| (a.to_string(), key(&t.spend) / total.max(1e-9), spend_amount(x, &t.spend), String::new())).collect();
-    out.push(boxed("activities", "By activity", Some("what the agent was doing before each request".into()), bar_rows(&rows, p.write, p), p));
+    out.push(boxed("activities", "By activity", Some("what the agent was doing before each request".into()), bar_rows(&rows, p.bars, p), p));
     out
 }
 
@@ -998,7 +1018,7 @@ fn waits(x: &XRay, p: &Pal) -> Vec<El> {
             (kind.to_string(), ms as f64 / total as f64, duration(ms), note)
         })
         .collect();
-    let mut body = col().w_full().gap(10.0).child(bar_rows(&rows, p.message, p));
+    let mut body = col().w_full().gap(10.0).child(bar_rows(&rows, p.bars, p));
     let slow = match (b.slow, b.longest) {
         (0, _) | (_, None) => "No request took a minute or more.".to_string(),
         (n, Some((ms, output))) => format!(
@@ -1011,7 +1031,7 @@ fn waits(x: &XRay, p: &Pal) -> Vec<El> {
     };
     body = body.child(note(slow, p));
     if !b.waits.is_empty() {
-        let waits: Vec<String> = b.waits.iter().map(|w| format!("{} for {} at {}", duration(w.ms), w.kind, local_time(w.start_ms, "%m-%d %H:%M"))).collect();
+        let waits: Vec<String> = b.waits.iter().map(|w| format!("{} for {} at {}", duration(w.ms), w.kind, local_time(w.start_ms, view::DATE_TIME))).collect();
         body = body.child(note(format!("Longest waits: {}.", waits.join(", ")), p));
     }
     vec![boxed("waits", "Waits", Some(format!("busy {}: what the agent waited on in its turns", duration(total))), body, p)]
@@ -1040,7 +1060,7 @@ fn prompts(x: &XRay, p: &Pal) -> Vec<El> {
         Column("cost", 70.0, true),
         Column("requests", 64.0, true),
         Column("you typed", 0.0, false),
-        Column("it paid for", 260.0, false),
+        Column("it paid for", share_w(0.4, 260.0), false),
     ];
     vec![boxed("prompts", "Prompts", Some("what each message you typed cost, subagents included".into()), table_dropping(&cols, rows, &["it paid for"], p), p)]
 }
@@ -1053,7 +1073,7 @@ fn context(x: &XRay, p: &Pal) -> Vec<El> {
             out.push(boxed("held", "In context", Some(aside), note(format!("{} logs do not show what the prompt holds yet.", x.agent.name()), p), p));
         } else {
             let rows: Vec<_> = c.by_kind.iter().map(|(k, t)| (k.name().to_string(), t / c.total_tokens.max(1e-9), tokens(*t), String::new())).collect();
-            let mut body = col().w_full().gap(10.0).child(bar_rows(&rows, p.neutral, p));
+            let mut body = col().w_full().gap(10.0).child(bar_rows(&rows, p.bars, p));
             if !c.largest.is_empty() {
                 let rows = c
                     .largest
@@ -1137,20 +1157,21 @@ fn cache(x: &XRay, p: &Pal) -> Vec<El> {
         .map(|m| {
             let cause = if m.detail.is_empty() { m.cause.name().to_string() } else { format!("{}: {}", m.cause.name(), m.detail) };
             vec![
-                plain(local_time(m.ts_ms, "%m-%d %H:%M")),
+                plain(local_time(m.ts_ms, view::DATE_TIME)),
                 plain(cause),
-                plain(tokens(m.rewritten as f64)),
-                plain(m.premium_usd.map_or("-".to_string(), usd)),
+                // The chain beside the cause, which it explains, with room for a subagent's name.
                 (m.chain.clone(), Some(p.ink2)),
+                plain(tokens(m.rewritten as f64)),
+                plain(m.premium_usd.map_or("—".to_string(), usd)),
             ]
         })
         .collect();
     let cols = [
         Column("when", 90.0, false),
         Column("cause", 0.0, false),
+        Column("chain", share_w(0.35, 120.0), false),
         Column("re-processed", 90.0, true),
         Column("avoidable", 80.0, true),
-        Column("chain", 120.0, false),
     ];
     let color = if misses.is_empty() { p.ink } else { p.cold };
     let body = col().w_full().gap(8.0).child(text(head).w_full().wrap().font(pal::STRONG).ink(color).selectable(true)).child(table_dropping(

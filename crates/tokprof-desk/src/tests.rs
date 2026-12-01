@@ -220,7 +220,8 @@ fn the_inspector_shows_the_numbers_of_tokprof_scan() {
     let shown = texts(&rt);
     for row in cells.rows.iter().skip(1) {
         for cell in row.iter().filter(|c| !c.is_empty()) {
-            assert!(shown.contains(cell), "{cell} of {row:?} on the screen");
+            let cell = crate::tools_tab::cell_text(cell);
+            assert!(shown.contains(&cell), "{cell} of {row:?} on the screen");
         }
     }
     // The prompts tab, each typed message with its cost.
@@ -1354,7 +1355,7 @@ fn the_flame_tab_draws_the_stacks_tokprof_flame_writes() {
     }
     let hidden = flame::layout(&tree, 0, graph[2]).1;
     assert_eq!(text_in(&rt, "flame-info", "flame-hidden"), flame::hidden_note(hidden));
-    assert_eq!(text_in(&rt, "flame-info", "flame-line"), flame::describe(&tree, 0, 0), "the line names the cursor's frame");
+    assert_eq!(text_in(&rt, "flame-info", "flame-line"), "", "on the root alone the line would repeat the crumb");
     // The pointer on a frame names it in the line, instead of the cursor's.
     let main = tree.nodes[0].children[0];
     let (mx, my) = rt.find(&format!("frame-{main}")).unwrap();
@@ -1363,7 +1364,7 @@ fn the_flame_tab_draws_the_stacks_tokprof_flame_writes() {
     assert_eq!(text_in(&rt, "flame-info", "flame-line"), flame::describe(&tree, 0, main));
     rt.pointer_move(1.0, 1.0);
     settle(&mut rt);
-    assert_eq!(text_in(&rt, "flame-info", "flame-line"), flame::describe(&tree, 0, 0), "and the cursor's again once it leaves");
+    assert_eq!(text_in(&rt, "flame-info", "flame-line"), "", "and is empty again once it leaves");
     // The tree is built once per X-ray.
     press(&mut rt, RuneKey::Down);
     assert!(Rc::ptr_eq(&tree, &rt.state.flame_tree().unwrap()));
@@ -1540,7 +1541,7 @@ fn the_lanes_ring_the_selected_lane_while_they_have_the_keyboard() {
     click(&mut rt, "lane-id3");
     settle(&mut rt);
     assert_eq!((rt.state.pane, rt.state.browser.selected()), (Focus::Lanes, Some(3)));
-    assert!(inside(&rt, "lane-id3", "lane-mark").is_some(), "the selected lane's accent mark");
+    assert!(inside(&rt, "lane-id3", "lane-mark").is_none(), "one mark for one state: the band, no accent bar beside it");
     assert_eq!(ringed(&rt), ["lane-band"]);
     let p = pal::pal(crate::themes::default(true));
     assert_eq!(text_color(&rt, "lanes-title"), Some(p.accent));

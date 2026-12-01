@@ -387,13 +387,14 @@ pub fn version(s: &Desk, cx: &Cx<Desk>) -> u64 {
 /// The color of a frame by what it stands for, and how much of it tints the bar.
 pub fn color(tint: Tint, p: &Pal) -> (Color, f32) {
     match tint {
+        // Structure pale; the five components strong enough to tell apart, as `Spend` colors them.
         Tint::Structure => (p.neutral, 0.2),
-        Tint::Content => (p.work, 0.5),
-        Tint::Read => (p.read, 0.36),
-        Tint::Write => (p.write, 0.4),
-        Tint::Miss => (p.cold, 0.34),
-        Tint::Output => (p.out, 0.36),
-        Tint::Uncached => (p.question, 0.32),
+        Tint::Content => (p.work, 0.55),
+        Tint::Read => (p.read, 0.6),
+        Tint::Write => (p.write, 0.6),
+        Tint::Miss => (p.cold, 0.55),
+        Tint::Output => (p.out, 0.6),
+        Tint::Uncached => (p.question, 0.55),
     }
 }
 
@@ -402,14 +403,13 @@ pub fn fill(tint: Tint, p: &Pal) -> Color {
     let (c, share) = color(tint, p);
     // The mix is in linear light, where a share of a bright color reads much louder on a dark
     // group than on a light one.
-    let share = if p.bar.luminance() < 0.3 { share * 0.3 } else { share };
+    let share = if p.bar.luminance() < 0.3 { share * 0.45 } else { share };
     p.bar.mix(c.alpha(1.0), share)
 }
 
-/// A legend's swatch: a frame's fill, where it shows; on a dark theme, where the frames sit
-/// deep in the group, the color at 60%, so that a small square still shows it.
+/// A legend's swatch: the fill of the frames it names, so that swatch and frame match.
 fn swatch(tint: Tint, p: &Pal) -> Color {
-    if p.bar.luminance() < 0.3 { p.bar.mix(color(tint, p).0.alpha(1.0), 0.6) } else { fill(tint, p) }
+    fill(tint, p)
 }
 
 /// The line under the graph about frame `i` while `root` is shown: its path under the root (the
@@ -435,7 +435,7 @@ pub fn hidden_note(hidden: usize) -> String {
     match hidden {
         0 => String::new(),
         1 => "1 frame under 3 pt hidden".to_string(),
-        n => format!("{n} frames under 3 pt hidden"),
+        n => format!("{} frames under 3 pt hidden", tokprof_core::fmt::int(n as u64)),
     }
 }
 
@@ -462,15 +462,16 @@ pub fn tab(s: &Desk, x: &XRay, cx: &Cx<Desk>, p: &Pal) -> Vec<El> {
         })
         .children(bars.iter().map(|b| bar(&tree, b, ring && b.node == cursor, p)));
     let group = col().key("flame-group").w_full().padding(12.0).radius(R_GROUP).fill(p.bar).child(graph);
+    // The line names the frame under the pointer or the cursor; on the root alone it would repeat
+    // the crumb and the root's own frame, so it is empty there.
     let shown = s.flame_hover(&tree).unwrap_or(cursor);
+    let line = if shown == root && s.flame_hover(&tree).is_none() { String::new() } else { describe(&tree, root, shown) };
     let info = row()
         .key("flame-info")
         .w_full()
         .gap(12.0)
         .center_y()
-        .child(
-            text(describe(&tree, root, shown)).key("flame-line").font(pal::SMALL_NUM).ink(p.ink2).single_line().truncate().shrink().min_w(0.0).selectable(true),
-        )
+        .child(text(line).key("flame-line").font(pal::SMALL_NUM).ink(p.ink2).single_line().truncate().shrink().min_w(0.0).selectable(true))
         .child(spacer().grow(1.0))
         .child(text(hidden_note(hidden)).key("flame-hidden").font(pal::SMALL).ink(p.ink3).single_line());
     vec![crumbs(&tree, root, p), col().w_full().gap(8.0).child(group).child(info).child(legend(p))]
@@ -534,6 +535,8 @@ fn bar(tree: &Tree, b: &Bar, cursor: bool, p: &Pal) -> El {
         .radius(R_BAR.min(b.w / 4.0))
         .fill(fill)
         .hover(fill.mix(Color::WHITE, 0.3))
+        // On a dark theme a structure frame is close to the group's color: its edge shows it.
+        .border(if p.dark && n.tint == Tint::Structure { 1.0 } else { 0.0 }, p.line)
         .center_y()
         .role("button")
         .label(n.name.clone())

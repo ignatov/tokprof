@@ -123,9 +123,15 @@ fn tools_holds_the_numbers_of_tokprof_scan_calls() {
     }
     let shown = texts(&rt);
     assert!(shown.iter().any(|t| t == CALLS_NOTE) && shown.contains(&calls_line(&x)), "the lines over the call log");
-    for row in call_cells(&x.call_log, &CallFilter::default()).iter().skip(1) {
-        for cell in row.iter().filter(|c| !c.is_empty()) {
-            assert!(shown.contains(cell), "{cell} of {row:?} on the screen");
+    // As the window writes them: the start as its other dates, `—` for no value.
+    for (row, r) in call_cells(&x.call_log, &CallFilter::default()).iter().skip(1).zip(&x.call_log) {
+        for (k, cell) in row.iter().enumerate().filter(|(_, c)| !c.is_empty()) {
+            let cell = match k {
+                1 => r.start_ms.map_or("—".to_string(), |t| tokprof_core::fmt::local_time(t, crate::view::DATE_TIME_SECS)),
+                5 => cell.clone(),
+                _ => tools_tab::cell_text(cell),
+            };
+            assert!(shown.contains(&cell), "{cell} of {row:?} on the screen");
         }
     }
 }
@@ -184,9 +190,9 @@ fn a_card_shows_its_group_s_numbers_and_shares() {
 
 #[test]
 fn the_cards_wrap_to_the_inspector_s_width() {
-    // A 520 pt inspector has 484 pt inside its padding: 3 cards of 156 pt with 8 pt between them.
-    assert_eq!(tools_tab::per_row(520.0 - 36.0), 3);
-    assert_eq!(tools_tab::per_row(483.0), 2);
+    // 544 pt holds 3 cards of 176 pt with 8 pt between them.
+    assert_eq!(tools_tab::per_row(544.0), 3);
+    assert_eq!(tools_tab::per_row(543.0), 2);
     let mut t = groups();
     t.rows.insert(("WebSearch".into(), None), tool_row(ToolClass::Fetch, None, 5, 0, vec![12_000], 0.0));
     t.rows.insert(("Monitor".into(), None), tool_row(ToolClass::Other, None, 3, 0, vec![100], 0.0));

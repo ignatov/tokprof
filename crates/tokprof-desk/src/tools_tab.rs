@@ -19,8 +19,9 @@ use crate::inspector::{self, Column, Tab, boxed, note, plain};
 use crate::overlay::{self, R_GROUP};
 use crate::pal::{self, Pal};
 
-/// A card's width and height, the room between cards, and the height of its bars.
-pub const CARD_W: f32 = 156.0;
+/// A card's width and height, the room between cards, and the height of its bars: as wide as
+/// `27,793 calls  40.3M tok`, its widest line.
+pub const CARD_W: f32 = 176.0;
 pub const CARD_H: f32 = 108.0;
 pub const CARD_GAP: f32 = 8.0;
 pub const BAR_H: f32 = 4.0;
@@ -138,7 +139,14 @@ pub fn card_key(name: &str) -> String {
 
 fn cards(l: &Layout, room: f32, p: &Pal) -> El {
     let head = row().w_full().gap(8.0).center_y().child(text("Groups").font(pal::HEAD).ink(p.ink2).single_line()).child(spacer().grow(1.0)).child(
-        text("calls and their time by where the tool comes from").key("aside").font(pal::SMALL).ink(p.ink3).single_line().truncate().shrink().min_w(0.0),
+        text("calls and their time by where the tool comes from · bars: blue the share of calls, green of time")
+            .key("aside")
+            .font(pal::SMALL)
+            .ink(p.ink3)
+            .single_line()
+            .truncate()
+            .shrink()
+            .min_w(0.0),
     );
     let rows = l
         .cards
@@ -150,8 +158,9 @@ fn cards(l: &Layout, room: f32, p: &Pal) -> El {
 
 fn card(c: &CardCells, on: bool, p: &Pal) -> El {
     let base = col().key(card_key(&c.name)).w(CARD_W).h(CARD_H).padding(12.0).gap(4.0).radius(overlay::R_TILE).role("button").label(c.name.clone());
-    // A long server's name wraps to a second line rather than lose its end.
-    let name = |color| text(c.name.clone()).key("card-name").font(pal::STRONG).ink(color).wrap().max_lines(2).min_w(0.0);
+    // A long server's name is cut in its middle on one line, so that every card's counts stand
+    // at one height; the card's help has it whole.
+    let name = |color| text(c.name.clone()).key("card-name").font(pal::STRONG).ink(color).single_line().truncate_middle().min_w(0.0);
     if c.never_called {
         // Dimmed: the secondary text and line colors, no fill and no bars, and nothing to choose.
         return base
@@ -197,6 +206,15 @@ fn card(c: &CardCells, on: bool, p: &Pal) -> El {
     overlay::ring(body, on, p)
 }
 
+/// A cell as the window writes it: a count with its thousands grouped, and `—` for no value.
+pub fn cell_text(t: &str) -> String {
+    match t.trim() {
+        "" | "–" | "-" => "—".to_string(),
+        n if n.bytes().all(|b| b.is_ascii_digit()) => n.parse::<u64>().map_or_else(|_| n.to_string(), int),
+        _ => t.to_string(),
+    }
+}
+
 fn pct(share: f64) -> String {
     format!("{:.0}%", 100.0 * share)
 }
@@ -214,7 +232,7 @@ fn tool_table(x: &XRay, l: &Layout, p: &Pal) -> El {
         .iter()
         .skip(1)
         .zip(cells.hints.iter().skip(1))
-        .map(|(r, h)| r.iter().cloned().map(plain).chain([(h.clone(), Some(p.ink2))]).collect())
+        .map(|(r, h)| r.iter().map(|t| plain(cell_text(t))).chain([(cell_text(h), Some(p.ink2))]).collect())
         .collect();
     let mut body = col().w_full().gap(8.0).child(inspector::table_dropping(
         &cols,
@@ -271,7 +289,12 @@ fn call_log(x: &XRay, l: &Layout, p: &Pal) -> El {
             .map(|&i| {
                 let r = &x.call_log[i];
                 let color = status_color(r.status, p);
-                call_row_cells(i, r).into_iter().enumerate().map(|(c, t)| (t, if c == 6 { color } else { None })).collect()
+                // The input whole, cut by its column where it does not fit (a path in its middle),
+                // and the start as the window's other dates read.
+                let mut cells = call_row_cells(i, r);
+                cells[1] = r.start_ms.map_or("—".to_string(), |t| tokprof_core::fmt::local_time(t, crate::view::DATE_TIME_SECS));
+                cells[5] = r.input.as_deref().map_or(String::new(), |t| t.split_whitespace().collect::<Vec<_>>().join(" "));
+                cells.into_iter().enumerate().map(|(c, t)| (if c == 5 { t } else { cell_text(&t) }, if c == 6 { color } else { None })).collect()
             })
             .collect();
         let cols = [
