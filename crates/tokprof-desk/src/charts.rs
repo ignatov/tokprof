@@ -8,9 +8,10 @@ use rune::{Color, El, Shape, Tx, canvas, col, el, row};
 
 use crate::masked::Ink;
 use crate::masked::text;
+use crate::view::count;
 use tokprof_browse::render_calendar::cut_amount;
 use tokprof_core::calendar::{Unit, level};
-use tokprof_core::fmt::{count, int, local_time, tokens};
+use tokprof_core::fmt::{int, local_time, tokens};
 use tokprof_core::period::{NO_SHIFTS, Period, PeriodSums, WeekKind};
 use tokprof_core::rhythm;
 
@@ -33,16 +34,19 @@ const AXIS_W: f32 = 46.0;
 const PLOT_PAD: f32 = 8.0;
 /// A trend's strip.
 const TREND_H: f32 = 58.0;
-/// The hues of the quarter's six projects, the same in every theme (see the design), checked for
-/// contrast on Merino Light and Merino Dark.
-const HUES: [&str; 6] = ["#2f6fd0", "#13958a", "#8a5cc9", "#b87a10", "#d4558f", "#6b8f23"];
+/// The one hue of the quarter's projects, the same in every theme: violet, which no cost
+/// component and no mark of the page has, so that a project's color does not read as a part of
+/// the spend.
+const HUE: &str = "#7a4fc4";
+/// How much of the hue each of the six projects keeps, by its rank: the first strongest.
+const RANK_MIX: [f32; 6] = [1.0, 0.8, 0.64, 0.5, 0.38, 0.27];
 
-/// The color of the quarter's project `i` of the six, mixed with the card as the calendar levels
-/// are; `other` in the subtle ink.
+/// The color of the quarter's project `i` of the six: the hue tinted by its rank into the card,
+/// as the calendar levels are; `other` in the subtle ink.
 pub fn project_color(i: Option<usize>, p: &Pal) -> Color {
-    match i.and_then(|i| HUES.get(i)).and_then(|h| rune::color::hex(h)) {
-        Some(c) => pal::mix_srgb(p.bar, c, if p.dark { 0.8 } else { 1.0 }),
-        None => pal::mix_srgb(p.bar, p.ink3, 0.55),
+    match (i.and_then(|i| RANK_MIX.get(i)), rune::color::hex(HUE)) {
+        (Some(&k), Some(c)) => pal::mix_srgb(p.bar, c, k * if p.dark { 0.85 } else { 1.0 }),
+        _ => pal::mix_srgb(p.bar, p.ink3, 0.55),
     }
 }
 
@@ -204,13 +208,33 @@ pub fn days_card(s: &Desk, sums: &PeriodSums, p: &Pal, w: f32) -> El {
             DateKind::NoLogs => c = c.child(text("no logs").key("mday-nologs").font(pal::HOURS).ink(p.ink3).single_line().absolute(7.0, CELL_H - 19.0)),
             DateKind::ToCome => {}
             DateKind::Day => {
-                // `$1,221` in a narrow cell steps down a size, so that it is not cut at the edge.
-                let amount = usd_whole(spend);
-                let font = if rune::text::advance(&amount, pal::STRONG_NUM) <= cw - 7.0 - 5.0 { pal::STRONG_NUM } else { pal::SMALL_STRONG_NUM };
+                // `$1,221` in a narrow cell steps down a size, then to `$1.2k`, so that it keeps 6
+                // points of room at each side.
+                let room = cw - 2.0 * 6.0 - 1.0;
+                let mut amount = usd_whole(spend);
+                let font = if rune::text::advance(&amount, pal::STRONG_NUM) <= room { pal::STRONG_NUM } else { pal::SMALL_STRONG_NUM };
+                if rune::text::advance(&amount, font) > room && spend >= 1000.0 {
+                    amount = tokprof_core::fmt::money(format!("${:.1}k", spend / 1000.0));
+                }
                 c = c.child(text(amount).key("mday-spend").font(font).ink(ink).single_line().absolute(7.0, CELL_H - 21.0));
-                let (n, more) = ticks(cold);
+                // The ticks always beside the date, at the top right: as many as fit with `+n`.
+                let (mut n, mut more) = ticks(cold);
+                let fits = |n: usize, more: &Option<String>| {
+                    let w = n as f32 * 4.0 - 2.0 + more.as_ref().map_or(0.0, |m| rune::text::advance(m, pal::HOURS) + 2.0) + 6.0;
+                    cw - 7.0 - w >= 22.0
+                };
+                while n > 1 && !fits(n, &more) {
+                    n -= 1;
+                    more = Some(format!("+{}", cold - n));
+                }
+                // On a light or mid cell the red ticks sit on a small pill of the card's color, so
+                // that they show; on a dark cell they are white.
+                let pill = lvl > 0 && !dark_text;
                 let tick = if dark_text { p.on_accent } else { p.cold };
-                let mut marks = row().key("mday-ticks").gap(2.0).center_y();
+                let mut marks = row().key("mday-ticks").h(13.0).px(3.0).gap(2.0).center_y().radius(4.0);
+                if pill {
+                    marks = marks.fill(p.panel);
+                }
                 for _ in 0..n {
                     marks = marks.child(el().w(2.0).h(9.0).radius(1.0).fill(tick));
                 }
@@ -218,11 +242,9 @@ pub fn days_card(s: &Desk, sums: &PeriodSums, p: &Pal, w: f32) -> El {
                 if let Some(m) = more {
                     marks = marks.child(text(m).key("mday-more").font(pal::HOURS).ink(tick).single_line().pl(2.0));
                 }
-                let marks_w = n as f32 * 4.0 - 2.0 + more_w;
-                // Beside the date where they have room, else under it.
+                let marks_w = n as f32 * 4.0 - 2.0 + more_w + 6.0;
                 if n > 0 {
-                    let beside = cw - 7.0 - marks_w >= 27.0;
-                    c = c.child(if beside { marks.absolute(cw - 7.0 - marks_w, 8.0) } else { marks.absolute(7.0, 21.0) });
+                    c = c.child(marks.absolute(cw - 4.0 - marks_w, 5.0));
                 }
                 c = c
                     .role("button")
@@ -272,6 +294,8 @@ pub fn days_card(s: &Desk, sums: &PeriodSums, p: &Pal, w: f32) -> El {
     let mut legend = row().key("mgrid-legend").w_full().flex_wrap().gaps(4.0, 6.0).center_y();
     legend = legend.child(text("less").font(pal::SMALL).ink(p.ink2).single_line()).children((0..5).map(swatch));
     let more = match cuts {
+        // Equal cuts, as in a month of one day, say nothing.
+        Some(c) if c[0] == c[1] && c[1] == c[2] => "more".into(),
         Some(c) => format!("more · cuts at {}, {}, {}", cut_amount(c[0], Unit::Usd), cut_amount(c[1], Unit::Usd), cut_amount(c[2], Unit::Usd)),
         None => "more".into(),
     };
@@ -404,10 +428,9 @@ pub fn chart_card(s: &Desk, sums: &PeriodSums, p: &Pal, w: f32, grid_h: f32) -> 
         plot = plot.child(canvas(shape).key("mbar-before").absolute(0.0, 0.0).w(plot_w).h(chart_h + 2.0 * PLOT_PAD));
     }
     let prev = sums.period.previous().short_name();
+    // The line's end has a dot and no label over the last bars: the legend names the line.
     if let Some([x, yy]) = last_point {
-        let short: String = prev.chars().take(3).collect();
-        plot = plot.child(el().absolute(x - 3.5, yy - 3.5).w(7.0).h(7.0).radius(3.5).fill(p.ink2));
-        plot = plot.child(text(short).key("mbar-before-label").font(pal::HOURS).ink(p.ink2).single_line().absolute((x + 6.0).min(plot_w + 4.0), yy - 7.0));
+        plot = plot.child(el().key("mbar-before-end").absolute(x - 3.5, yy - 3.5).w(7.0).h(7.0).radius(3.5).fill(p.ink2));
     }
     // Now, and the dates to come.
     if let Some(t) = sums.today {
@@ -663,8 +686,17 @@ pub fn weeks_card(s: &Desk, sums: &PeriodSums, p: &Pal, w: f32) -> El {
         let x0 = i as f32 * cw;
         under = under.child(row().absolute(x0, 0.0).w(cw).justify_center().child(text(a).font(pal::HOURS).ink(p.ink3).single_line()));
         if let Some(b) = b {
-            under = under
-                .child(row().absolute(x0, 13.0).w(cw).justify_center().child(text(b).key(format!("qweek-cut-{i}")).font(pal::HOURS).ink(p.ink3).single_line()));
+            // A note wider than its column (`Thu–Sun` in a narrow one) starts at the plot's
+            // outer edge and runs inward, never past the plot.
+            let w = rune::text::advance(&b, pal::HOURS);
+            let at = if w <= cw {
+                row().absolute(x0, 13.0).w(cw).justify_center()
+            } else if i == 0 {
+                row().absolute(x0, 13.0)
+            } else {
+                row().absolute((x0 + cw - w).max(0.0), 13.0)
+            };
+            under = under.child(at.child(text(b).key(format!("qweek-cut-{i}")).font(pal::HOURS).ink(p.ink3).single_line()));
         }
     }
     let chart = col()
@@ -883,6 +915,9 @@ pub fn months_card(s: &Desk, sums: &PeriodSums, p: &Pal) -> El {
             .center_y()
             .child(text(ym.month_name()).key("label").font(pal::BODY).ink(if m.is_some() { p.ink } else { p.ink3 }).single_line().w(76.0))
             .child(crate::overlay::meter(m.map_or(0.0, |m| m.total.usd / max), p.accent, p, 6.0))
+            .children(m.map(|m| {
+                row().w(64.0).justify_end().child(text(crate::reports::usd_whole(m.total.usd)).key("spend").font(pal::STRONG_NUM).ink(p.ink).single_line())
+            }))
             .child(row().w(84.0).justify_end().child(text(days).key("days").font(pal::SMALL_NUM).ink(p.ink2).single_line()));
         let mut line = cursor_row(line, Part::Months, i, s, p);
         if m.is_some() {

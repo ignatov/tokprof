@@ -347,7 +347,7 @@ pub fn card_el(m: &Month, p: &Pal, rounded: bool) -> El {
         .child(text(name).key("month-headline").font(HEADLINE).ink(p.ink).single_line())
         .child(text(sub).font(SUB).ink(p.ink2).single_line().pb(4.0));
     let radius = if rounded { R_CARD } else { 0.0 };
-    let mut body = col().key("month-card").w(CARD.0).h(CARD.1).padding(PAD).gap(11.0).radius(radius).fill(p.bg).clip_rounded(radius).child(head).child(title);
+    let mut body = col().key("month-card").w(CARD.0).h(CARD.1).padding(PAD).gap(8.0).radius(radius).fill(p.bg).clip_rounded(radius).child(head).child(title);
     if !m.any() {
         return body.child(text("No requests and no messages in this month.").font(SUB).ink(p.ink2).single_line());
     }
@@ -385,7 +385,8 @@ pub fn card_el(m: &Month, p: &Pal, rounded: bool) -> El {
         .child(row().w_full().gap(10.0).children(big[3..].iter().map(big_cell)));
     body = body.child(grid);
     // The days of the month beside the facts.
-    let (sq, gap) = (18.0, 4.0);
+    // Small enough that a month of six weeks leaves the foot its room.
+    let (sq, gap) = (17.0, 3.0);
     let mut cal = col().key("month-days").gap(gap);
     cal =
         cal.child(row().gap(gap).children(
@@ -461,14 +462,13 @@ pub fn card_el(m: &Month, p: &Pal, rounded: bool) -> El {
         let cells = cells.into_iter().map(|(v, what)| (v, what.replace(", -", ", −"))).collect();
         body = body.child(stats("month-deltas", format!("VS {}", name.to_uppercase()), cells));
     }
-    body = body.child(spacer().grow(1.0));
     if let Some(line) = next_month_plain(m) {
         body = body.child(
             col()
                 .key("month-next")
                 .w_full()
                 .px(14.0)
-                .py(9.0)
+                .py(8.0)
                 .gap(2.0)
                 .radius(12.0)
                 .fill(pal::mix_srgb(p.bg, p.accent, 0.12))
@@ -476,11 +476,30 @@ pub fn card_el(m: &Month, p: &Pal, rounded: bool) -> El {
                 .child(text(line).w_full().wrap().max_lines(2).font(NEXT).ink(p.ink)),
         );
     }
-    // The footnotes: what the month cannot say, and the requests without a price.
-    for (k, n) in tokprof_browse::render_month::notes(m).into_iter().chain(note).enumerate() {
-        body = body.child(text(n).key(format!("month-note-{k}")).font(RULE).ink(p.ink3).single_line());
-    }
-    body
+    // The foot: the footnotes, what the month cannot say and the requests without a price, and
+    // what made the card and what the dollars are, as the year card's. It takes the spare height
+    // and stands at its bottom, so that the spare height is in one place, over the foot.
+    let name = m.ym.map_or_else(String::new, |ym| format!("tokprof month {}", ym.key()));
+    let notes = tokprof_browse::render_month::notes(m).into_iter().chain(note).enumerate();
+    body.child(
+        col()
+            .key("month-foot")
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .gap(4.0)
+            .justify_end()
+            .children(notes.map(|(k, n)| text(n).key(format!("month-note-{k}")).w_full().wrap().max_lines(2).font(RULE).ink(p.ink3)))
+            .child(
+                row()
+                    .key("month-brand")
+                    .w_full()
+                    .center_y()
+                    .child(text(name).font(RULE).ink(p.ink2).single_line())
+                    .child(spacer().grow(1.0))
+                    .child(text("API-equivalent dollars").font(RULE).ink(p.ink3).single_line()),
+            ),
+    )
 }
 
 /// The year's card, `CARD` points, in the month card's look: the year and its title, the big
@@ -590,14 +609,10 @@ pub fn year_card_el(y: &Year, p: &Pal, rounded: bool) -> El {
     let cache_cells: Vec<(String, String)> =
         cache_cells.into_iter().map(|(v, what)| (v.split(' ').next().unwrap_or("").to_string(), short(what).to_string())).collect();
     let deltas = year_deltas(y);
-    if deltas.is_none() {
-        body = body.child(spacer().grow(1.0));
-    }
     body = body.child(stats("year-cache", "CACHE".to_string(), cache_cells));
     if let Some((name, cells)) = deltas {
         body = body.child(stats("year-deltas", format!("VS {}", name.to_uppercase()), cells));
     }
-    body = body.child(spacer().grow(1.0));
     if let Some(line) = next_month_plain(m) {
         // `… cost $1,120. Compact …` reads `… cost $1,120 this year. Compact …`.
         let line = match line.split_once(". ") {
@@ -620,6 +635,8 @@ pub fn year_card_el(y: &Year, p: &Pal, rounded: bool) -> El {
     let mut notes: Vec<String> = y.ready.since_text().into_iter().collect();
     notes.extend(tokprof_browse::render_year::notes(y));
     notes.extend(unpriced);
+    // The spare height in one place, over the foot.
+    body = body.child(spacer().grow(1.0));
     if !notes.is_empty() {
         body = body.child(text(notes.join(" · ")).key("year-notes").w_full().wrap().max_lines(2).font(RULE).ink(p.ink3));
     }
@@ -670,14 +687,11 @@ pub fn year_facts(y: &Year) -> Vec<(&'static str, String)> {
         out.push(("biggest week", format!("{}, {}", tokprof_core::week::dates(w.first, w.last, false), tokprof_core::fmt::usd(w.amounts.usd))));
     }
     if let Some((streak, going)) = r.streak {
-        let days = tokprof_core::fmt::count(streak.days() as u64, "day", "days");
+        let days = crate::view::count(streak.days() as u64, "day", "days");
         out.push(("longest streak", if going { format!("{days}, still going") } else { format!("{days}, to {}", day(streak.to)) }));
     }
     if let Some((n, ts)) = r.most_at_once {
-        out.push((
-            "most at once",
-            format!("{}, {}", tokprof_core::fmt::count(u64::from(n), "session", "sessions"), tokprof_core::fmt::local_time(ts, "%-d %b %H:%M")),
-        ));
+        out.push(("most at once", format!("{}, {}", crate::view::count(u64::from(n), "session", "sessions"), tokprof_core::fmt::local_time(ts, "%-d %b"))));
     }
     let m = &y.sums.span;
     if let Some((h, share)) = m.busiest_hour {

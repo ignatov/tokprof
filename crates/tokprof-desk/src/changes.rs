@@ -158,7 +158,7 @@ fn amount_cell(t: String, w: f32, color: Color, font: rune::TextStyle) -> El {
 const BEFORE_W: f32 = 150.0;
 
 #[allow(clippy::too_many_arguments)]
-fn money_row(s: &Desk, c: &Changes, part: Part, at: usize, r: &Row, first: f64, before: Option<&KeyNumbers>, p: &Pal) -> (El, usize) {
+fn money_row(s: &Desk, c: &Changes, part: Part, at: usize, r: &Row, next: Option<&Row>, first: f64, before: Option<&KeyNumbers>, p: &Pal) -> (El, usize) {
     let rate = part == Part::Saved;
     let st = &s.reports;
     let split = c.sessions_of(&r.name).is_some_and(|l| !l.is_empty());
@@ -201,8 +201,10 @@ fn money_row(s: &Desk, c: &Changes, part: Part, at: usize, r: &Row, first: f64, 
         });
     }
     let mut out = col().w_full().gap(1.0).child(line);
-    // A tool hint's name is its sentence already.
-    if let Some(h) = c.hint(&r.name).filter(|_| !r.name.starts_with("tool hint: ")) {
+    // A tool hint's name is its sentence already; rows in a run with one advice print it once,
+    // under the last of them.
+    let same_next = next.is_some_and(|n| c.hint(&n.name).is_some() && c.hint(&n.name) == c.hint(&r.name));
+    if let Some(h) = c.hint(&r.name).filter(|_| !r.name.starts_with("tool hint: ") && !same_next) {
         out = out.child(text(h.to_string()).key("hint").w_full().wrap().pl(28.0).pr(6.0).pb(4.0).font(pal::SMALL).ink(p.ink3));
     }
     let mut used = 1;
@@ -246,12 +248,21 @@ pub fn session_line(s: &Desk, part: Part, at: usize, x: &SessionCost, p: &Pal) -
         .child(text(project).font(pal::SMALL).ink(p.ink3).single_line().truncate().shrink().min_w(0.0))
         .child(spacer().grow(1.0))
         .child(amount_cell(usd(x.usd), 70.0, p.ink, pal::BODY_NUM));
+    // In the savings, the session's dollars stand under `avoidable`, whose money they are: the
+    // columns after it stay empty in its row.
+    let line = if part == Part::Saved && s.reports.mode != Mode::Year {
+        let before = crate::deltas::causes_before(s).is_some();
+        line.child(el().w(104.0)).children(before.then(|| el().w(BEFORE_W)))
+    } else {
+        line
+    };
     reports::cursor_row(line, part, at, s, p).role("button").label(x.session.clone()).on_press_tx(move |s: &mut Desk, tx| open_session(s, &target, tx))
 }
 
 fn saved(s: &Desk, c: &Changes, p: &Pal) -> El {
     let before = crate::deltas::causes_before(s);
-    let gone = crate::deltas::gone_rows(s, p);
+    // A cause the rows list already is not gone: one row per cause.
+    let gone: Vec<_> = crate::deltas::gone_rows(s, p).into_iter().filter(|g| !c.saved.iter().any(|r| r.name == g.0)).collect();
     if c.saved.is_empty() && gone.is_empty() {
         return text("No cache misses that could have been saved.").font(pal::BODY).ink(p.ink2).single_line();
     }
@@ -262,8 +273,8 @@ fn saved(s: &Desk, c: &Changes, p: &Pal) -> El {
     }
     let mut out = col().w_full().gap(2.0).child(head(&cols, p));
     let mut at = 0;
-    for r in &c.saved {
-        let (e, used) = money_row(s, c, Part::Saved, at, r, first, before, p);
+    for (i, r) in c.saved.iter().enumerate() {
+        let (e, used) = money_row(s, c, Part::Saved, at, r, c.saved.get(i + 1), first, before, p);
         out = out.child(e);
         at += used;
     }
@@ -303,8 +314,8 @@ fn habits(s: &Desk, c: &Changes, p: &Pal) -> El {
     let first = c.habits.first().map_or(0.0, |r| r.usd);
     let mut out = col().w_full().gap(2.0).child(head(&[("habit", 0.0), ("share", 52.0), ("cost", 70.0)], p));
     let mut at = 0;
-    for r in &c.habits {
-        let (e, used) = money_row(s, c, Part::Habits, at, r, first, None, p);
+    for (i, r) in c.habits.iter().enumerate() {
+        let (e, used) = money_row(s, c, Part::Habits, at, r, c.habits.get(i + 1), first, None, p);
         out = out.child(e);
         at += used;
     }

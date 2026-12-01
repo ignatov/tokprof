@@ -13,11 +13,12 @@ use rune::{Color, Cx, El, Key as RuneKey, KeyEvent, ScrollSpec, Span, TextStyle,
 
 use crate::masked::Ink;
 use crate::masked::{rich, text};
+use crate::view::count;
 use tokprof_browse::browser::{Key as BrowserKey, now_ms};
 use tokprof_browse::period::{Key, Periods};
 use tokprof_browse::reports::{Progress, Report, Reports};
 use tokprof_core::analysis::Component;
-use tokprof_core::fmt::{count, int, local_time, tokens, usd};
+use tokprof_core::fmt::{int, local_time, tokens, usd};
 use tokprof_core::month::Ym;
 use tokprof_core::overview::Overview;
 use tokprof_core::pauses::AgentPauses;
@@ -35,7 +36,7 @@ pub const PANE: &str = "reports";
 /// The rows of the project and origin cards before the rest.
 pub const TOP: usize = 10;
 /// The room around the pane's content, and between its cards.
-pub const PAD: f32 = 20.0;
+pub const PAD: f32 = crate::view::PAGE_PAD;
 pub const GAP: f32 = 16.0;
 /// Below this width a row of cards holds two of them.
 pub const WIDE: f32 = 1180.0;
@@ -946,7 +947,8 @@ pub fn cards_row(cards: Vec<El>, per: usize, w: f32) -> El {
         let left = n - i;
         let k = if left < per && left == 1 { 1 } else { per.min(left) };
         let cw = widths(w, if k == 1 { 1 } else { per });
-        let mut line = row().w_full().gap(GAP).items_stretch();
+        // Each card keeps its own height: a short one beside a long one has no blank bottom.
+        let mut line = row().w_full().gap(GAP).items_start();
         for _ in 0..k {
             if let Some((_, c)) = it.next() {
                 line = line.child(col().w(cw).child(c));
@@ -1117,7 +1119,13 @@ pub fn band(s: &Desk, sums: &PeriodSums, p: &Pal, w: f32) -> El {
     // Seven in a row where they fit, else four over three.
     let per = if w >= 1000.0 { 7 } else { 4 };
     let tw = (w - 8.0 * (per as f32 - 1.0)) / per as f32;
-    let tile = |key, label, value, color, sub, under, p| tile(key, tw, label, value, color, sub, under, p);
+    // Four over three leaves a hole: there the avoidable tile, which has the most text, takes two
+    // columns, so that the rows are four and four.
+    let wide = per == 4;
+    let tile = |key: &'static str, label, value, color, sub, under, p| {
+        let w = if wide && key == "kpi-avoidable" { 2.0 * tw + 8.0 } else { tw };
+        tile(key, w, label, value, color, sub, under, p)
+    };
     let tiles = vec![
         tile("kpi-spend", "Spend", usd_whole(k.usd), p.ink, None, next(), p),
         tile("kpi-agent", "Agent hours", big_hours(k.agent_minutes as i64 * 60_000), p.ink, None, next(), p),
@@ -1137,13 +1145,21 @@ pub fn band(s: &Desk, sums: &PeriodSums, p: &Pal, w: f32) -> El {
     ];
     let _ = s;
     let mut out = col().key("rep-band").w_full().gap(8.0);
-    let mut it = tiles.into_iter().peekable();
+    let mut it = tiles.into_iter().enumerate().peekable();
     while it.peek().is_some() {
         let mut line = row().w_full().gap(8.0).items_stretch();
-        for _ in 0..per {
+        let mut used = 0;
+        while used < per {
             match it.next() {
-                Some(t) => line = line.child(t),
-                None => line = line.child(el().w(tw)),
+                Some((i, t)) => {
+                    // The avoidable tile is the fifth.
+                    used += if wide && i == 4 { 2 } else { 1 };
+                    line = line.child(t);
+                }
+                None => {
+                    line = line.child(el().w(tw));
+                    used += 1;
+                }
             }
         }
         out = out.child(line);
@@ -1227,12 +1243,13 @@ fn origins(s: &Desk, p: &Pal) -> El {
                 out = out.child(text("No requests in these logs.").font(pal::BODY).ink(p.ink2).single_line());
             }
             for (i, (name, x)) in rows.iter().take(TOP).enumerate() {
-                out = out.child(cursor_row(bar_line(name.to_string(), true, key(x) / first, p.out, key(x) / total, amount(key(x)), p), Part::Origins, i, s, p));
+                out =
+                    out.child(cursor_row(bar_line(name.to_string(), true, key(x) / first, p.bars, key(x) / total, amount(key(x)), p), Part::Origins, i, s, p));
             }
             if rows.len() > TOP {
                 let rest: f64 = rows[TOP..].iter().map(|(_, x)| key(x)).sum();
                 out = out.child(cursor_row(
-                    bar_line(format!("{} more", rows.len() - TOP), false, rest / first, p.out, rest / total, amount(rest), p),
+                    bar_line(format!("{} more", rows.len() - TOP), false, rest / first, p.bars, rest / total, amount(rest), p),
                     Part::Origins,
                     TOP,
                     s,
@@ -1258,6 +1275,9 @@ pub fn component_color(c: Component, p: &Pal) -> Color {
 
 /// By model, from the logs: a row per model of the summary's table, in its order, with a bar of
 /// its five components and its total; the pointer over a row names each component.
+/// The width of By model's `total`: `101.6M tok` takes about 72 points in the strong figures.
+const MODEL_TOTAL_W: f32 = 80.0;
+
 fn models(s: &Desk, p: &Pal) -> El {
     let Some(o) = s.reports.overview().filter(|_| log_state(s, p).is_none()) else {
         return card(Some(Part::Models), "By model", None, log_state(s, p).unwrap_or_else(el), &s.reports, p);
@@ -1272,7 +1292,7 @@ fn models(s: &Desk, p: &Pal) -> El {
         .child(row().grow(1.0).min_w(0.0).child(text("model").font(pal::SMALL_STRONG).ink(p.ink2).single_line()))
         .child(row().w(64.0).justify_end().child(text("requests").font(pal::SMALL_STRONG).ink(p.ink2).single_line()))
         .child(row().w(96.0).child(text("parts").font(pal::SMALL_STRONG).ink(p.ink2).single_line()))
-        .child(row().w(64.0).justify_end().child(text("total").font(pal::SMALL_STRONG).ink(p.ink2).single_line()));
+        .child(row().w(MODEL_TOTAL_W).justify_end().child(text("total").font(pal::SMALL_STRONG).ink(p.ink2).single_line()));
     let mut out = col().w_full().gap(2.0).child(head).child(el().w_full().h(1.0).fill(p.row_line));
     let marked = match (s.reports.hover, s.reports.part) {
         (Some(Hover::Model(i)), _) => Some(i),
@@ -1308,7 +1328,7 @@ fn models(s: &Desk, p: &Pal) -> El {
             .child(row().w(64.0).justify_end().child(text(int(m.requests)).key("requests").font(pal::BODY_NUM).ink(p.ink2).single_line()))
             .child(parts)
             .child(
-                row().w(64.0).justify_end().child(
+                row().w(MODEL_TOTAL_W).justify_end().child(
                     text(if m.priced { usd_whole(m.usd()) } else { format!("{} tok", tokens(m.tokens())) })
                         .key("amount")
                         .font(pal::STRONG_NUM)
@@ -1583,11 +1603,13 @@ pub fn records_card(s: &Desk, sums: &PeriodSums, p: &Pal, w: f32) -> El {
     let tile_w = (w - 28.0 - 10.0 * (per as f32 - 1.0)) / per as f32;
     let on = s.reports.part == Some(Part::Records);
     let mut grid = row().w_full().flex_wrap().gaps(10.0, 10.0);
+    // A last row short of one tile leaves a hole: there the first tile takes two columns.
+    let wide_first = per > 1 && list.len() > per && list.len() % per == per - 1;
     for (i, r) in list.iter().enumerate() {
         let target = r.target;
         let mut t = col()
             .key(format!("{}-{i}", Part::Records.key()))
-            .w(tile_w)
+            .w(if wide_first && i == 0 { 2.0 * tile_w + 10.0 } else { tile_w })
             .px(12.0)
             .py(10.0)
             .gap(1.0)
@@ -1682,7 +1704,7 @@ fn review_card(s: &Desk, p: &Pal, w: f32) -> El {
             .child(share_button("review-open".into(), "Open card".into(), true, true, p).on_press(move |s: &mut Desk| crate::month::open(s, Some(ym))))
             .child(share_button("review-save".into(), "Save image".into(), false, true, p).on_press(move |s: &mut Desk| crate::month::save_month(s, ym))),
     );
-    side = side.child(text("r opens the card; in it, s saves a 1080×1350 image to ~/Downloads").w_full().wrap().font(pal::SMALL).ink(p.ink3));
+    side = side.child(text("r opens the card; in it, s saves a 1080×1350 image to\u{a0}~/\u{2060}Downloads").w_full().wrap().font(pal::SMALL).ink(p.ink3));
     let content = if w >= 520.0 {
         row().w_full().gap(16.0).items_start().child(image(s, ym, scale, p)).child(side)
     } else {
@@ -1699,13 +1721,8 @@ fn share_card(s: &Desk, p: &Pal, w: f32) -> El {
     let scale = if w >= 620.0 { 0.5 } else { 0.4 };
     let mut buttons = row().key("share-buttons").gap(8.0).flex_wrap();
     for (i, m) in Period::Quarter(s.reports.shown_quarter()).months().into_iter().enumerate() {
-        let (label, enabled) = if m < this {
-            (format!("Open {}", m.month_name()), true)
-        } else if m == this {
-            (format!("{} so far", m.month_name()), true)
-        } else {
-            (m.month_name(), false)
-        };
+        // A complete month and the current one so far open alike.
+        let (label, enabled) = if m <= this { (format!("Open {}", m.month_name()), true) } else { (m.month_name(), false) };
         let mut b = share_button(format!("share-{i}"), label, m == ym, enabled, p);
         if enabled {
             b = b.on_press(move |s: &mut Desk| crate::month::open(s, Some(m)));

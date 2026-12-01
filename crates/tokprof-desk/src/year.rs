@@ -12,10 +12,11 @@ use rune::{Color, El, Key as RuneKey, KeyEvent, Tx, col, el, row, spacer};
 
 use crate::masked::Ink;
 use crate::masked::text;
+use crate::view::count;
 use tokprof_browse::render_calendar::{amount, cut_amount, day_name, days_with, naive, weekday_plural, with_unit};
 use tokprof_core::analysis::cache::Cause;
 use tokprof_core::calendar::{Day, Metric, level};
-use tokprof_core::fmt::{count, int, local_time, usd};
+use tokprof_core::fmt::{int, local_time, usd};
 use tokprof_core::period::{Period, PeriodSums};
 use tokprof_core::pool::Row as PoolRow;
 use tokprof_core::rhythm;
@@ -414,7 +415,7 @@ fn pills(s: &Desk, p: &Pal) -> El {
         "year-metrics",
         Metric::ALL
             .iter()
-            .map(|&m| crate::view::segment(format!("metric-{}", m.name()), m.title(), m == s.year.metric, p).on_press(move |s: &mut Desk| pick_metric(s, m)))
+            .map(|&m| crate::view::choice(format!("metric-{}", m.name()), m.title(), m == s.year.metric, p).on_press(move |s: &mut Desk| pick_metric(s, m)))
             .collect(),
         p.panel,
     )
@@ -1097,7 +1098,7 @@ fn share_card(s: &Desk, sums: &PeriodSums, p: &Pal, w: f32) -> El {
             )
             .child(reports::share_button("year-save".into(), "Save image".into(), false, ready.ready, p).on_press(move |s: &mut Desk| save_year(s, y))),
     );
-    side = side.child(text("r opens the card; in it, s saves a 1080×1350 image to ~/Downloads").w_full().wrap().font(pal::SMALL).ink(p.ink3));
+    side = side.child(text("r opens the card; in it, s saves a 1080×1350 image to\u{a0}~/\u{2060}Downloads").w_full().wrap().font(pal::SMALL).ink(p.ink3));
     let content = if w >= 520.0 { row().w_full().gap(16.0).items_start().child(frame).child(side) } else { col().w_full().gap(12.0).child(frame).child(side) };
     let aside = if ready.ready { if sums.complete { "the year" } else { "so far" } } else { "not ready yet" };
     card(None, "Year in review", Some(aside.into()), content, &s.reports, p)

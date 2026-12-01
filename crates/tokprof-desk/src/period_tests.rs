@@ -259,7 +259,7 @@ fn bar_read(rt: &mut Runtime<Desk>, day: &str) -> String {
 fn spend_by_day_draws_the_month_before_only_when_compared() {
     // November compares with October: the line, its legend and its caption.
     let rt = in_view('3', (1500.0, 1600.0));
-    assert!(rt.presented("mbar-before").is_some() && rt.presented("mbar-before-label").is_some());
+    assert!(rt.presented("mbar-before").is_some() && rt.presented("mbar-before-end").is_some());
     let all = texts(&rt);
     assert!(all.iter().any(|t| t == "October, by weekday"), "{all:?}");
     assert!(all.iter().any(|t| t == "useful and avoidable · line: October by weekday"));
@@ -271,7 +271,7 @@ fn spend_by_day_draws_the_month_before_only_when_compared() {
     }
     let mut rt = month_on(Store { entries: vec![z], ..Store::default() }, OCT);
     assert_eq!(text_of(&rt, "rep-vs"), "no comparison with September: claude's logs start 29 Sep");
-    assert!(rt.presented("mbar-before").is_none() && rt.presented("mbar-before-label").is_none());
+    assert!(rt.presented("mbar-before").is_none() && rt.presented("mbar-before-end").is_none());
     let all = texts(&rt);
     assert!(!all.iter().any(|t| t.contains("by weekday")), "{all:?}");
     assert!(all.iter().any(|t| t == "useful and avoidable"));
@@ -307,8 +307,9 @@ fn a_four_digit_day_fits_its_cell_in_a_narrow_window() {
         let cell = format!("mday-{}", date("2026-10-25"));
         let outer = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(cell.as_str())).unwrap().rect;
         let amount = inside(&rt, &cell, "mday-spend").unwrap();
-        assert_eq!(amount.text.as_deref(), Some("$1,221"));
-        assert!(amount.rect[0] + amount.rect[2] <= outer[0] + outer[2] - 1.0, "{size:?}: {:?} in {outer:?}", amount.rect);
+        // Whole where it fits with 6 points of room at each side, else in thousands.
+        assert!(matches!(amount.text.as_deref(), Some("$1,221" | "$1.2k")), "{:?}", amount.text);
+        assert!(amount.rect[0] + amount.rect[2] <= outer[0] + outer[2] - 6.0, "{size:?}: {:?} in {outer:?}", amount.rect);
     }
 }
 
@@ -477,7 +478,7 @@ fn the_quarter_shares_the_cards_of_its_months() {
     let mut rt = in_view('4', (1500.0, 2600.0));
     let label = |rt: &Runtime<Desk>, i: usize| rt.elements().into_iter().find(|e| e.key.as_deref() == Some(&format!("share-{i}"))).and_then(|e| e.label);
     assert_eq!(label(&rt, 0).as_deref(), Some("Open October"));
-    assert_eq!(label(&rt, 1).as_deref(), Some("November so far"));
+    assert_eq!(label(&rt, 1).as_deref(), Some("Open November"), "the current month's button has its verb too");
     assert_eq!(label(&rt, 2).as_deref(), Some("December"));
     click(&mut rt, "share-2");
     assert!(rt.state.month.card.is_none(), "December is disabled in November");
@@ -639,6 +640,10 @@ fn the_frames_of_month_and_quarter() {
     let rt = scene("month-review", Some(NOV), (1500.0, 950.0), true);
     assert_eq!((rt.state.reports.mode, rt.state.month.card.as_ref().and_then(|c| c.month.ym)), (reports::Mode::Month, Some(OCT)));
     assert!(rt.presented("month-card").is_some());
+    let (card, brand) = (rt.presented("month-card").unwrap().0, rt.presented("month-brand").unwrap().0);
+    // The card is drawn scaled in the window: the room in the card's own points.
+    let room = (card[1] + card[3] - (brand[1] + brand[3])) * month::CARD.1 / card[3];
+    assert!(room >= 24.0, "the foot ends 24 pt or more over the card's bottom: {card:?} {brand:?}");
 }
 
 #[test]
@@ -686,4 +691,24 @@ fn the_period_s_logs_are_read_only_while_month_or_quarter_shows() {
         rt.frame(1.0 / 60.0);
     }
     assert_eq!(rt.state.reports.report().map(|r| r.since_ms), Some(Period::Month(NOV).bounds(&rhythm::local_offset).0), "the calendar month's window");
+}
+
+#[test]
+fn the_bar_ends_inside_a_window_of_960_points_in_every_mode() {
+    // The smallest window, with the room of the window's buttons at the bar's left as a window
+    // has it: the filter, the bar's last control, keeps the page margin at its right.
+    for c in ['1', '2', '3', '4', '5', '0'] {
+        let mut rt = runtime(period_desk(), (960.0, 900.0));
+        rt.set_titlebar_inset(78.0);
+        command(&mut rt, c);
+        fill(&mut rt);
+        let bar = rt.presented("bar").expect("the bar").0;
+        let filter = rt.presented("filter").expect("the filter").0;
+        assert!(
+            filter[0] + filter[2] <= bar[0] + bar[2] - crate::view::PAGE_PAD + 0.5,
+            "⌘{c}: the filter ends at {} in a bar of {}",
+            filter[0] + filter[2],
+            bar[2]
+        );
+    }
 }

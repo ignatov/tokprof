@@ -10,10 +10,11 @@ use rune::{Color, Cx, El, Key as RuneKey, KeyEvent, ScrollSpec, Shape, Span, Tx,
 
 use crate::masked::Ink;
 use crate::masked::{rich, text};
+use crate::view::count;
 use tokprof_browse::browser::{Key, now_ms};
 use tokprof_browse::week::{Key as WeekKey, Read, WeekLogs, Weeks};
 use tokprof_core::compare::{self, Sense, Verdict};
-use tokprof_core::fmt::{clip_end, count, int, local_time, usd};
+use tokprof_core::fmt::{clip_end, int, local_time, usd};
 use tokprof_core::rhythm::{self, Offset};
 use tokprof_core::savings::{Changes, SessionCost};
 use tokprof_core::week::{self as core_week, Row, RowKind, Sums, Week};
@@ -29,11 +30,14 @@ pub const PANE: &str = "week";
 /// The width of the column on the right.
 pub const COLUMN_W: f32 = 340.0;
 /// The room around the pane's content and between the days and the column.
-const PAD: f32 = 20.0;
+const PAD: f32 = crate::view::PAGE_PAD;
 const GAP: f32 = 16.0;
 /// A day's row: the weekday and date, the strip, the four numbers.
 const LABEL_W: f32 = 62.0;
-const NUM_W: [f32; 4] = [54.0, 44.0, 58.0, 46.0];
+/// `126 cold` takes 54 points in the strong figures: the last column is 62 wide.
+const NUM_W: [f32; 4] = [54.0, 44.0, 58.0, 62.0];
+/// The room inside a row's right end, so that its last number does not touch the row's ring.
+const ROW_END: f32 = 8.0;
 /// The room inside the card of the days.
 const DAYS_PAD: f32 = 10.0;
 const CELL_GAP: f32 = 8.0;
@@ -578,7 +582,7 @@ pub fn view(s: &Desk, cx: &Cx<Desk>, p: &Pal) -> El {
 /// The room the days take in a window `window_w` wide, and the width of a strip.
 pub fn layout(window_w: f32) -> (f32, f32) {
     let days = (window_w - 2.0 * PAD - GAP - COLUMN_W).max(320.0);
-    let strip = days - 2.0 * DAYS_PAD - LABEL_W - NUM_W.iter().sum::<f32>() - CELL_GAP * NUM_W.len() as f32 - CELL_GAP;
+    let strip = days - 2.0 * DAYS_PAD - LABEL_W - NUM_W.iter().sum::<f32>() - CELL_GAP * NUM_W.len() as f32 - CELL_GAP - ROW_END;
     (days, strip.max(120.0))
 }
 
@@ -709,6 +713,7 @@ fn head(w: &Week, strip_w: f32, p: &Pal) -> El {
         .key("week-head")
         .w_full()
         .h(18.0)
+        .pr(ROW_END)
         .gap(CELL_GAP)
         .center_y()
         .child(row().w(LABEL_W).child(text("Day").font(pal::SMALL_STRONG).ink(p.ink2).single_line()));
@@ -774,7 +779,7 @@ fn day_row(s: &Desk, w: &Week, r: &Row, strip_w: f32, ringed: bool, p: &Pal) -> 
         .gap(1.0)
         .child(text(weekday(date)).key("day-weekday").font(pal::STRONG).ink(ink).single_line())
         .child(text(local_time(noon, "%-d %b")).key("day-date").font(pal::SMALL).ink(if today { p.accent } else { p.ink3 }).single_line());
-    let mut line = row().key(format!("week-day-{date}")).w_full().h(ROW_H).gap(CELL_GAP).center_y().radius(R_ROW).child(label);
+    let mut line = row().key(format!("week-day-{date}")).w_full().h(ROW_H).pr(ROW_END).gap(CELL_GAP).center_y().radius(R_ROW).child(label);
     match r.kind {
         RowKind::NoLogs => {
             return line.child(text("no logs").key("day-nologs").font(pal::SMALL).ink(p.ink3).single_line().grow(1.0));
@@ -1113,6 +1118,7 @@ fn total_row(w: &Week, strip_w: f32, p: &Pal) -> El {
         .key("week-totals")
         .w_full()
         .h(28.0)
+        .pr(ROW_END)
         .gap(CELL_GAP)
         .center_y()
         .child(text(total_label(w)).key("total-label").w(LABEL_W + CELL_GAP + strip_w).pl(6.0).font(pal::STRONG).ink(p.ink).single_line().truncate());
@@ -1235,11 +1241,6 @@ fn rhythm_lines(s: &Desk, w: &Week, p: &Pal) -> El {
     }
     if let Some(g) = t.gone_line().filter(|_| !t.all_gone()) {
         c = c.child(text(g).key("line-gone").w_full().wrap().pt(4.0).font(pal::SMALL).ink(p.ink3));
-    }
-    if let Some(l) = l {
-        let took = read(s).map_or(0.0, |r| r.took.as_secs_f64());
-        let line = format!("read {} in {took:.1} s", count(l.files as u64, "log", "logs"));
-        c = c.child(text(line).key("line-read").w_full().pt(4.0).font(pal::SMALL).ink(p.ink3).single_line());
     }
     c
 }
@@ -1392,17 +1393,25 @@ fn change_row(c: &Changes, sec: Section, r: &tokprof_core::pool::Row, first: f64
         (true, false) => "▸",
     };
     let name = r.name.clone();
-    let line = row()
+    // In the narrow column the name takes a line of its own, and the bar, the share and the
+    // dollars go under it, so that the name is not cut.
+    let name_line = row()
         .w_full()
-        .h(24.0)
-        .px(4.0)
+        .h(20.0)
         .gap(6.0)
         .center_y()
         .child(row().w(10.0).child(text(chevron).font(pal::SMALL).ink(p.ink3).single_line()))
-        .child(text(r.name.clone()).key("label").font(pal::BODY).ink(p.ink).single_line().truncate().grow(1.0).shrink().min_w(0.0))
-        .child(row().w(48.0).child(overlay::meter(r.usd / first, p.accent.alpha(0.75), p, 5.0)))
+        .child(text(r.name.clone()).key("label").font(pal::BODY).ink(p.ink).single_line().truncate().grow(1.0).shrink().min_w(0.0));
+    let numbers = row()
+        .w_full()
+        .h(18.0)
+        .pl(16.0)
+        .gap(6.0)
+        .center_y()
+        .child(row().grow(1.0).min_w(0.0).child(overlay::meter(r.usd / first, p.accent.alpha(0.75), p, 5.0)))
         .child(row().w(40.0).justify_end().child(text(format!("{:.1}%", 100.0 * r.share)).key("share").font(pal::SMALL_NUM).ink(p.ink2).single_line()))
         .child(row().w(54.0).justify_end().child(text(usd(r.usd)).key("amount").font(pal::STRONG_NUM).ink(p.accent).single_line()));
+    let line = col().w_full().px(4.0).py(2.0).child(name_line).child(numbers);
     let line = line.key(format!("wchange-{at}")).radius(R_ROW).role("button").label(r.name.clone());
     let line = if ringed { line.fill(p.sel) } else { line.hover(p.hover) };
     let line = line.on_press(move |s: &mut Desk| {
@@ -1554,8 +1563,10 @@ mod tests {
     fn a_strip_at_960_points_keeps_the_column() {
         let (days, strip) = layout(960.0);
         assert_eq!(days, 960.0 - 2.0 * PAD - GAP - COLUMN_W);
-        assert!(strip >= 230.0, "{strip}");
+        // The cold column and the room at the rows' right end take 24 points of it since the
+        // design review of 1 December 2026.
+        assert!(strip >= 220.0, "{strip}");
         let (_, wide) = layout(1500.0);
-        assert!(wide >= 770.0, "{wide}");
+        assert!(wide >= 760.0, "{wide}");
     }
 }
