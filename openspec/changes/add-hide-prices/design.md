@@ -48,11 +48,11 @@ Rune blurs whole elements only, and a child on a text element breaks its measure
 
 - The mask keeps its place in the text, so the words around it do not move, and its glyphs are not drawn.
 - A keyed `TextHighlight` with no color covers the mask; the laid-out text gives its rect.
-- The text was built inside a layer, opened where a pane scrolls or a memo keeps it (the lanes, the day's summary and its body, the inspector and its pane, the Sessions inspector and its pane, the bodies of Week and the periods), and at the root for the rest. The layer's element takes, over each mask's rect, an out-of-flow copy of the mask text in the size its line height gives, blurred at 3 points like a whole mask. A copy scrolls and clips with its pane. A mask whose rect is outside the layer's element (the pinned request timeline) goes to the layer around it.
+- The text was built inside a layer, opened where a pane scrolls or a memo keeps it (the lanes, the day's summary and its body, the inspector and its pane, the Sessions inspector and its pane, the bodies of Week and the periods, and each row of the Sessions list, which the list builds when it mounts the row), and at the root for the rest. The layer's element takes, over each mask's rect, an out-of-flow copy of the mask text in the size its line height gives, blurred at 3 points like a whole mask. A copy scrolls and clips with its pane. A mask whose rect is outside the layer's element (the pinned request timeline) goes to the layer around it.
 - The copy has the color of the mask's own span, or else of its text: `masked::Ink::ink` sets a text's color and its copies'.
 - Layout reads in a memo are tracked, so a pane builds again when a mask moves; a mask not laid out yet is drawn on the next frame.
 
-The copy holds the mask, not the digits, so no blur can be undone into an amount. `El::backdrop_blur` would keep the text's color by itself, but Rune blurs only 4 of them in a frame. Where no layer is open, and in the menu bar, which cannot blur, the mask is drawn plain: it holds no digit. Money axes in `charts.rs` draw no labels while hidden; the grid lines and bars are drawn as before. The memos of the window's panes hash the switch, so a toggle draws them again.
+The copy holds the mask, not the digits, so no blur can be undone into an amount. `El::backdrop_blur` would keep the text's color by itself, but Rune blurs only 4 of them in a frame. In the menu bar, which cannot blur, the mask is drawn plain: it holds no digit. Where no layer is open it would be drawn plain too; every screen is checked for that. Money axes in `charts.rs` draw no labels while hidden; the grid lines and bars are drawn as before. The memos of the window's panes hash the switch, so a toggle draws them again.
 
 ### 4. Kept text is masked when it is shown
 
@@ -71,7 +71,8 @@ Tests run in parallel threads of one process, so a test that turned the process-
 - [A money formatter is missed, and an amount shows through] → A test renders every view of a fixture with prices hidden (the ui at several sizes, the desk tree of Day, Sessions, Week, Month, Quarter, Year, Requests and Tools) and fails on any `$` followed by a digit.
 - [Same width shows the size of an amount] → Accepted by default (the author's decision 1 in the proposal); the mask function is the only place to change if a fixed `$•••` is chosen.
 - [Blur on many cells slows a frame] → A mask in running text blurs only its copy, the size of the mask; a `--snap` of Day and Requests is checked for its frame time.
-- [A text outside every layer] → Its masks are drawn plain, without the blur: they hold no digit. Every pane and the root are layers.
+- [A text outside every layer] → Its masks would be drawn plain, without the blur; they hold no digit. Every pane, every row of the Sessions list and the root are layers, and a `--snap` of every scene and tab found no mask outside them.
+- [An overlay that animates in] → Its copies are drawn from its laid-out place, so they show once it has settled; while it moves in, the mask is not drawn at all.
 - [A kept text shows real amounts after a toggle] → Decision 4: shown copies are made from the written text on every toggle and on arrival.
 - [`$1` in a command line of an X-ray is masked too] → Accepted: it hides nothing that matters, and keeps the width.
 - [The per-thread test override hides a real threading bug] → The production path reads only the process-wide flag; one test checks a background render with the process-wide flag.

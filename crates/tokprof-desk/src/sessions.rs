@@ -835,15 +835,23 @@ fn slot_key(s: &Desk, i: usize) -> Cow<'_, str> {
 
 fn slot_el(s: &Desk, i: usize) -> El {
     let p = pal::pal(s.theme.get());
+    // A row is built when the list mounts it, outside the pane's layers, and keyed by its slot:
+    // a mask in its running text (a title with an amount) is drawn blurred over the row.
+    let masks = crate::masked::layer(&slot_key(s, i));
+    masks.over(slot_built(s, i, &p), p.ink2)
+}
+
+/// The row of slot `i`, as [`slot_el`] shows it.
+fn slot_built(s: &Desk, i: usize, p: &Pal) -> El {
     let layout = s.sessions.layout.borrow();
     match layout.slots.get(i).copied() {
-        Some(Slot::Row(r)) if r < s.browser.len() => session_row(s, r, &layout, &p),
-        Some(Slot::Day(date)) => day_header(date, layout.today, layout.headers.get(&date).copied().unwrap_or_default(), &p),
+        Some(Slot::Row(r)) if r < s.browser.len() => session_row(s, r, &layout, p),
+        Some(Slot::Day(date)) => day_header(date, layout.today, layout.headers.get(&date).copied().unwrap_or_default(), p),
         Some(Slot::Label(label)) => {
             row().w_full().h(ROW).px(PAD + 2.0).center_y().fill(p.bg).child(text(label).key("group-label").font(pal::SMALL_STRONG).ink(p.ink2).single_line())
         }
         Some(Slot::Project(g)) => match layout.groups.get(g) {
-            Some(group) => project_row(s, group, &layout, &p),
+            Some(group) => project_row(s, group, &layout, p),
             None => el().h(ROW),
         },
         _ => el().h(ROW),

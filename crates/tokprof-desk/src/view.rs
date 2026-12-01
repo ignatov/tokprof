@@ -40,20 +40,20 @@ pub fn view(s: &Desk, cx: &mut Cx<Desk>) -> El {
     s.theme.set(theme);
     let p = pal::pal(theme);
     let height = window_size(s, cx).1;
+    // A mask in running text outside the layers of the panes is drawn blurred over the root.
+    let masks = crate::masked::layer("root");
     // The image of a month in review: the card alone, filling the frame.
     if s.month.alone
         && let Some(card) = &s.month.card
     {
-        return col().key("root").w_full().h_full().fill(p.bg).child(crate::month::card_el(&card.month, &p, false));
+        return masks.over(col().key("root").w_full().h_full().fill(p.bg).child(crate::month::card_el(&card.month, &p, false)), p.ink2);
     }
     // The image of a year in review.
     if s.year.alone
         && let Some(y) = crate::year::card_year(s)
     {
-        return col().key("root").w_full().h_full().fill(p.bg).child(crate::month::year_card_el(y, &p, false));
+        return masks.over(col().key("root").w_full().h_full().fill(p.bg).child(crate::month::year_card_el(y, &p, false)), p.ink2);
     }
-    // A mask in running text outside the layers of the panes is drawn blurred over the root.
-    let masks = crate::masked::layer("root");
     let mut root = col()
         .key("root")
         .w_full()

@@ -852,3 +852,20 @@ fn the_project_cell_names_the_project_as_the_lanes_do() {
     assert_eq!(text_in(&rt, "proj-~/src/app", "col-project"), "app", "and so does a project's row");
     assert_eq!(text_in(&rt, "proj-temporary folders", "col-project"), "temporary folders");
 }
+
+#[test]
+fn hidden_prices_blur_the_spend_of_a_day_header_built_with_the_rows() {
+    tokprof_core::fmt::with_prices(true, || {
+        let mut rt = in_sessions(table_desk(true), (1400.0, 900.0));
+        settle(&mut rt);
+        let day = format!("sday-{}", today());
+        let total = inside(&rt, &day, "day-total").expect("today's header");
+        assert!(total.text.as_deref().is_some_and(|t| t.contains("$•") && !has_amount(t)), "{:?}", total.text);
+        let row = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(day.as_str())).expect("the header row").rect;
+        let blurred = rt.elements().into_iter().filter(|e| e.blur > 0.0 && e.label.as_deref() == Some(crate::masked::HIDDEN)).any(|e| {
+            let r = e.rect;
+            r[0] >= total.rect[0] - 0.5 && r[0] + r[2] <= total.rect[0] + total.rect[2] + 0.5 && r[1] >= row[1] - 0.5 && r[1] + r[3] <= row[1] + row[3] + 0.5
+        });
+        assert!(blurred, "a blurred copy of the mask lies over the header's spend");
+    });
+}
