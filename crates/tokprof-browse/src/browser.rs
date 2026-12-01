@@ -1763,6 +1763,19 @@ impl<T> Browser<T> {
         DayText { date, text, raw, raw_parts, parts, changes, size }
     }
 
+    /// The latest status message as it was written, whatever the switch of hidden prices is: it
+    /// changes only when a new message comes.
+    pub fn status_written(&self) -> &str {
+        &self.status.text
+    }
+
+    /// Takes this status message, and the text to show while prices are hidden, as a worker would
+    /// send them; for the tests of a screen.
+    #[doc(hidden)]
+    pub fn put_status(&mut self, text: &str, without_money: Option<&str>) {
+        self.status = Status { text: text.to_string(), without_money: without_money.map(str::to_string) };
+    }
+
     /// The latest status message, as the screen shows it: while prices are hidden, its amounts
     /// are masked, and a written profile is named without its count of samples.
     pub fn status(&self) -> String {

@@ -2083,3 +2083,36 @@ fn the_key_help_scrolls_only_when_its_groups_do_not_fit() {
     assert!(keys::layout((960.0, 640.0), reports::Mode::Day).scrolls);
     assert!(short.presented("keys-scroll").is_some(), "`↑ ↓ scroll` when they do not");
 }
+
+#[test]
+fn turning_the_price_switch_shows_the_status_in_its_other_form_without_bringing_it_back() {
+    tokprof_core::fmt::with_prices(false, || {
+        let mut rt = runtime(desk_of(3), (1400.0, 900.0));
+        rt.update(crate::sessions::show);
+        settle(&mut rt);
+        let (jfr, without) = ("wrote 233 samples (1 = $0.001) to ~/t/a.jfr", "wrote samples to ~/t/a.jfr");
+        rt.state.browser.put_status(jfr, Some(without));
+        settle(&mut rt);
+        assert_eq!(rt.state.status.0, jfr);
+        assert!(rt.state.status_shown());
+        // The status has gone from the bar; the switch does not bring it back.
+        let gone = Instant::now().checked_sub(Duration::from_secs(view::STATUS_SECS + 1)).unwrap();
+        rt.state.status.1 = gone;
+        typed(&mut rt, "$");
+        assert!(rt.state.prices_hidden());
+        assert!(!rt.state.status_shown(), "the old status stays away");
+        // A status on the bar shows in its other form, for the time it had left.
+        let (jfr, without) = ("wrote 9 samples (1 = $0.001) to ~/t/b.jfr", "wrote samples to ~/t/b.jfr");
+        rt.state.browser.put_status(jfr, Some(without));
+        settle(&mut rt);
+        assert_eq!(rt.state.status.0, without);
+        let came = rt.state.status.1;
+        typed(&mut rt, "$");
+        assert!(!rt.state.prices_hidden());
+        assert_eq!(rt.state.status, (jfr.to_string(), came));
+        // The window's own status is not replaced by the browser's.
+        rt.state.status = ("saved ~/t/m.png".into(), Instant::now());
+        typed(&mut rt, "$");
+        assert_eq!(rt.state.status.0, "saved ~/t/m.png");
+    });
+}

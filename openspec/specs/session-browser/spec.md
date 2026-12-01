@@ -434,6 +434,10 @@ In `tokprof ui`, `$` SHALL turn Hide prices (see hidden-prices) on and off when 
 - **WHEN** a filter is being typed and the user presses `$`
 - **THEN** `$` is added to the filter
 
+#### Scenario: A written JFR
+- **WHEN** prices are hidden and the footer reads that `f` wrote a JFR
+- **THEN** it reads `wrote samples to ~/tokprof/<id>.jfr`: no count of samples and no unit, which together give the session's cost; the file holds the real ones
+
 ### Requirement: Hide prices for one run
 In `tokprof ui`, Hide prices SHALL last for one run: every run starts with prices shown, and the switch is saved nowhere. The hidden option `--hide-prices`, not listed in `tokprof ui --help`, hides prices in the frame of `--dump`, to check the mask without a terminal.
 

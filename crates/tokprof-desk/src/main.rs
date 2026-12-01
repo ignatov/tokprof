@@ -238,8 +238,8 @@ pub struct Desk {
     pub live: bool,
     /// The status the bar shows, the browser's or the window's own, and when it came.
     pub status: (String, Instant),
-    /// The browser's status as the last poll saw it.
-    pub browser_status: String,
+    /// The browser's status as the last poll saw it: as it was written, and as it was shown.
+    pub browser_status: (String, String),
     /// The appearance and the themes, and the store that keeps them: the app's settings file in a
     /// window, memory without one.
     pub settings: settings::Settings,
@@ -337,7 +337,7 @@ impl Desk {
             panel: None,
             palette: None,
             help: false,
-            browser_status: String::new(),
+            browser_status: (String::new(), String::new()),
             browser,
             theme: Cell::new(themes::default(true)),
             pane_offset: Rc::default(),
@@ -680,9 +680,17 @@ fn poll(s: &mut Desk, _: f64, tx: &mut Tx) -> bool {
     let minute = now / 60_000;
     let turned = day && s.minute != minute;
     s.minute = minute;
-    if s.browser.status() != s.browser_status {
-        s.browser_status = s.browser.status().to_string();
-        s.status = (s.browser_status.clone(), Instant::now());
+    if s.browser.status_written() != s.browser_status.0 {
+        s.browser_status = (s.browser.status_written().to_string(), s.browser.status());
+        s.status = (s.browser_status.1.clone(), Instant::now());
+    } else if s.browser.status() != s.browser_status.1 {
+        // Only the switch of hidden prices turned: the status shows in its other form, for the
+        // time it had left, and only while the bar still shows the browser's own.
+        let shown = s.browser.status();
+        if s.status.0 == s.browser_status.1 {
+            s.status.0 = shown.clone();
+        }
+        s.browser_status.1 = shown;
     }
     if s.status_shown() {
         tx.wake_after(Duration::from_secs(view::STATUS_SECS).saturating_sub(s.status.1.elapsed()) + Duration::from_millis(5));
