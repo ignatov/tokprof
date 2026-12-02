@@ -533,6 +533,26 @@ mod tests {
     }
 
     #[test]
+    fn a_log_that_is_no_longer_its_agents_goes() {
+        // The entry of a log still on disk that its agent's source no longer finds, as after the
+        // agent was renamed, goes with its actions; the entry of a deleted log stays.
+        let dir = scratch("not-its-agents");
+        let catalog = catalog_at(&dir.join("projects"));
+        let other = dir.join("other");
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::write(other.join("a.sse.gz"), b"").unwrap();
+        let mut renamed = kept("claude", &other.join("a.sse.gz"), "~/src/app");
+        renamed.actions = vec![(1_788_256_800_000, true)];
+        let path = dir.join(daystore::FILE_NAME);
+        let entries = vec![renamed, kept("claude", &dir.join("deleted").join("b.jsonl"), "~/src/app")];
+        Store { path: path.clone(), entries, ..Store::default() }.save().unwrap();
+        let (store, r) = update(&catalog, &catalog.agents(), &Pricing::defaults(), &path, |_, _| {}).unwrap();
+        assert_eq!((r.gone, r.changed), (1, true));
+        assert_eq!(store.entries.iter().map(|e| e.key.as_str()).collect::<Vec<_>>(), [dir.join("deleted").join("b.jsonl").to_string_lossy()]);
+        assert_eq!(Store::load(&path, 0).entries.len(), 1, "the store is written without it");
+    }
+
+    #[test]
     fn a_moved_log_counts_once() {
         let dir = scratch("moved");
         let logs = dir.join("projects");

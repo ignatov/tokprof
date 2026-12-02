@@ -84,7 +84,7 @@ On each run, tokprof SHALL use an entry while its log has the same path, length 
 - **THEN** every log that still exists is read again once, about 45 s on the author's logs, so that a fix to the numbers reaches the old days too
 
 ### Requirement: Logs that are gone
-An entry whose log no longer exists SHALL stay in the store, whatever its fingerprint, and count in the calendar. When a log of the same agent with the same session id and main session id was read at another path, the entry of the old path is dropped; while that log cannot be read, the old entry stays. The calendar says how many of its days come only from logs that are gone.
+An entry whose log no longer exists SHALL stay in the store, whatever its fingerprint, and count in the calendar. When a log of the same agent with the same session id and main session id was read at another path, the entry of the old path is dropped; while that log cannot be read, the old entry stays. An entry whose log is on disk but no longer its agent's is dropped. The calendar says how many of its days come only from logs that are gone.
 
 #### Scenario: Claude Code deleted old logs
 - **WHEN** Claude Code deleted the logs of September after 30 days, and the store has their entries
@@ -93,6 +93,10 @@ An entry whose log no longer exists SHALL stay in the store, whatever its finger
 #### Scenario: A log moved
 - **WHEN** an agent moved a log to its archive folder
 - **THEN** its days count once
+
+#### Scenario: An agent renamed
+- **WHEN** the store holds entries of the agent `copilot` from the saved logs of the Copilot cloud agent, which became the agent `copilot-cloud`, and the logs are still on disk
+- **THEN** the entries are dropped, so their actions find no night, and Sessions' day headers read Day's Spend card
 
 ### Requirement: Writing the store
 tokprof SHALL write the store only when an entry changed: to a new file in the cache folder, flushed to disk, then renamed over the old one, so that a reader sees the old store or the new one. The last of two writers wins. A failed write removes its new file and warns after the output. A store that cannot be parsed is kept as `days-2.json.broken-<UTC time>`, never over an earlier one, and started anew.

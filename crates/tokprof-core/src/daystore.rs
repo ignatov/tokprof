@@ -408,13 +408,15 @@ pub fn refresh(
     }
     out.read = stale;
     // The entries of the logs not found: moved ones go, once the log at the new key has an entry
-    // of its own; the others stay as the only record.
+    // of its own; so does one whose log is still on disk but no longer its agent's, such as a log
+    // of an agent that was renamed. The others stay as the only record.
     let ids: HashSet<(String, String, String)> =
         store.entries.iter().filter(|e| live.contains(&e.key)).map(|e| (e.agent.clone(), e.session.clone(), e.main.clone())).collect();
     let before = store.entries.len();
     store.entries.retain(|e| {
         let refreshed = names.contains(e.agent.as_str());
-        !(refreshed && !live.contains(&e.key) && ids.contains(&(e.agent.clone(), e.session.clone(), e.main.clone())))
+        let moved = ids.contains(&(e.agent.clone(), e.session.clone(), e.main.clone()));
+        !(refreshed && !live.contains(&e.key) && (moved || Path::new(&e.key).is_file()))
     });
     out.changed |= store.entries.len() != before;
     for e in &mut store.entries {
