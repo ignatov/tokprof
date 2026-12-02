@@ -330,7 +330,7 @@ In Sessions, the table SHALL have the keyboard to start with. ↑ and ↓ (`k`, 
 - **THEN** `out.png` shows one row per project, the costliest first, with its subtotals
 
 ### Requirement: Rows of a day
-In time order, a session SHALL have a row under each day on which it or its subagents made a request, by the days the headers use, and under the day of its last activity if it made none then. On a day's row, `Requests`, `Cost`, `Avoidable` and `Cold` are that day's, from the day store, and `Last` is the last activity on the row of its day, else the last request that day. While the day store is being filled, a session has one row with its whole-life values.
+In time order, a session SHALL have a row under each day on which it or its subagents made a request, by the days the headers use, and under the day of its last activity if it made none then. On a day's row, `Requests`, `Cost`, `Avoidable` and `Cold` are that day's, from the day store or, until it has them, the session's own; `Last` is the last activity on the row of its day, else the last request that day. While the day store is being filled, a session has one row with its whole-life values.
 
 #### Scenario: A session of two days
 - **WHEN** a session spent $90 on Monday and $28 today, and was last active today
@@ -347,6 +347,10 @@ In time order, a session SHALL have a row under each day on which it or its suba
 #### Scenario: Last active without a request
 - **WHEN** a session made its last request yesterday at 23:10, and today at 09:00 its log got a timed record without a request
 - **THEN** it has a row under `Yesterday` with yesterday's amounts and `Last` `23:10`, and a row under `Today` whose `Requests`, `Cost`, `Avoidable` and `Cold` read `—`
+
+#### Scenario: A day the store has nothing of yet
+- **WHEN** a session spent $50 on two earlier days, and its first request today brought its own cost to $58 before the store was read again
+- **THEN** its row under `Today` reads `$8` and `day 3 of 3 · $58 in all`, and `Today`'s header counts the $8
 
 #### Scenario: The store being filled
 - **WHEN** the day store is being filled

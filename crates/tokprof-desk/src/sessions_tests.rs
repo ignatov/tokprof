@@ -1205,3 +1205,32 @@ fn a_session_that_comes_or_goes_leaves_the_table_on_the_day_row_scrolled_to() {
     assert_eq!(rt.presented(&three).map(|p| p.0), Some(before), "after one left too");
     assert_eq!((rt.state.current(), rt.state.sessions.day), (Some(0), Some(t - 3)));
 }
+
+#[test]
+fn a_new_session_and_the_first_request_of_a_new_day_show_their_numbers_before_the_store_has_them() {
+    // The store has id0's two earlier days and id1's today, but nothing of id0 today or of id2,
+    // a new session: their glances already count today's requests.
+    let rows = vec![srow(0, "claude", "~/src/app", today_at(2)), srow(1, "codex", "~/src/tool", today_at(10)), srow(2, "claude", "~/src/new", today_at(4))];
+    let mut desk = Desk::new(Browser::detached(Arc::new(Catalog::new(Vec::new(), PathBuf::new())), rows, Pricing::defaults(), frontend()), false);
+    let g = |cost: f64, requests: u64, avoidable: f64, cold: u64, started: i64, ended: i64, title: &'static str| Glance {
+        ended_ms: Some(ended),
+        ..glance(G { cost, requests, started, avoidable, cold, models: vec![("claude-opus-5-5", requests)], title, warm_until: None, working: None })
+    };
+    desk.browser.put_glance("id0", g(58.0, 5, 5.0, 2, day_at(3, 10), today_at(3), "Long fix"));
+    desk.browser.put_glance("id1", g(5.0, 1, 0.0, 0, today_at(11), today_at(11), "Quick check"));
+    desk.browser.put_glance("id2", g(7.0, 3, 1.5, 1, today_at(30), today_at(4), "New one"));
+    let mut long = spent("claude", "id0", &[(day_at(3, 11), 20.0), (day_at(2, 15), 30.0)]);
+    long.minutes[0].avoidable_usd = 4.0;
+    long.cold = vec![day_at(3, 11)];
+    let entries = vec![long, spent("codex", "id1", &[(today_at(11), 5.0)])];
+    desk.calendar.data.put_with(tokprof_core::calendar::Calendar::default(), Store { entries, ..Store::default() }, 0);
+    let rt = in_sessions(desk, (1400.0, 900.0));
+    let t = today();
+    let cells = |id: &str| ["col-requests", "col-cost", "col-avoidable", "col-cold", "col-note"].map(|c| text_in(&rt, id, c));
+    assert_eq!(cells("id0"), ["3", "$8.00", "$1.00", "1", "day 3 of 3 · $58.00 in all"], "the glance less the store's earlier days");
+    assert_eq!(cells("id2"), ["3", "$7.00", "$1.50", "1", ""], "a new session: its glance");
+    assert_eq!(cells(&format!("id0@{}", t - 2)), ["1", "$30.00", "—", "—", "day 2 of 3 · $58.00 in all"]);
+    // The rows still add up to their headers, and the footer to the headers.
+    assert_eq!(header(&rt, 0), "3 sessions · $20.00 spent");
+    assert_eq!((text_of(&rt, "foot-cost"), text_of(&rt, "foot-avoidable"), text_of(&rt, "foot-cold")), ("$70.00".into(), "$6.50".into(), "3".into()));
+}

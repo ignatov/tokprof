@@ -428,6 +428,19 @@ impl SessionDays {
         self.days.get(&date)?.get(&(agent.to_string(), main.to_string())).copied()
     }
 
+    /// What the main session `main` of `agent` did on all its days together.
+    pub fn whole(&self, agent: &str, main: &str) -> DaySum {
+        let key = (agent.to_string(), main.to_string());
+        let mut all = DaySum::default();
+        for d in self.days.values().filter_map(|d| d.get(&key)) {
+            all.usd += d.usd;
+            all.requests += d.requests;
+            all.avoidable_usd += d.avoidable_usd;
+            all.cold += d.cold;
+        }
+        all
+    }
+
     /// The days of the main session `main` of `agent` with a request, and its spend in all.
     pub fn life(&self, agent: &str, main: &str) -> Option<&Life> {
         self.lives.get(&(agent.to_string(), main.to_string()))

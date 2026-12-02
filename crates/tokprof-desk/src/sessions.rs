@@ -15,7 +15,7 @@ use rune::{Color, Cx, El, GrowthSpec, Key as RuneKey, KeyEvent, PopupMenu, Scrol
 use crate::masked::Ink;
 use crate::masked::text;
 use tokprof_browse::browser::{Key, QuickFilters, Sort, now_ms};
-use tokprof_core::calendar::SessionDays;
+use tokprof_core::calendar::{DaySum, SessionDays};
 use tokprof_core::fmt::{human_duration, int, local_time, usd};
 use tokprof_core::rhythm;
 
@@ -461,6 +461,15 @@ pub fn layout(s: &Desk) -> Layout {
                 Some(keys) => days.spend(*date, |a, m| keys.contains(&(a, m))),
             });
         }
+        // The rows the store has nothing of yet add their own numbers, as they show them.
+        for x in &out.slots {
+            if let &Slot::Row(r, Some(date)) = x
+                && let Some(u) = unstored_on(s, &days, r, date)
+                && let Some(h) = out.headers.get_mut(&date)
+            {
+                h.spend = Some(h.spend.unwrap_or(0.0) + u.usd);
+            }
+        }
     }
     out
 }
@@ -486,13 +495,57 @@ pub fn day_row(s: &Desk, days: &Days, r: usize, date: i64) -> Option<DayRow> {
     let store = days.store()?;
     let (agent, main) = s.browser.store_key(r);
     let home = days.date_of(s.browser.active_ms(r));
-    Some(day_of(store, agent, main, date, home))
+    Some(day_of(store, agent, main, date, home, unstored(s, store, r)))
 }
 
-/// The day `date` of the main session `main` of `agent`, whose last activity is on `home`.
-pub fn day_of(store: &SessionDays, agent: &str, main: &str, date: i64, home: i64) -> DayRow {
-    let sum = store.day(date, agent, main).unwrap_or_default();
-    let (dates, whole_usd) = store.life(agent, main).map_or((&[][..], 0.0), |l| (&l.dates[..], l.usd));
+/// A day of a session that the day store has nothing of yet: its date, what the session did on
+/// it, and the start of the minute of its last request.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Fresh {
+    pub date: i64,
+    pub sum: DaySum,
+    pub last_ms: i64,
+}
+
+/// The day of the last request of the session of row `r`, while the day store has nothing of it
+/// on that day yet: a new session, or the first request of a new day, until the store is read
+/// again. Its glance's sums less what the store has of it, so that its row shows its numbers at
+/// once; `None` when the store has that day, or the last request is not on the day of the last
+/// activity, the day the session has a row on.
+pub fn unstored(s: &Desk, store: &SessionDays, r: usize) -> Option<Fresh> {
+    let g = s.browser.glance(r)?;
+    let (agent, main) = s.browser.store_key(r);
+    let ended = g.ended_ms?;
+    let offset = &rhythm::local_offset;
+    let date = store.date_of(ended, offset);
+    if date != store.date_of(s.browser.active_ms(r), offset) || store.day(date, agent, main).is_some() {
+        return None;
+    }
+    let had = store.whole(agent, main);
+    let sum = DaySum {
+        usd: (g.cost - had.usd).max(0.0),
+        requests: g.requests.saturating_sub(had.requests),
+        avoidable_usd: (g.avoidable - had.avoidable_usd).max(0.0),
+        cold: g.cold_returns.saturating_sub(had.cold),
+    };
+    (sum.requests > 0).then_some(Fresh { date, sum, last_ms: ended - ended.rem_euclid(60_000) })
+}
+
+/// What the session of row `r` did on `date` that the day store has nothing of yet.
+fn unstored_on(s: &Desk, store: &SessionDays, r: usize, date: i64) -> Option<DaySum> {
+    unstored(s, store, r).filter(|f| f.date == date).map(|f| f.sum)
+}
+
+/// The day `date` of the main session `main` of `agent`, whose last activity is on `home`, with
+/// its `fresh` day the store has nothing of yet among its days.
+pub fn day_of(store: &SessionDays, agent: &str, main: &str, date: i64, home: i64, fresh: Option<Fresh>) -> DayRow {
+    let sum = store.day(date, agent, main).or(fresh.filter(|f| f.date == date).map(|f| f.sum)).unwrap_or_default();
+    let (mut dates, mut whole_usd) = store.life(agent, main).map_or((Vec::new(), 0.0), |l| (l.dates.clone(), l.usd));
+    if let Some(f) = fresh {
+        dates.push((f.date, f.last_ms));
+        dates.sort_unstable();
+        whole_usd += f.sum.usd;
+    }
     let n = dates.len();
     let place = dates.iter().position(|d| d.0 == date).map(|i| i + 1);
     // A session has a row per day with a request, and one more on the day of its last activity
@@ -511,7 +564,7 @@ pub fn note_on(s: &Desk, agent: &str, main: &str, date: i64) -> Option<String> {
     let days = days(s);
     let store = days.store()?;
     let home = s.browser.row_of(main).map_or(date, |r| days.date_of(s.browser.active_ms(r)));
-    day_of(store, agent, main, date, home).note
+    day_of(store, agent, main, date, home, None).note
 }
 
 /// 00:00 local time on the first of January of the year of `now`.
@@ -1493,7 +1546,7 @@ pub fn totals(s: &Desk) -> Totals {
                 && r < b.len()
             {
                 let (agent, main) = b.store_key(r);
-                let d = days.day(date, agent, main).unwrap_or_default();
+                let d = days.day(date, agent, main).or_else(|| unstored_on(s, days, r, date)).unwrap_or_default();
                 t.cost += d.usd;
                 t.avoidable += d.avoidable_usd;
                 t.cold += d.cold;
