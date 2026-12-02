@@ -340,6 +340,20 @@ fn the_rest_of_the_quarter_reads_other_and_its_count() {
 }
 
 #[test]
+fn a_complete_quarter_has_a_band_title_only_with_a_filter() {
+    let mut rt = in_view('4', (1500.0, 1200.0));
+    assert_eq!(text_of(&rt, "rep-title"), "Q4 2026 so far", "the current quarter adds `so far` to the bar's name");
+    click(&mut rt, "period-back");
+    fill(&mut rt);
+    assert_eq!(text_of(&rt, "period-name"), "Q3 2026");
+    assert_eq!(text_of(&rt, "rep-title"), "", "a complete quarter without a filter has no title: the bar names it");
+    assert!(!text_of(&rt, "rep-vs").is_empty(), "the note of what it compares with stays");
+    rt.update(|s, _| s.browser.set_filter("zebrafish"));
+    fill(&mut rt);
+    assert_eq!(text_of(&rt, "rep-title"), "Q3 2026 · zebrafish");
+}
+
+#[test]
 fn a_project_click_sets_the_filter_and_stays_on_the_period() {
     let mut rt = in_view('3', (1500.0, 2400.0));
     let at = rt.state.reports.sums().unwrap().projects.iter().position(|p| p.name == "~/src/zebrafish").unwrap();

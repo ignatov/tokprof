@@ -1000,6 +1000,19 @@ fn rows_under_an_open_project_leave_the_project_blank_and_indent_the_dot() {
 }
 
 #[test]
+fn the_agent_pills_fold_under_1240_points_so_a_pill_never_loses_its_name() {
+    let rt = in_sessions(with_selection(table_desk(true)), (1200.0, 900.0));
+    assert!(rt.presented("pill-agent-claude").is_none() && rt.presented("pill-agent-codex").is_none(), "no agent pills at 1200");
+    assert_eq!(text_of(&rt, "agent-picker-label"), "Agent: any");
+    assert!(sessions::inspector_shown(&rt.state), "the inspector still opens beside the table at 1200");
+    let rt = in_sessions(table_desk(true), (1400.0, 900.0));
+    assert!(rt.presented("agent-picker").is_none(), "pills at 1400");
+    for agent in ["claude", "codex"] {
+        assert_eq!(text_in(&rt, &format!("pill-agent-{agent}"), "pill-label"), agent, "the pill names its agent");
+    }
+}
+
+#[test]
 fn a_narrow_window_folds_the_agent_pills_into_a_picker_and_the_toolbar_fits() {
     let rt = in_sessions(table_desk(true), (1400.0, 900.0));
     assert!(rt.presented("pill-agent-claude").is_some() && rt.presented("agent-picker").is_none(), "pills in a wide window");

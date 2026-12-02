@@ -976,8 +976,8 @@ pub fn cards_row(cards: Vec<El>, per: usize, w: f32) -> El {
 }
 
 /// The title of the band: the period, `so far` while it runs, and the filter; and the note of
-/// what it compares with. Month has a title only when it adds to the bar's name: the current
-/// month, or a filter.
+/// what it compares with. Month, Quarter and Year have a title only when it adds to the bar's
+/// name: the current period, or a filter.
 fn band_head(s: &Desk, p: &Pal) -> El {
     let r = &s.reports;
     let period = r.period();
@@ -989,7 +989,7 @@ fn band_head(s: &Desk, p: &Pal) -> El {
     if !t.is_empty() {
         title += &format!(" · {t}");
     }
-    if r.mode == Mode::Month && !is_current(s) && t.is_empty() {
+    if !is_current(s) && t.is_empty() {
         title.clear();
     }
     let note = r.sums().map(|x| x.before.note(period.previous(), offset())).unwrap_or_default();

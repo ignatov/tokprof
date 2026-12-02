@@ -290,10 +290,9 @@ pub fn fit(width: f32, flat: bool, years: bool, narrow: bool) -> Vec<(Col, f32)>
 const SPARE_TITLE: f32 = 240.0;
 const PROJECT_MORE: f32 = 48.0;
 const PROJECT_LESS: f32 = 30.0;
-/// Under this window width the agents' pills show their dots and counts without their names.
-const COMPACT_W: f32 = 1240.0;
-/// Under this window width the agents' pills fold into one picker, and the inspector starts closed
-/// and opens over the table's right part.
+/// Under this window width the agents' pills fold into one picker, so a pill never loses its name.
+const FOLD_W: f32 = 1240.0;
+/// Under this window width the inspector starts closed and opens over the table's right part.
 pub const NARROW_W: f32 = 1100.0;
 
 /// Whether the window is narrower than `NARROW_W`.
@@ -575,11 +574,6 @@ fn glance_version(s: &Desk) -> Option<(u64, u64, u64)> {
 
 /// A pill of the toolbar: its label, the count it keeps, and its dot for an agent.
 fn pill(key: String, label: &str, count: Option<usize>, agent: Option<Color>, on: bool, p: &Pal) -> El {
-    pill_named(key, label, true, count, agent, on, p)
-}
-
-/// A pill whose label shows, or only its dot and count, the label in its help.
-fn pill_named(key: String, label: &str, named: bool, count: Option<usize>, agent: Option<Color>, on: bool, p: &Pal) -> El {
     let mut pill = row()
         .key(key)
         .h(24.0)
@@ -598,13 +592,8 @@ fn pill_named(key: String, label: &str, named: bool, count: Option<usize>, agent
     if let Some(c) = agent {
         pill = pill.child(dot(c, 7.0));
     }
-    if !named {
-        pill = pill.help(label.to_string());
-    } else {
-        pill = pill.child(
-            text(label.to_string()).key("pill-label").font(if on { pal::STRONG } else { pal::BODY }).ink(if on { p.accent } else { p.ink }).single_line(),
-        );
-    }
+    pill = pill
+        .child(text(label.to_string()).key("pill-label").font(if on { pal::STRONG } else { pal::BODY }).ink(if on { p.accent } else { p.ink }).single_line());
     if let Some(n) = count {
         pill = pill.child(text(int(n as u64)).key("pill-count").font(pal::SMALL_NUM).ink(if on { p.accent } else { p.ink3 }).single_line());
     }
@@ -677,9 +666,9 @@ fn toolbar(s: &Desk, p: &Pal) -> El {
                 .on_press_tx(|s: &mut Desk, tx| quick(s, tx, |q| q.this_week = !q.this_week)),
         )
         .child(vsep(p));
-    let compact = s.window.0 > 0.0 && s.window.0 < COMPACT_W;
-    let agents = if narrow(s) { Vec::new() } else { b.agents() };
-    if narrow(s) {
+    let folded = s.window.0 > 0.0 && s.window.0 < FOLD_W;
+    let agents = if folded { Vec::new() } else { b.agents() };
+    if folded {
         bar = bar.child(agent_picker(s, p));
     }
     for (agent, _) in agents {
@@ -687,7 +676,7 @@ fn toolbar(s: &Desk, p: &Pal) -> El {
         let place = s.browser.agent_place(&agent).unwrap_or(0);
         let n = count(QuickFilters { agents: vec![agent.clone()], ..Default::default() });
         let name = agent.clone();
-        let pill = pill_named(format!("pill-agent-{agent}"), &agent, !compact, n, Some(p.agents[place % p.agents.len()]), on, p);
+        let pill = pill(format!("pill-agent-{agent}"), &agent, n, Some(p.agents[place % p.agents.len()]), on, p);
         bar = bar.child(pill.on_press_tx(move |s: &mut Desk, tx| {
             let name = name.clone();
             quick(s, tx, move |q| match q.agents.iter().position(|a| *a == name) {
