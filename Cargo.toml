@@ -24,9 +24,13 @@ tokprof-source-copilot = { path = "sources/copilot" }
 tokprof-source-copilot-cloud = { path = "sources/copilot-cloud" }
 ansi-to-tui = "8"
 anyhow = "1"
+# The arena the values of a log line live in, so that a line costs no allocation of its own.
+bumpalo = { version = "3.20", features = ["collections"] }
 chrono = "0.4"
 clap = { version = "4.5", features = ["derive"] }
 flate2 = "1"
+# Byte and substring search with the processor's SIMD instructions, and a scalar fallback.
+memchr = "2.7"
 notify = "8"
 prost = "0.13"
 ratatui = "0.30"

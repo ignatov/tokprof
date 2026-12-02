@@ -13,6 +13,8 @@ use anyhow::{Context, Result, bail};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
+pub mod json;
+
 /// A log file for reading, decompressed when it ends in `.zst` or `.gz`.
 pub fn open(path: &Path) -> Result<Box<dyn BufRead>> {
     if is_compressed(path) {
@@ -280,6 +282,27 @@ fn hand_over(line: &[u8], f: &mut impl FnMut(&str) -> ControlFlow<()>) -> Contro
     match std::str::from_utf8(line) {
         Ok(s) => f(s),
         Err(_) => f(&String::from_utf8_lossy(line)),
+    }
+}
+
+/// A text to look for in many lines, such as the name of a field that tells whether a line is
+/// worth reading. The search uses the SIMD instructions of the processor, with a scalar fallback.
+pub struct Needle(memchr::memmem::Finder<'static>);
+
+impl Needle {
+    pub fn new(text: &'static str) -> Needle {
+        Needle(memchr::memmem::Finder::new(text))
+    }
+
+    /// Whether the line holds the text.
+    pub fn is_in(&self, line: &str) -> bool {
+        self.0.find(line.as_bytes()).is_some()
+    }
+
+    /// Whether the line holds the text right before one of `ends`.
+    pub fn is_before(&self, line: &str, ends: &[&str]) -> bool {
+        let rest = |at: usize| &line.as_bytes()[at + self.0.needle().len()..];
+        self.0.find_iter(line.as_bytes()).any(|at| ends.iter().any(|end| rest(at).starts_with(end.as_bytes())))
     }
 }
 

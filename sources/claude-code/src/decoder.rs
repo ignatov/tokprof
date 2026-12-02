@@ -15,8 +15,9 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
+#[cfg(test)]
 use serde_json::{Value, json};
 use tokprof_core::api::ApiId;
 use tokprof_core::labels::{display_path, message_label};
@@ -26,7 +27,10 @@ use tokprof_core::model::{
 };
 use tokprof_core::source::{AgentId, Decoder};
 use tokprof_core::trigger::{CallClass, Pending, Trigger};
-use tokprof_logio::{canonical_hash, canonical_string, json_len, parse_ts_ms, str_at, u64_at};
+use tokprof_logio::Needle;
+use tokprof_logio::json::{self, Arena, CanonicalHash, Json, Sink, canonical_string, canonical_string_without, json_len, len_at, str_at, ts_ms, u64_at};
+#[cfg(test)]
+use tokprof_logio::{canonical_hash, parse_ts_ms};
 
 use crate::tools::{self, asks_the_user, call_class, tool_target};
 
@@ -39,6 +43,38 @@ const IMAGE_CHARS: u64 = 5_000;
 /// the break at the next turn and writes "Compacted using a summary written while you were away ·
 /// turn off with …" (found in the 2.1.316 binary, not yet seen in a log).
 const IDLE_NOTICES: [&str; 2] = ["Compacted while idle", "Compacted using a summary written while you were away"];
+
+/// What tells that a line is worth reading, before it is read.
+struct Marks {
+    /// The start of a `type` field; `KINDS` are the values that count.
+    kind: Needle,
+    compact_boundary: Needle,
+    idle_notices: [Needle; 2],
+    /// A message the user typed while the agent worked.
+    queued_command: Needle,
+    /// Tools that became available, among them MCP servers' tools.
+    deferred_tools: Needle,
+    /// An attempt of a request that failed and is sent again.
+    api_error: Needle,
+}
+
+/// The values of `type` of the lines read: `assistant`, `user`, the request-audit lines, which
+/// start with `api-request`, `cost-state`, `ai-title` and `custom-title`.
+const KINDS: &[&str] = &["assistant\"", "user\"", "api-request", "cost-state\"", "ai-title\"", "custom-title\""];
+
+static MARKS: LazyLock<Marks> = LazyLock::new(|| Marks {
+    kind: Needle::new("\"type\":\""),
+    compact_boundary: Needle::new("\"compact_boundary\""),
+    idle_notices: IDLE_NOTICES.map(Needle::new),
+    queued_command: Needle::new("\"queued_command\""),
+    deferred_tools: Needle::new("\"deferred_tools_delta\""),
+    api_error: Needle::new("\"api_error\""),
+});
+
+/// How the canonical form of an `assistant` message starts and ends around its content items:
+/// its keys sorted, `content` before `role`.
+const MESSAGE_START: &str = "{\"content\":[";
+const MESSAGE_END: &str = "],\"role\":\"assistant\"}";
 
 /// What `subagents/agent-<id>.meta.json` tells about a subagent.
 #[derive(Clone, Debug, Default)]
@@ -83,11 +119,28 @@ struct ApiError {
     error: Option<String>,
 }
 
+/// What the `usage` of a response says: its own counts, and its `iterations` when it has several,
+/// as a response that consulted the advisor does.
+#[derive(Clone, Default)]
+struct LoggedUsage {
+    total: Usage,
+    iterations: Vec<Iteration>,
+}
+
+/// One of the `iterations` of a `usage`: whether its `type` is `advisor_message`, its `model`,
+/// and its counts.
+#[derive(Clone)]
+struct Iteration {
+    advisor: bool,
+    model: Option<String>,
+    usage: Usage,
+}
+
 #[derive(Clone)]
 struct Response {
     ts_ms: i64,
     model: String,
-    usage: Value,
+    usage: LoggedUsage,
     message_id: Option<String>,
     version: Option<String>,
     agent_id: String,
@@ -108,6 +161,22 @@ struct Response {
     ended_ms: i64,
     /// The `api_error` lines of its chain between its input and its first line.
     errors: Vec<ApiError>,
+}
+
+/// The response whose lines are being read: Claude Code writes a response one content block per
+/// line, and requests send it back merged.
+#[derive(Clone)]
+struct Partial {
+    /// Its `message.id`.
+    id: String,
+    /// Its lines with content so far, as the transcript has them: the merged message is read
+    /// from them when no message has its hash yet.
+    lines: Vec<String>,
+    /// The hash of the merged message, up to its content items so far, and how many they are.
+    hash: CanonicalHash,
+    items: usize,
+    /// The hash of the merged message while all its items are of one line: that line's hash.
+    single: Option<String>,
 }
 
 /// Reads a Claude Code transcript, one line at a time.
@@ -139,7 +208,7 @@ pub(crate) struct Parser {
     requests: Vec<ApiRequest>,
     responses: Vec<Response>,
     response_by_key: HashMap<String, usize>,
-    assistant: Option<(String, Vec<Value>)>,
+    assistant: Option<Partial>,
     /// `compact_boundary` lines: time and `compactMetadata.trigger`.
     compactions: Vec<(i64, Option<String>)>,
     /// Times of the notices Claude Code writes after an idle compaction, in either mode.
@@ -178,6 +247,10 @@ pub(crate) struct Parser {
     call_by_id: HashMap<String, usize>,
     /// The MCP servers of the tool lists and deferred-tool lines.
     mcp_servers: BTreeSet<String>,
+    /// Where the values of the line being read live; it holds nothing between lines.
+    arena: Arena,
+    /// The canonical form of the content items of a line, while it is hashed twice.
+    items: String,
 }
 
 impl Parser {
@@ -220,78 +293,82 @@ impl Parser {
             calls: Vec::new(),
             call_by_id: HashMap::new(),
             mcp_servers: BTreeSet::new(),
+            arena: Arena::new(),
+            items: String::new(),
         }
     }
 
     fn line(&mut self, line: &str) {
-        let interesting = line.contains("\"type\":\"assistant\"")
-            || line.contains("\"type\":\"user\"")
-            || line.contains("\"type\":\"api-request")
-            || line.contains("\"compact_boundary\"")
+        let marks = &*MARKS;
+        let interesting = marks.kind.is_before(line, KINDS)
+            || marks.compact_boundary.is_in(line)
             // An idle notice only follows a boundary, so other lines need no extra search.
-            || (self.after_boundary && IDLE_NOTICES.iter().any(|n| line.contains(n)))
-            || line.contains("\"type\":\"cost-state\"")
-            || line.contains("\"type\":\"ai-title\"")
-            || line.contains("\"type\":\"custom-title\"")
-            // A message the user typed while the agent worked.
-            || line.contains("\"queued_command\"")
-            // Tools that became available, among them MCP servers' tools.
-            || line.contains("\"deferred_tools_delta\"")
-            // An attempt of a request that failed and is sent again.
-            || line.contains("\"api_error\"");
+            || (self.after_boundary && marks.idle_notices.iter().any(|n| n.is_in(line)))
+            || marks.queued_command.is_in(line)
+            || marks.deferred_tools.is_in(line)
+            || marks.api_error.is_in(line);
         if !interesting {
             return;
         }
-        let Ok(v) = serde_json::from_str::<Value>(line) else { return };
+        let mut arena = std::mem::take(&mut self.arena);
+        if let Some(v) = json::parse(&arena, line) {
+            self.record(v, line, &arena);
+        }
+        arena.reset();
+        self.arena = arena;
+    }
+
+    /// Takes a line that was read: its value, its text, and the arena the value lives in.
+    fn record(&mut self, v: Json<'_>, line: &str, arena: &Arena) {
         if !self.entrypoint_seen
-            && let Some(entrypoint) = str_at(&v, "entrypoint").filter(|e| !e.is_empty())
+            && let Some(entrypoint) = str_at(v, "entrypoint").filter(|e| !e.is_empty())
         {
             self.entrypoint_seen = true;
             // `claude -p` runs as `sdk-cli`.
             self.session.scripted = entrypoint == "sdk-cli";
         }
-        match str_at(&v, "type") {
-            Some("user") => self.user(&v),
-            Some("attachment") => self.attachment(&v),
+        match str_at(v, "type") {
+            Some("user") => self.user(v),
+            Some("attachment") => self.attachment(v),
             Some("assistant") => {
                 self.after_boundary = false;
-                self.assistant(&v)
+                self.assistant(v, line, arena)
             }
-            Some("api-request") => self.api_request(&v),
+            Some("api-request") => self.api_request(v),
             Some("api-request-blob") => {
-                if let (Some(hash), Some(msg)) = (str_at(&v, "hash"), v.get("message"))
+                if let (Some(hash), Some(msg)) = (str_at(v, "hash"), v.get("message"))
                     && !self.msg_by_hash.contains_key(hash)
                 {
-                    let idx = self.add_message(msg, false);
+                    let idx = self.add_message_of(msg, false);
                     self.msg_by_hash.insert(hash.to_string(), idx);
                 }
             }
             Some("api-request-shape") => {
-                if let (Some(hash), Some(shape)) = (str_at(&v, "shapeHash"), v.get("shape"))
+                if let (Some(hash), Some(shape)) = (str_at(v, "shapeHash"), v.get("shape"))
                     && !self.shapes_by_hash.contains_key(hash)
                 {
                     let idx = self.add_shape(shape);
                     self.shapes_by_hash.insert(hash.to_string(), idx);
                 }
             }
-            Some("system") if str_at(&v, "subtype") == Some("compact_boundary") => {
-                if let Some(ts) = parse_ts_ms(v.get("timestamp")) {
+            Some("system") if str_at(v, "subtype") == Some("compact_boundary") => {
+                if let Some(ts) = ts_ms(v.get("timestamp")) {
                     let trigger = v.get("compactMetadata").and_then(|m| str_at(m, "trigger")).map(str::to_string);
                     self.compactions.push((ts, trigger));
                     self.after_boundary = true;
                 }
             }
-            Some("system") if str_at(&v, "subtype") == Some("api_error") => self.api_error(&v),
+            Some("system") if str_at(v, "subtype") == Some("api_error") => self.api_error(v),
             Some("system")
-                if str_at(&v, "subtype") == Some("informational") && str_at(&v, "content").is_some_and(|c| IDLE_NOTICES.iter().any(|n| c.starts_with(n))) =>
+                if str_at(v, "subtype") == Some("informational") && str_at(v, "content").is_some_and(|c| IDLE_NOTICES.iter().any(|n| c.starts_with(n))) =>
             {
-                if let Some(ts) = parse_ts_ms(v.get("timestamp")) {
+                if let Some(ts) = ts_ms(v.get("timestamp")) {
                     self.idle_notices.push(ts);
                 }
             }
             Some("cost-state") => {
-                if let Some(usd) = v.get("totalCostUSD").and_then(Value::as_f64) {
-                    let start = v.get("startTime").and_then(Value::as_i64);
+                if let Some(usd) = v.get("totalCostUSD").and_then(|n| n.as_f64()) {
+                    let start = v.get("startTime").and_then(|n| n.as_i64());
                     match self.counter_runs.iter_mut().find(|(s, _)| *s == start) {
                         Some((_, top)) => *top = top.max(usd),
                         None => self.counter_runs.push((start, usd)),
@@ -299,8 +376,8 @@ impl Parser {
                     self.session.reported_usd = Some(self.counter_runs.iter().map(|(_, usd)| usd).sum());
                 }
             }
-            Some("ai-title") => self.note_title(str_at(&v, "aiTitle"), false),
-            Some("custom-title") => self.note_title(str_at(&v, "customTitle"), true),
+            Some("ai-title") => self.note_title(str_at(v, "aiTitle"), false),
+            Some("custom-title") => self.note_title(str_at(v, "customTitle"), true),
             _ => {}
         }
     }
@@ -312,7 +389,7 @@ impl Parser {
         }
     }
 
-    fn note_meta(&mut self, v: &Value) {
+    fn note_meta(&mut self, v: Json<'_>) {
         if let Some(id) = str_at(v, "sessionId")
             && self.session.id != id
             && self.responses.is_empty()
@@ -328,9 +405,9 @@ impl Parser {
         }
     }
 
-    fn user(&mut self, v: &Value) {
+    fn user(&mut self, v: Json<'_>) {
         self.note_meta(v);
-        if let Some(ts) = parse_ts_ms(v.get("timestamp")) {
+        if let Some(ts) = ts_ms(v.get("timestamp")) {
             let chain = self.chain_key(v);
             self.api_errors.remove(&chain);
             self.last_input.insert(chain, ts);
@@ -338,13 +415,13 @@ impl Parser {
         let Some(msg) = v.get("message") else { return };
         self.note_call_ends(v, msg);
         self.note_results(v, msg);
-        let meta = v.get("isMeta").and_then(Value::as_bool).unwrap_or(false);
-        let hash = canonical_hash(msg);
+        let meta = flag(v, "isMeta");
+        let hash = json::canonical_hash(msg);
         if !self.msg_by_hash.contains_key(&hash) {
-            let idx = self.add_message(msg, meta);
+            let idx = self.add_message_of(msg, meta);
             self.msg_by_hash.insert(hash, idx);
         }
-        let sidechain = v.get("isSidechain").and_then(Value::as_bool).unwrap_or(false);
+        let sidechain = flag(v, "isSidechain");
         if !meta && let Some(event) = prompt_text(msg).and_then(user_event) {
             let chain = self.chain_key(v);
             self.pending.entry(chain).or_default().event(event);
@@ -358,7 +435,7 @@ impl Parser {
         }
         let main = !meta && self.main_line(v);
         if main && let Some(text) = prompt_text(msg).filter(|t| user_event(t) == Some(Trigger::Prompt)) {
-            let ts_ms = parse_ts_ms(v.get("timestamp")).unwrap_or(0);
+            let ts_ms = ts_ms(v.get("timestamp")).unwrap_or(0);
             let label = typed_label(text);
             if self.session.typed.last().is_none_or(|m| m.ts_ms != ts_ms || m.label != label) {
                 self.session.typed.push(TypedMessage { ts_ms, label });
@@ -371,13 +448,18 @@ impl Parser {
 
     /// The tool results of a `user` line: how each call ended, by its tool call id. The line's
     /// `permissionDecision` applies to all its results.
-    fn note_call_ends(&mut self, v: &Value, msg: &Value) {
-        let Some(Value::Array(items)) = msg.get("content") else { return };
+    fn note_call_ends(&mut self, v: Json<'_>, msg: Json<'_>) {
+        let Some(items) = msg.get("content").and_then(|c| c.as_array()) else { return };
         let rejected = v.get("permissionDecision").and_then(|d| str_at(d, "decision")) == Some("reject");
-        for item in items.iter().filter(|i| str_at(i, "type") == Some("tool_result")) {
-            let Some(id) = str_at(item, "tool_use_id") else { continue };
-            let is_error = item.get("is_error").and_then(Value::as_bool).unwrap_or(false);
-            if let Some(end) = tools::call_end(is_error, &result_text(item.get("content").unwrap_or(&Value::Null)), rejected) {
+        for item in items.iter().filter(|i| str_at(**i, "type") == Some("tool_result")) {
+            let Some(id) = str_at(*item, "tool_use_id") else { continue };
+            let is_error = flag(*item, "is_error");
+            // Only a result that is an error, or one of a rejected line, tells how its call ended:
+            // the text of any other is not looked at.
+            if !is_error && !rejected {
+                continue;
+            }
+            if let Some(end) = tools::call_end(is_error, &result_text(item.get("content").unwrap_or(Json::NULL)), rejected) {
                 self.call_ends.insert(id.to_string(), end);
             }
         }
@@ -386,13 +468,13 @@ impl Parser {
     /// The results of a `user` line end their calls at the line's `timestamp`. A `Bash` result
     /// with `toolUseResult.backgroundTaskId`, and an `Agent` result with `toolUseResult.isAsync`
     /// and `status` `async_launched`, returned while their work went on (seen in 2.1.284–2.1.328).
-    fn note_results(&mut self, v: &Value, msg: &Value) {
-        let Some(Value::Array(items)) = msg.get("content") else { return };
-        let ts = parse_ts_ms(v.get("timestamp"));
+    fn note_results(&mut self, v: Json<'_>, msg: Json<'_>) {
+        let Some(items) = msg.get("content").and_then(|c| c.as_array()) else { return };
+        let ts = ts_ms(v.get("timestamp"));
         let result = v.get("toolUseResult").filter(|r| r.is_object());
         let background_task = result.and_then(|r| str_at(r, "backgroundTaskId")).is_some_and(|t| !t.is_empty());
-        let async_agent = result.is_some_and(|r| r.get("isAsync").and_then(Value::as_bool) == Some(true) && str_at(r, "status") == Some("async_launched"));
-        for id in items.iter().filter(|i| str_at(i, "type") == Some("tool_result")).filter_map(|i| str_at(i, "tool_use_id")) {
+        let async_agent = result.is_some_and(|r| r.get("isAsync").and_then(|b| b.as_bool()) == Some(true) && str_at(r, "status") == Some("async_launched"));
+        for id in items.iter().filter(|i| str_at(**i, "type") == Some("tool_result")).filter_map(|i| str_at(*i, "tool_use_id")) {
             let Some(&at) = self.call_by_id.get(id) else { continue };
             let tool = self.tools_by_id.get(id).map(|(t, _)| t.as_str()).unwrap_or_default();
             let call = &mut self.calls[at];
@@ -408,21 +490,21 @@ impl Parser {
     /// The tool calls of an `assistant` line start at its `timestamp`, all of them at once. A tool
     /// the API runs (`server_tool_use`) has its result in the same response, so it is done
     /// without an end.
-    fn note_call_starts(&mut self, v: &Value, content: &[Value]) {
-        let ts = parse_ts_ms(v.get("timestamp"));
+    fn note_call_starts(&mut self, v: Json<'_>, content: &[Json<'_>]) {
+        let ts = ts_ms(v.get("timestamp"));
         let cwd = self.session.cwd.clone();
         for item in content {
-            let server = match str_at(item, "type") {
+            let server = match str_at(*item, "type") {
                 Some("tool_use") => false,
                 Some("server_tool_use") => true,
                 _ => continue,
             };
-            let Some(id) = str_at(item, "id") else { continue };
+            let Some(id) = str_at(*item, "id") else { continue };
             if self.call_by_id.contains_key(id) {
                 continue;
             }
-            let name = str_at(item, "name").unwrap_or_default();
-            let input = item.get("input").unwrap_or(&Value::Null);
+            let name = str_at(*item, "name").unwrap_or_default();
+            let input = item.get("input").unwrap_or(Json::NULL);
             let target = tool_target(name, input, cwd.as_deref(), &self.home);
             self.call_by_id.insert(id.to_string(), self.calls.len());
             self.calls.push(CallRecord {
@@ -438,24 +520,24 @@ impl Parser {
 
     /// Whether a line belongs to the main conversation: not in a subagent's transcript, not a
     /// sidechain, and with no agent id.
-    fn main_line(&self, v: &Value) -> bool {
-        !self.subagent_file && !v.get("isSidechain").and_then(Value::as_bool).unwrap_or(false) && str_at(v, "agentId").is_none_or(str::is_empty)
+    fn main_line(&self, v: Json<'_>) -> bool {
+        !self.subagent_file && !flag(v, "isSidechain") && str_at(v, "agentId").is_none_or(str::is_empty)
     }
 
     /// The hand-off of a main `user` line: the user stopped the agent, something woke it, or the
     /// user answered its question. A line with a tool result has no text, so it is only an answer.
-    fn note_user_handoffs(&mut self, v: &Value, msg: &Value) {
+    fn note_user_handoffs(&mut self, v: Json<'_>, msg: Json<'_>) {
         let kind = prompt_text(msg).and_then(user_handoff);
         let mut answered = false;
         if !self.questions.is_empty()
-            && let Some(Value::Array(items)) = msg.get("content")
+            && let Some(items) = msg.get("content").and_then(|c| c.as_array())
         {
-            for id in items.iter().filter(|i| str_at(i, "type") == Some("tool_result")).filter_map(|i| str_at(i, "tool_use_id")) {
+            for id in items.iter().filter(|i| str_at(**i, "type") == Some("tool_result")).filter_map(|i| str_at(*i, "tool_use_id")) {
                 answered |= self.questions.remove(id);
             }
         }
         let Some(kind) = kind.or(answered.then_some(HandoffKind::Answer)) else { return };
-        if let Some(ts_ms) = parse_ts_ms(v.get("timestamp")) {
+        if let Some(ts_ms) = ts_ms(v.get("timestamp")) {
             self.session.push_handoff(ts_ms, kind);
         }
     }
@@ -463,17 +545,17 @@ impl Parser {
     /// An `attachment` line. A `queued_command` is a message the user typed while the agent
     /// worked, which Claude Code hands the agent in the same turn; background tasks' results and
     /// other sessions' messages come queued too, and their prompts start with a tag.
-    fn attachment(&mut self, v: &Value) {
-        if let Some(delta) = v.get("attachment").filter(|a| str_at(a, "type") == Some("deferred_tools_delta")) {
+    fn attachment(&mut self, v: Json<'_>) {
+        if let Some(delta) = v.get("attachment").filter(|a| str_at(*a, "type") == Some("deferred_tools_delta")) {
             // Seen in 2.1.284–2.1.328. `removedNames` is not read: a server once there was connected.
-            for name in delta.get("addedNames").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str) {
+            for name in delta.get("addedNames").and_then(|n| n.as_array()).into_iter().flatten().filter_map(|n| n.as_str()) {
                 if let Some(server) = tools::mcp_server(name) {
                     self.mcp_servers.insert(server.to_string());
                 }
             }
             return;
         }
-        let Some(queued) = v.get("attachment").filter(|a| str_at(a, "type") == Some("queued_command")) else { return };
+        let Some(queued) = v.get("attachment").filter(|a| str_at(*a, "type") == Some("queued_command")) else { return };
         if !self.main_line(v) {
             return;
         }
@@ -481,35 +563,38 @@ impl Parser {
         // prompt counts unless it is meta or its text starts with a tag.
         let typed = match queued.get("origin").and_then(|o| str_at(o, "kind")) {
             Some(kind) => kind == "human",
-            None if queued.get("isMeta").and_then(Value::as_bool).unwrap_or(false) => false,
+            None if flag(queued, "isMeta") => false,
             None => match queued.get("prompt") {
-                Some(Value::String(text)) => !text.trim_start().starts_with('<'),
-                // A prompt can be a list of content blocks, as with pasted images; its text tells.
-                Some(Value::Array(items)) => items
-                    .iter()
-                    .find(|i| str_at(i, "type") == Some("text"))
-                    .and_then(|i| str_at(i, "text"))
-                    .is_none_or(|text| !text.trim_start().starts_with('<')),
-                _ => false,
+                Some(prompt) => match (prompt.as_str(), prompt.as_array()) {
+                    (Some(text), _) => !text.trim_start().starts_with('<'),
+                    // A prompt can be a list of content blocks, as with pasted images; its text tells.
+                    (None, Some(items)) => items
+                        .iter()
+                        .find(|i| str_at(**i, "type") == Some("text"))
+                        .and_then(|i| str_at(*i, "text"))
+                        .is_none_or(|text| !text.trim_start().starts_with('<')),
+                    (None, None) => false,
+                },
+                None => false,
             },
         };
-        if typed && let Some(ts_ms) = parse_ts_ms(v.get("timestamp")) {
+        if typed && let Some(ts_ms) = ts_ms(v.get("timestamp")) {
             self.session.push_handoff(ts_ms, HandoffKind::TypedWhileWorking);
         }
     }
 
     /// The chain a line belongs to: its agent id and whether it is a sidechain. A subagent's
     /// own transcript is one chain.
-    fn chain_key(&self, v: &Value) -> (String, bool) {
+    fn chain_key(&self, v: Json<'_>) -> (String, bool) {
         if self.subagent_file {
             return (String::new(), false);
         }
-        (str_at(v, "agentId").unwrap_or_default().to_string(), v.get("isSidechain").and_then(Value::as_bool).unwrap_or(false))
+        (str_at(v, "agentId").unwrap_or_default().to_string(), flag(v, "isSidechain"))
     }
 
     /// Takes what the chain logged since its previous response when a response first shows up,
     /// then records the calls of each of its lines.
-    fn note_calls(&mut self, v: &Value, message_id: Option<&str>, model: &str, content: &[Value]) {
+    fn note_calls(&mut self, v: Json<'_>, message_id: Option<&str>, model: &str, content: &[Json<'_>]) {
         if model.is_empty() || model == "<synthetic>" {
             return;
         }
@@ -521,8 +606,8 @@ impl Parser {
             self.trigger_by_message.insert(id.to_string(), (pending.trigger(), pending.activity()));
             *pending = Pending::default();
         }
-        for item in content.iter().filter(|i| str_at(i, "type") == Some("tool_use")) {
-            pending.call(call_class(str_at(item, "name").unwrap_or_default(), item.get("input").unwrap_or(&Value::Null)));
+        for item in content.iter().filter(|i| str_at(**i, "type") == Some("tool_use")) {
+            pending.call(call_class(str_at(*item, "name").unwrap_or_default(), item.get("input").unwrap_or(Json::NULL)));
         }
     }
 
@@ -563,42 +648,40 @@ impl Parser {
         self.agent_origins.get(id).cloned().flatten()
     }
 
-    fn assistant(&mut self, v: &Value) {
+    fn assistant(&mut self, v: Json<'_>, line: &str, arena: &Arena) {
         self.note_meta(v);
         let Some(msg) = v.get("message") else { return };
         let message_id = str_at(msg, "id").map(str::to_string);
-        let content: Vec<Value> = msg.get("content").and_then(Value::as_array).cloned().unwrap_or_default();
-        self.note_call_starts(v, &content);
+        let content: &[Json<'_>] = msg.get("content").and_then(|c| c.as_array()).unwrap_or_default();
+        self.note_call_starts(v, content);
         if let Some(origin) = attribution(v) {
-            let launches = content.iter().filter(|i| str_at(i, "type") == Some("tool_use") && matches!(str_at(i, "name"), Some("Agent" | "Task")));
-            for id in launches.filter_map(|i| str_at(i, "id")) {
+            let launches = content.iter().filter(|i| str_at(**i, "type") == Some("tool_use") && matches!(str_at(**i, "name"), Some("Agent" | "Task")));
+            for id in launches.filter_map(|i| str_at(*i, "id")) {
                 self.launched_by.insert(id.to_string(), origin.clone());
             }
         }
 
         // A response is written one content block per line; requests send it back merged.
-        let same = matches!((&self.assistant, &message_id), (Some((cur, _)), Some(id)) if cur == id);
+        let same = matches!((&self.assistant, &message_id), (Some(partial), Some(id)) if partial.id == *id);
         if !same {
-            self.finish_assistant();
+            self.finish_assistant(arena);
             if let Some(id) = &message_id {
-                self.assistant = Some((id.clone(), Vec::new()));
+                let mut hash = CanonicalHash::new();
+                hash.put(MESSAGE_START);
+                self.assistant = Some(Partial { id: id.clone(), lines: Vec::new(), hash, items: 0, single: None });
             }
         }
-        if let Some((_, acc)) = &mut self.assistant {
-            acc.extend(content.iter().cloned());
-        }
-        let single = json!({"role": "assistant", "content": content});
-        let hash = canonical_hash(&single);
+        let hash = self.hash_line(content, line);
         if !self.msg_by_hash.contains_key(&hash) {
-            let idx = self.add_message(&single, false);
+            let idx = self.add_message(Some("assistant"), None, content, false);
             self.msg_by_hash.insert(hash, idx);
         }
 
         let model = str_at(msg, "model").unwrap_or_default();
-        self.note_calls(v, message_id.as_deref(), model, &content);
+        self.note_calls(v, message_id.as_deref(), model, content);
         // Before the usage: a `<synthetic>` message that reports an API error ends a turn too.
         if self.main_line(v) {
-            self.note_response_handoffs(v, msg, message_id.as_deref(), &content);
+            self.note_response_handoffs(v, msg, message_id.as_deref(), content);
         }
         let Some(usage) = msg.get("usage") else { return };
         if model.is_empty() || model == "<synthetic>" {
@@ -607,15 +690,15 @@ impl Parser {
         let request_ref = str_at(v, "requestRef").map(str::to_string);
         let key = request_ref.clone().or_else(|| str_at(v, "requestId").map(str::to_string)).or_else(|| message_id.clone());
         let Some(key) = key else { return };
-        let ts = parse_ts_ms(v.get("timestamp")).unwrap_or(0);
+        let ts = ts_ms(v.get("timestamp")).unwrap_or(0);
         if let Some(&i) = self.response_by_key.get(&key) {
-            self.responses[i].usage = usage.clone();
+            self.responses[i].usage = logged_usage(usage);
             self.responses[i].ended_ms = self.responses[i].ended_ms.max(ts);
             return;
         }
         self.response_by_key.insert(key, self.responses.len());
         let agent_id = str_at(v, "agentId").unwrap_or_default().to_string();
-        let sidechain = v.get("isSidechain").and_then(Value::as_bool).unwrap_or(false);
+        let sidechain = flag(v, "isSidechain");
         let main = !self.subagent_file && agent_id.is_empty() && !sidechain;
         let origin = attribution(v).or_else(|| if main { self.turn.clone() } else { None });
         let (trigger, activity) = message_id.as_ref().and_then(|id| self.trigger_by_message.get(id).copied()).unwrap_or_default();
@@ -625,7 +708,7 @@ impl Parser {
         self.responses.push(Response {
             ts_ms: ts,
             model: model.to_string(),
-            usage: usage.clone(),
+            usage: logged_usage(usage),
             message_id,
             version: str_at(v, "version").map(str::to_string),
             agent_id,
@@ -641,12 +724,58 @@ impl Parser {
         });
     }
 
+    /// The hash of the message that holds the content items of one `assistant` line, as a request
+    /// sends such a line back when it is the whole response. The items also go on to the merged
+    /// message of the response being read, and their line is kept for it.
+    fn hash_line(&mut self, content: &[Json<'_>], line: &str) -> String {
+        let put_items = |out: &mut dyn FnMut(&str)| {
+            for (i, item) in content.iter().enumerate() {
+                if i > 0 {
+                    out(",");
+                }
+                json::canonical_into(*item, &mut Pieces(out));
+            }
+        };
+        let Some(partial) = &mut self.assistant else {
+            let mut hash = CanonicalHash::new();
+            hash.put(MESSAGE_START);
+            put_items(&mut |piece| hash.put(piece));
+            hash.put(MESSAGE_END);
+            return hash.finish();
+        };
+        let hash = if partial.items == 0 {
+            // The first items of the response: the merged message so far is this line's message.
+            put_items(&mut |piece| partial.hash.put(piece));
+            let mut hash = partial.hash.clone();
+            hash.put(MESSAGE_END);
+            hash.finish()
+        } else {
+            self.items.clear();
+            put_items(&mut |piece| self.items.push_str(piece));
+            let mut hash = CanonicalHash::new();
+            hash.put(MESSAGE_START);
+            hash.put(&self.items);
+            hash.put(MESSAGE_END);
+            if !content.is_empty() {
+                partial.hash.put(",");
+                partial.hash.put(&self.items);
+            }
+            hash.finish()
+        };
+        partial.items += content.len();
+        if !content.is_empty() {
+            partial.lines.push(line.to_string());
+        }
+        partial.single = (partial.items == content.len()).then(|| hash.clone());
+        hash
+    }
+
     /// A `system` line of subtype `api_error`: an attempt of a request failed, and Claude Code
     /// will send it again. It follows the attempt's `api-request` line, which only the agent id
     /// names, so it marks that agent's latest attempt while no response has come for it. Without
     /// request-audit lines, the chain keeps it for its next response. Seen in 2.1.287–2.1.316.
-    fn api_error(&mut self, v: &Value) {
-        let Some(ts_ms) = parse_ts_ms(v.get("timestamp")) else { return };
+    fn api_error(&mut self, v: Json<'_>) {
+        let Some(ts_ms) = ts_ms(v.get("timestamp")) else { return };
         let error =
             v.get("error").and_then(|e| str_at(e, "formatted").or_else(|| str_at(e, "message"))).map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
         let agent = if self.subagent_file { None } else { Some(str_at(v, "agentId").unwrap_or_default()) };
@@ -654,22 +783,25 @@ impl Parser {
         if let Some(attempt) = attempt.filter(|r| !self.response_by_key.contains_key(&r.id)) {
             attempt.failed = Some(error.clone());
         }
-        let retry_in_ms = v.get("retryInMs").and_then(Value::as_i64).unwrap_or(0);
+        let retry_in_ms = v.get("retryInMs").and_then(|n| n.as_i64()).unwrap_or(0);
         self.api_errors.entry(self.chain_key(v)).or_default().push(ApiError { ts_ms, retry_in_ms, error });
     }
 
     /// The hand-offs of a main response line: the questions it asks the user, and the end of the
     /// turn when the response stopped for anything but a tool call. The lines of one response give
     /// one end, at the latest of their times.
-    fn note_response_handoffs(&mut self, v: &Value, msg: &Value, message_id: Option<&str>, content: &[Value]) {
-        let questions: Vec<Option<&str>> =
-            content.iter().filter(|i| str_at(i, "type") == Some("tool_use") && str_at(i, "name").is_some_and(asks_the_user)).map(|i| str_at(i, "id")).collect();
+    fn note_response_handoffs(&mut self, v: Json<'_>, msg: Json<'_>, message_id: Option<&str>, content: &[Json<'_>]) {
+        let questions: Vec<Option<&str>> = content
+            .iter()
+            .filter(|i| str_at(**i, "type") == Some("tool_use") && str_at(**i, "name").is_some_and(asks_the_user))
+            .map(|i| str_at(*i, "id"))
+            .collect();
         let ends = str_at(msg, "stop_reason").is_some_and(|s| !s.is_empty() && s != "tool_use");
         let same_response = matches!((&self.last_end, message_id), (Some((last, _)), Some(id)) if last == id);
         if questions.is_empty() && !ends && !same_response {
             return;
         }
-        let Some(ts_ms) = parse_ts_ms(v.get("timestamp")) else { return };
+        let Some(ts_ms) = ts_ms(v.get("timestamp")) else { return };
         for id in questions {
             // A question is asked once, however often its line is repeated.
             if id.is_none_or(|id| self.questions.insert(id.to_string())) {
@@ -702,7 +834,7 @@ impl Parser {
     }
 
     /// The `entrypoint` of a line, reusing the previous string while the value repeats.
-    fn client_of(&mut self, v: &Value) -> Option<Arc<str>> {
+    fn client_of(&mut self, v: Json<'_>) -> Option<Arc<str>> {
         let name = str_at(v, "entrypoint")?;
         if self.client.as_deref() != Some(name) {
             self.client = Some(Arc::from(name));
@@ -710,42 +842,56 @@ impl Parser {
         self.client.clone()
     }
 
-    fn finish_assistant(&mut self) {
-        let Some((id, content)) = self.assistant.take() else { return };
-        let merged = json!({"role": "assistant", "content": content});
-        let hash = canonical_hash(&merged);
+    /// Ends the response being read: its merged message is the one a later request sends back.
+    /// When no message has its hash yet, its content is read again from the lines kept for it,
+    /// in `arena`.
+    fn finish_assistant(&mut self, arena: &Arena) {
+        let Some(partial) = self.assistant.take() else { return };
+        let hash = match partial.single {
+            Some(hash) => hash,
+            None => {
+                let mut hash = partial.hash;
+                hash.put(MESSAGE_END);
+                hash.finish()
+            }
+        };
         let idx = match self.msg_by_hash.get(&hash) {
             Some(&idx) => idx,
             None => {
-                let idx = self.add_message(&merged, false);
+                let mut items = Vec::new();
+                for line in &partial.lines {
+                    let content = json::parse(arena, line).and_then(|v| v.get("message")).and_then(|m| m.get("content")).and_then(|c| c.as_array());
+                    items.extend_from_slice(content.unwrap_or_default());
+                }
+                let idx = self.add_message(Some("assistant"), None, &items, false);
                 self.msg_by_hash.insert(hash, idx);
                 idx
             }
         };
-        self.msg_by_assistant_id.insert(id, idx);
+        self.msg_by_assistant_id.insert(partial.id, idx);
     }
 
-    fn api_request(&mut self, v: &Value) {
+    fn api_request(&mut self, v: Json<'_>) {
         let Some(id) = str_at(v, "id") else { return };
-        let params = v.get("params").cloned().unwrap_or(Value::Null);
-        let betas = params.get("betas").and_then(Value::as_array).map(|b| {
-            let mut b: Vec<&str> = b.iter().filter_map(Value::as_str).collect();
+        let params = v.get("params").unwrap_or(Json::NULL);
+        let betas = params.get("betas").and_then(|b| b.as_array()).map(|b| {
+            let mut b: Vec<&str> = b.iter().filter_map(|b| b.as_str()).collect();
             b.sort_unstable();
             b.join(",")
         });
         self.requests.push(ApiRequest {
             id: id.to_string(),
             stream: (str_at(v, "agentId").unwrap_or_default().to_string(), str_at(v, "querySource").unwrap_or_default().to_string()),
-            ts_ms: parse_ts_ms(v.get("timestamp")).unwrap_or(0),
+            ts_ms: ts_ms(v.get("timestamp")).unwrap_or(0),
             version: str_at(v, "version").map(str::to_string),
             keep: u64_at(v, "keep") as usize,
-            tail: v.get("tail").and_then(Value::as_array).map(|t| t.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default(),
+            tail: v.get("tail").and_then(|t| t.as_array()).map(|t| t.iter().filter_map(|h| h.as_str()).map(str::to_string).collect()).unwrap_or_default(),
             shape: str_at(v, "shapeHash").map(str::to_string),
             params: Params {
-                effort: params.pointer("/output_config/effort").and_then(Value::as_str).map(str::to_string),
+                effort: params.get("output_config").and_then(|c| str_at(c, "effort")).map(str::to_string),
                 settings: vec![
                     ("thinking", params.get("thinking").map(canonical_string)),
-                    ("speed", str_at(&params, "speed").map(str::to_string)),
+                    ("speed", str_at(params, "speed").map(str::to_string)),
                     ("betas", betas),
                     ("context management", params.get("context_management").map(canonical_string)),
                 ],
@@ -754,112 +900,118 @@ impl Parser {
         });
     }
 
-    fn add_shape(&mut self, shape: &Value) -> usize {
+    fn add_shape(&mut self, shape: Json<'_>) -> usize {
         let cwd = self.session.cwd.clone();
         let start = self.session.blocks.len();
         let mut tool_names = Vec::new();
-        for tool in shape.get("tools").and_then(Value::as_array).into_iter().flatten() {
-            let name = str_at(tool, "name").unwrap_or("?").to_string();
+        for tool in shape.get("tools").and_then(|t| t.as_array()).into_iter().flatten() {
+            let name = str_at(*tool, "name").unwrap_or("?").to_string();
             if let Some(server) = tools::mcp_server(&name) {
                 self.mcp_servers.insert(server.to_string());
             }
-            let chars = name.len() as u64 + str_at(tool, "description").map_or(0, |d| d.len() as u64) + tool.get("input_schema").map_or(0, json_len);
+            let chars = name.len() as u64 + len_at(*tool, "description").unwrap_or(0) + tool.get("input_schema").map_or(0, json_len);
             self.session.blocks.push(Block {
                 class: Class::None,
                 kind: BlockKind::Tools,
                 chars,
-                target: tool_target(&name, &Value::Null, cwd.as_deref(), &self.home),
+                target: tool_target(&name, Json::NULL, cwd.as_deref(), &self.home),
                 tool: Some(name.clone()),
             });
             tool_names.push(name);
         }
         let mut system_chars = 0;
-        for block in shape.get("system").and_then(Value::as_array).into_iter().flatten() {
-            let chars = str_at(block, "text").map_or(0, |t| t.len() as u64);
+        for block in shape.get("system").and_then(|s| s.as_array()).into_iter().flatten() {
+            let chars = len_at(*block, "text").unwrap_or(0);
             system_chars += chars;
             self.session.blocks.push(Block { class: Class::None, kind: BlockKind::System, chars, tool: None, target: None });
         }
-        let mut stripped = shape.clone();
-        strip_cache_control(&mut stripped);
+        // The shape without its cache marks: where the marks are does not change what is sent.
         let mut hasher = DefaultHasher::new();
-        canonical_string(&stripped).hash(&mut hasher);
+        canonical_string_without(shape, "cache_control").hash(&mut hasher);
         self.session.shapes.push(Shape { blocks: start..self.session.blocks.len(), fingerprint: hasher.finish(), tool_names, system_chars });
         self.session.shapes.len() - 1
     }
 
-    fn add_message(&mut self, msg: &Value, meta: bool) -> usize {
-        let user = str_at(msg, "role") != Some("assistant");
+    /// Adds a message as the transcript or a request-audit blob holds it: its `role`, and its
+    /// `content`, a text or a list of items.
+    fn add_message_of(&mut self, msg: Json<'_>, meta: bool) -> usize {
+        let content = msg.get("content");
+        let text = content.filter(|c| c.str_len().is_some());
+        let items = content.and_then(|c| c.as_array()).unwrap_or_default();
+        self.add_message(str_at(msg, "role"), text, items, meta)
+    }
+
+    /// Adds a message of this role whose content is `text`, or else `items`.
+    fn add_message(&mut self, role: Option<&str>, text: Option<Json<'_>>, items: &[Json<'_>], meta: bool) -> usize {
+        let user = role != Some("assistant");
         // Since 2.1.300 request-audit blobs carry Claude Code's reminders (environment, hook
         // context, file-change notes) as messages of role `system`, without reminder tags. One such
         // message joins the reminders of a turn, so it is split into them.
-        let system = str_at(msg, "role") == Some("system");
+        let system = role == Some("system");
         let meta = meta || system;
         let cwd = self.session.cwd.clone();
         let mut blocks = Vec::new();
         let (mut prompt, mut tool_result) = (false, false);
-        let text = |blocks: &mut Vec<Block>, s: &str, prompt: &mut bool| {
+        // A text: `None` stands for a text item without its text, which counts as an empty one.
+        let text_block = |blocks: &mut Vec<Block>, s: Option<Json<'_>>, prompt: &mut bool| {
+            let chars = s.and_then(|s| s.str_len()).unwrap_or(0) as u64;
             let (kind, target) = if !user {
                 (BlockKind::Text, None)
-            } else if system {
-                for (chars, label) in reminder_parts(s) {
-                    blocks.push(Block { class: Class::None, kind: BlockKind::Reminder, chars, tool: None, target: Some(label.to_string()) });
-                }
-                return;
-            } else if meta || is_reminder(s) {
-                (BlockKind::Reminder, Some(reminder_label(s).to_string()))
             } else {
-                *prompt = true;
-                (BlockKind::Prompt, None)
-            };
-            blocks.push(Block { class: Class::None, kind, chars: s.len() as u64, tool: None, target });
-        };
-        match msg.get("content") {
-            Some(Value::String(s)) => text(&mut blocks, s, &mut prompt),
-            Some(Value::Array(items)) => {
-                for item in items {
-                    let ty = str_at(item, "type").unwrap_or_default();
-                    match ty {
-                        "text" => text(&mut blocks, str_at(item, "text").unwrap_or_default(), &mut prompt),
-                        "thinking" | "redacted_thinking" => {
-                            let chars = str_at(item, "thinking").map_or_else(|| str_at(item, "data").map_or(0, |d| d.len() as u64 / 2), |t| t.len() as u64);
-                            blocks.push(Block { class: Class::None, kind: BlockKind::Thinking, chars, tool: None, target: None });
-                        }
-                        "tool_use" | "server_tool_use" => {
-                            let name = str_at(item, "name").unwrap_or("?").to_string();
-                            let input = item.get("input").unwrap_or(&Value::Null);
-                            let target = tool_target(&name, input, cwd.as_deref(), &self.home);
-                            if let Some(id) = str_at(item, "id") {
-                                let vcs = crate::tools::call_vcs(&name, input);
-                                if vcs.any() {
-                                    self.vcs_by_call.insert(id.to_string(), vcs);
-                                }
-                                self.tools_by_id.insert(id.to_string(), (name.clone(), target.clone()));
-                                self.blocks_by_call.entry(id.to_string()).or_default().push(self.session.blocks.len() + blocks.len());
-                            }
-                            blocks.push(Block {
-                                class: Class::None,
-                                kind: BlockKind::ToolUse,
-                                chars: name.len() as u64 + json_len(input),
-                                tool: Some(name),
-                                target,
-                            });
-                        }
-                        _ if ty == "tool_result" || ty.ends_with("_tool_result") => {
-                            tool_result = true;
-                            let (tool, target) =
-                                str_at(item, "tool_use_id").and_then(|id| self.tools_by_id.get(id).cloned()).map_or((None, None), |(t, g)| (Some(t), g));
-                            let chars = result_chars(item.get("content").unwrap_or(&Value::Null));
-                            if let Some(id) = str_at(item, "tool_use_id") {
-                                self.blocks_by_call.entry(id.to_string()).or_default().push(self.session.blocks.len() + blocks.len());
-                            }
-                            blocks.push(Block { class: Class::None, kind: BlockKind::ToolResult, chars, tool, target });
-                        }
-                        "image" => blocks.push(Block { class: Class::None, kind: BlockKind::Image, chars: IMAGE_CHARS, tool: None, target: None }),
-                        _ => blocks.push(Block { class: Class::None, kind: BlockKind::Unknown, chars: json_len(item), tool: None, target: None }),
+                let s = s.and_then(|s| s.as_str()).unwrap_or_default();
+                if system {
+                    for (chars, label) in reminder_parts(s) {
+                        blocks.push(Block { class: Class::None, kind: BlockKind::Reminder, chars, tool: None, target: Some(label.to_string()) });
                     }
+                    return;
+                } else if meta || is_reminder(s) {
+                    (BlockKind::Reminder, Some(reminder_label(s).to_string()))
+                } else {
+                    *prompt = true;
+                    (BlockKind::Prompt, None)
                 }
+            };
+            blocks.push(Block { class: Class::None, kind, chars, tool: None, target });
+        };
+        if let Some(text) = text {
+            text_block(&mut blocks, Some(text), &mut prompt);
+        }
+        for item in items {
+            let item = *item;
+            let ty = str_at(item, "type").unwrap_or_default();
+            match ty {
+                "text" => text_block(&mut blocks, item.get("text").filter(|t| t.str_len().is_some()), &mut prompt),
+                "thinking" | "redacted_thinking" => {
+                    let chars = len_at(item, "thinking").unwrap_or_else(|| len_at(item, "data").map_or(0, |d| d / 2));
+                    blocks.push(Block { class: Class::None, kind: BlockKind::Thinking, chars, tool: None, target: None });
+                }
+                "tool_use" | "server_tool_use" => {
+                    let name = str_at(item, "name").unwrap_or("?").to_string();
+                    let input = item.get("input").unwrap_or(Json::NULL);
+                    let target = tool_target(&name, input, cwd.as_deref(), &self.home);
+                    if let Some(id) = str_at(item, "id") {
+                        let vcs = crate::tools::call_vcs(&name, input);
+                        if vcs.any() {
+                            self.vcs_by_call.insert(id.to_string(), vcs);
+                        }
+                        self.tools_by_id.insert(id.to_string(), (name.clone(), target.clone()));
+                        self.blocks_by_call.entry(id.to_string()).or_default().push(self.session.blocks.len() + blocks.len());
+                    }
+                    blocks.push(Block { class: Class::None, kind: BlockKind::ToolUse, chars: name.len() as u64 + json_len(input), tool: Some(name), target });
+                }
+                _ if ty == "tool_result" || ty.ends_with("_tool_result") => {
+                    tool_result = true;
+                    let (tool, target) =
+                        str_at(item, "tool_use_id").and_then(|id| self.tools_by_id.get(id).cloned()).map_or((None, None), |(t, g)| (Some(t), g));
+                    let chars = result_chars(item.get("content").unwrap_or(Json::NULL));
+                    if let Some(id) = str_at(item, "tool_use_id") {
+                        self.blocks_by_call.entry(id.to_string()).or_default().push(self.session.blocks.len() + blocks.len());
+                    }
+                    blocks.push(Block { class: Class::None, kind: BlockKind::ToolResult, chars, tool, target });
+                }
+                "image" => blocks.push(Block { class: Class::None, kind: BlockKind::Image, chars: IMAGE_CHARS, tool: None, target: None }),
+                _ => blocks.push(Block { class: Class::None, kind: BlockKind::Unknown, chars: json_len(item), tool: None, target: None }),
             }
-            _ => {}
         }
         self.session.push_message(blocks, user && prompt && !tool_result)
     }
@@ -870,7 +1022,7 @@ impl Parser {
         {
             self.agent = crate::read_meta(file);
         }
-        self.finish_assistant();
+        self.finish_assistant(&Arena::new());
         let placeholder = Session::new(self.session.agent.clone(), String::new());
         let mut session = std::mem::replace(&mut self.session, placeholder);
 
@@ -1065,6 +1217,20 @@ impl Parser {
     }
 }
 
+/// Hands the pieces of a canonical form to a function.
+struct Pieces<'f>(&'f mut dyn FnMut(&str));
+
+impl Sink for Pieces<'_> {
+    fn put(&mut self, text: &str) {
+        (self.0)(text);
+    }
+}
+
+/// A flag of a line or an item: `true` only when the field holds it.
+fn flag(v: Json<'_>, key: &str) -> bool {
+    v.get(key).and_then(|b| b.as_bool()).unwrap_or(false)
+}
+
 /// A request's origin: what Claude Code attributes the response to, the subagent's type in a
 /// subagent's chain, the chain's name for other side requests, the user's turn otherwise.
 /// The transcript's compactions with their kinds. A boundary is `idle` when Claude Code's idle
@@ -1095,25 +1261,24 @@ fn origin_of(resp: &Response, chain: &Chain, agent: Option<&AgentMeta>) -> Optio
 }
 
 /// The skill, MCP server or plugin Claude Code attributes a response to.
-fn attribution(v: &Value) -> Option<String> {
+fn attribution(v: Json<'_>) -> Option<String> {
     [("attributionSkill", "skill"), ("attributionMcpServer", "mcp"), ("attributionPlugin", "plugin")]
         .into_iter()
         .find_map(|(key, kind)| str_at(v, key).filter(|s| !s.is_empty()).map(|s| format!("{kind}:{s}")))
 }
 
 /// The text of a user message without tool results: a prompt, a command, a notification.
-fn prompt_text(msg: &Value) -> Option<&str> {
-    match msg.get("content")? {
-        Value::String(s) => Some(s.as_str()),
-        Value::Array(items) => {
-            let result = |i: &Value| str_at(i, "type").is_some_and(|t| t == "tool_result" || t.ends_with("_tool_result"));
-            if items.iter().any(result) {
-                return None;
-            }
-            items.iter().filter(|i| str_at(i, "type") == Some("text")).filter_map(|i| str_at(i, "text")).find(|t| !is_reminder(t))
-        }
-        _ => None,
+fn prompt_text<'a>(msg: Json<'a>) -> Option<&'a str> {
+    let content = msg.get("content")?;
+    if let Some(text) = content.as_str() {
+        return Some(text);
     }
+    let items = content.as_array()?;
+    let result = |i: &Json<'_>| str_at(*i, "type").is_some_and(|t| t == "tool_result" || t.ends_with("_tool_result"));
+    if items.iter().any(result) {
+        return None;
+    }
+    items.iter().filter(|i| str_at(**i, "type") == Some("text")).filter_map(|i| str_at(*i, "text")).find(|t| !is_reminder(t))
 }
 
 /// The label of a typed message: a slash command as its name and arguments, anything else by
@@ -1173,22 +1338,22 @@ fn tag_text<'a>(text: &'a str, tag: &str) -> Option<&'a str> {
 /// iterations: executor requests that read the growing prompt, and advisor requests that read
 /// the conversation with another model. The top-level usage covers only the executor.
 fn push_response(chain: &mut Chain, base: Request, resp: &Response, prompt: Option<PromptDelta>, produced: Option<usize>) {
-    let iterations = resp.usage.get("iterations").and_then(Value::as_array).filter(|i| i.len() > 1);
-    let Some(iterations) = iterations else {
-        chain.requests.push(Request { model: resp.model.clone(), usage: usage_of(&resp.usage), prompt, produced, ..base });
+    let iterations = &resp.usage.iterations;
+    if iterations.is_empty() {
+        chain.requests.push(Request { model: resp.model.clone(), usage: resp.usage.total, prompt, produced, ..base });
         return;
-    };
+    }
     // Iterations after the first read the same prompt plus what the response added so far,
     // and the advisor reads the conversation as is: none of them change the chain's prompt.
     let keep_all = || PromptDelta { shape: None, keep: usize::MAX, tail: Vec::new() };
     let has_prompt = prompt.is_some();
     let mut prompt = prompt;
-    let last_executor = iterations.iter().rposition(|it| str_at(it, "type") != Some("advisor_message"));
+    let last_executor = iterations.iter().rposition(|it| !it.advisor);
     for (i, it) in iterations.iter().enumerate() {
-        let advisor = str_at(it, "type") == Some("advisor_message");
-        let mut usage = usage_of(it);
+        let advisor = it.advisor;
+        let mut usage = it.usage;
         if Some(i) == last_executor {
-            usage.reasoning = usage_of(&resp.usage).reasoning;
+            usage.reasoning = resp.usage.total.reasoning;
         }
         let delta = match (has_prompt, advisor) {
             (false, _) => None,
@@ -1199,7 +1364,7 @@ fn push_response(chain: &mut Chain, base: Request, resp: &Response, prompt: Opti
         // One response has one send and one end, which the iteration that wrote its message keeps.
         let timed = |r: Request| if last { r } else { Request { first_sent_ms: None, sent_ms: None, ended_ms: None, retries: 0, retry_error: None, ..r } };
         chain.requests.push(timed(Request {
-            model: str_at(it, "model").unwrap_or(&resp.model).to_string(),
+            model: it.model.as_deref().unwrap_or(&resp.model).to_string(),
             usage,
             prompt: delta,
             produced: if last { produced } else { None },
@@ -1209,7 +1374,23 @@ fn push_response(chain: &mut Chain, base: Request, resp: &Response, prompt: Opti
     }
 }
 
-fn usage_of(u: &Value) -> Usage {
+/// What a `usage` says, with its `iterations` when it lists more than one.
+fn logged_usage(u: Json<'_>) -> LoggedUsage {
+    let iterations = u.get("iterations").and_then(|i| i.as_array()).filter(|i| i.len() > 1).unwrap_or_default();
+    LoggedUsage {
+        total: usage_of(u),
+        iterations: iterations
+            .iter()
+            .map(|it| Iteration {
+                advisor: str_at(*it, "type") == Some("advisor_message"),
+                model: str_at(*it, "model").map(str::to_string),
+                usage: usage_of(*it),
+            })
+            .collect(),
+    }
+}
+
+fn usage_of(u: Json<'_>) -> Usage {
     let write = u64_at(u, "cache_creation_input_tokens");
     let (short, long) = match u.get("cache_creation") {
         Some(cc) => {
@@ -1363,37 +1544,26 @@ fn is_reminder(text: &str) -> bool {
 }
 
 /// The text of a `tool_result`'s content: the string, or its text items joined by lines.
-fn result_text(content: &Value) -> String {
-    match content {
-        Value::String(s) => s.clone(),
-        Value::Array(items) => items.iter().filter_map(|it| str_at(it, "text")).collect::<Vec<_>>().join("\n"),
-        _ => String::new(),
+fn result_text(content: Json<'_>) -> String {
+    match (content.as_str(), content.as_array()) {
+        (Some(s), _) => s.to_string(),
+        (None, Some(items)) => items.iter().filter_map(|it| str_at(*it, "text")).collect::<Vec<_>>().join("\n"),
+        (None, None) => String::new(),
     }
 }
 
-fn result_chars(content: &Value) -> u64 {
-    match content {
-        Value::String(s) => s.len() as u64,
-        Value::Array(items) => items
+fn result_chars(content: Json<'_>) -> u64 {
+    match content.as_array() {
+        Some(items) => items
             .iter()
-            .map(|it| match str_at(it, "type") {
+            .map(|it| match str_at(*it, "type") {
                 Some("image") => IMAGE_CHARS,
-                Some("text") => str_at(it, "text").map_or(0, |t| t.len() as u64),
-                _ => json_len(it),
+                Some("text") => len_at(*it, "text").unwrap_or(0),
+                _ => json_len(*it),
             })
             .sum(),
-        other => json_len(other),
-    }
-}
-
-fn strip_cache_control(v: &mut Value) {
-    match v {
-        Value::Object(map) => {
-            map.remove("cache_control");
-            map.values_mut().for_each(strip_cache_control);
-        }
-        Value::Array(items) => items.iter_mut().for_each(strip_cache_control),
-        _ => {}
+        // The length of a string, and of the JSON of anything else.
+        None => json_len(content),
     }
 }
 

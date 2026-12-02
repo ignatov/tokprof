@@ -2,10 +2,10 @@
 
 use std::path::Path;
 
-use serde_json::Value;
 use tokprof_core::labels::{command_head, display_path, exit_line, first_line, url_host};
 use tokprof_core::model::{CallEnd, Outcome, WakeSource};
 use tokprof_core::trigger::{CallClass, VcsActions, command_class, vcs_actions};
+use tokprof_logio::json::{Json, str_at};
 
 /// Openings of a result whose call the user said no to or stopped. Seen in 2.1.287–2.1.316.
 const REFUSALS: &[&str] = &[
@@ -61,8 +61,8 @@ pub(crate) fn wake_source(summary: &str) -> WakeSource {
     }
 }
 
-pub(crate) fn tool_target(tool: &str, input: &Value, cwd: Option<&str>, home: &Path) -> Option<String> {
-    let s = |k: &str| input.get(k).and_then(Value::as_str);
+pub(crate) fn tool_target(tool: &str, input: Json<'_>, cwd: Option<&str>, home: &Path) -> Option<String> {
+    let s = |k: &str| str_at(input, k);
     if let Some(rest) = tool.strip_prefix("mcp__") {
         return rest.split("__").next().map(|server| format!("mcp:{server}"));
     }
@@ -81,10 +81,10 @@ pub(crate) fn tool_target(tool: &str, input: &Value, cwd: Option<&str>, home: &P
 /// The short head of a call's input (see session-logs, Input of a call): the first line of
 /// `command`, the path as the target shows it, `pattern`, `url`, `query`, the `description` of a
 /// subagent, the skill, or the first string value of an MCP tool's input.
-pub(crate) fn input_head(tool: &str, input: &Value, target: Option<&str>) -> Option<String> {
-    let s = |k: &str| input.get(k).and_then(Value::as_str);
+pub(crate) fn input_head(tool: &str, input: Json<'_>, target: Option<&str>) -> Option<String> {
+    let s = |k: &str| str_at(input, k);
     let text = if tool.starts_with("mcp__") {
-        input.as_object().and_then(|m| m.values().find_map(Value::as_str))
+        input.as_object().and_then(|fields| fields.iter().find_map(|(_, v)| v.as_str()))
     } else {
         match tool {
             "Bash" => s("command"),
@@ -113,20 +113,20 @@ pub(crate) fn asks_the_user(tool: &str) -> bool {
 
 /// What a Claude Code tool call did, for the trigger and activity of the request after it.
 /// What a call's shell command did to version control: only `Bash` runs commands.
-pub(crate) fn call_vcs(tool: &str, input: &Value) -> VcsActions {
+pub(crate) fn call_vcs(tool: &str, input: Json<'_>) -> VcsActions {
     match tool {
-        "Bash" => input.get("command").and_then(Value::as_str).map(vcs_actions).unwrap_or_default(),
+        "Bash" => str_at(input, "command").map(vcs_actions).unwrap_or_default(),
         _ => VcsActions::default(),
     }
 }
 
-pub(crate) fn call_class(tool: &str, input: &Value) -> CallClass {
+pub(crate) fn call_class(tool: &str, input: Json<'_>) -> CallClass {
     match tool {
         "Read" | "NotebookRead" | "Grep" | "Glob" | "LS" => CallClass::Reading,
         "WebFetch" | "WebSearch" => CallClass::Web,
         "Edit" | "MultiEdit" | "Write" | "NotebookEdit" => CallClass::Editing,
         "Agent" | "Task" => CallClass::Subagents,
-        "Bash" => input.get("command").and_then(Value::as_str).map_or(CallClass::System, command_class),
+        "Bash" => str_at(input, "command").map_or(CallClass::System, command_class),
         _ => CallClass::OtherTools,
     }
 }
@@ -134,7 +134,13 @@ pub(crate) fn call_class(tool: &str, input: &Value) -> CallClass {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
+    use serde_json::{Value, json};
+
+    /// The input head of a call with this input.
+    fn input_head(tool: &str, input: &Value, target: Option<&str>) -> Option<String> {
+        let (arena, text) = (tokprof_logio::json::Arena::new(), input.to_string());
+        super::input_head(tool, tokprof_logio::json::parse(&arena, &text).unwrap(), target)
+    }
 
     fn outcome(is_error: bool, text: &str, rejected: bool) -> (Outcome, Option<String>) {
         call_end(is_error, text, rejected).map_or((Outcome::Worked, None), |e| (e.outcome, e.error))

@@ -3412,8 +3412,10 @@ name = "tokprof-logio"
 version = "0.1.9"
 dependencies = [
  "anyhow",
+ "bumpalo",
  "chrono",
  "flate2",
+ "memchr",
  "serde_json",
  "sha2",
  "zstd",
