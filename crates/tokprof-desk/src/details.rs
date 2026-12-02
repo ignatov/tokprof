@@ -560,6 +560,8 @@ fn top_box(s: &Desk, spend: Option<&Result<Arc<DaySpend>, String>>, first: usize
     let max = sessions[0].1.max(1e-9);
     let bar_w = if w >= 640.0 { 140.0 } else { 60.0 };
     let mut rows = vec![col_heads(&[("spend that day", bar_w + 8.0 + 64.0), ("next request", 72.0)], p)];
+    // A session of many days says which of its days this is (desk-sessions, A session of many days).
+    let date = rhythm::date_of(b.day_noon(), &rhythm::local_offset);
     for (i, ((agent, main), v)) in sessions.iter().copied().take(TOP).enumerate() {
         let row_of = b.row_of(main);
         let id = row_of.map(|r| b.session(r).to_string());
@@ -571,6 +573,7 @@ fn top_box(s: &Desk, spend: Option<&Result<Arc<DaySpend>, String>>, first: usize
         rows.push(
             line_row(format!("top-{i}"), first + i, id.clone(), ring, p)
                 .children(who(s, id.as_deref(), project, true, p))
+                .children(crate::sessions::note_on(s, agent, main, date).map(|n| text(n).key("top-note").font(pal::SMALL_NUM).ink(p.ink3).single_line()))
                 .child(overlay::meter(v / max, p.read, p, 6.0).key("top-bar").w(bar_w).min_w(bar_w).grow(0.0))
                 .child(row().w(64.0).justify_end().child(text(usd(*v)).key("top-spend").font(pal::STRONG_NUM).ink(p.ink).single_line()))
                 .child(row().w(72.0).justify_end().child(next)),

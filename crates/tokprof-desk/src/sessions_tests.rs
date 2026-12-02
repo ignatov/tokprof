@@ -167,12 +167,17 @@ fn table_desk(store: bool) -> Desk {
         }),
     );
     if store {
-        let entries = vec![
+        let mut entries = vec![
             spent("claude", "id0", &[(day_at(1, 16), 90.0), (today_at(3), 28.0)]),
             spent("codex", "id1", &[(today_at(11), 2.23)]),
             spent("claude", "id2", &[(day_at(1, 21), 212.40)]),
             spent("codex", "id3", &[(day_at(1, 9), 38.20)]),
         ];
+        // The store's requests, avoidable dollars and cold returns, as the glances count them.
+        (entries[0].minutes[0].requests, entries[0].minutes[1].requests) = (1500, 106);
+        (entries[1].minutes[0].requests, entries[1].minutes[0].avoidable_usd, entries[1].cold) = (64, 1.79, vec![today_at(11)]);
+        (entries[2].minutes[0].requests, entries[2].minutes[0].avoidable_usd, entries[2].cold) = (2914, 14.80, vec![day_at(1, 21), day_at(1, 21)]);
+        (entries[3].minutes[0].requests, entries[3].minutes[0].avoidable_usd) = (402, 1.20);
         desk.calendar.data.put_with(tokprof_core::calendar::Calendar::default(), Store { entries, ..Store::default() }, 0);
     }
     desk
@@ -271,8 +276,16 @@ fn the_cells_read_their_values_and_dots_while_being_costed() {
     let now = now_ms();
     let cell = |id: &str, c: &str| text_in(&rt, id, c);
     assert_eq!(cell("id0", "col-model"), "claude-opus-5-5 +1", "the model of most requests, and how many others");
-    assert_eq!(cell("id0", "col-requests"), "1,606");
-    assert_eq!(cell("id0", "col-cost"), "$118");
+    // Under today's header, today's numbers of id0, and the note of a session of two days.
+    assert_eq!(cell("id0", "col-requests"), "106");
+    assert_eq!(cell("id0", "col-cost"), "$28.00");
+    assert_eq!(cell("id0", "col-note"), "day 2 of 2 · $118 in all");
+    let before = format!("id0@{}", today() - 1);
+    assert_eq!(
+        (cell(&before, "col-requests"), cell(&before, "col-cost"), cell(&before, "col-note")),
+        ("1,500".into(), "$90.00".into(), "day 1 of 2 · $118 in all".into())
+    );
+    assert_eq!(cell("id2", "col-note"), "", "a session of one day has no note");
     assert_eq!((cell("id0", "col-avoidable"), cell("id0", "col-cold")), ("—".into(), "—".into()), "nothing to avoid");
     assert_eq!((cell("id2", "col-avoidable"), cell("id2", "col-cold")), ("$14.80".into(), "2".into()));
     let p = pal::pal(rt.state.theme.get());
@@ -317,14 +330,15 @@ fn the_countdown_wakes_the_window_only_while_a_warm_row_is_on_the_screen() {
 fn days_headers_count_the_day_s_spend_of_what_the_filters_keep() {
     let mut rt = in_sessions(table_desk(true), (1400.0, 900.0));
     assert_eq!(header(&rt, 0), "2 sessions · $30.23 spent", "$28 of id0 and $2.23 of id1");
-    assert_eq!(text_in(&rt, "id0", "col-cost"), "$118", "a row keeps its whole-life cost: a header is not the sum of its rows");
-    assert_eq!(header(&rt, 1), "2 sessions · $341 spent", "yesterday holds id0's other $90, with $212.40 and $38.20");
+    assert_eq!(text_in(&rt, "id0", "col-cost"), "$28.00", "a row of a day holds that day's cost: a header is the sum of its rows");
+    assert_eq!(header(&rt, 1), "3 sessions · $341 spent", "yesterday holds id0's row of its other $90, with $212.40 and $38.20");
+    assert_eq!(text_in(&rt, &format!("id0@{}", today() - 1), "col-cost"), "$90.00");
     assert_eq!(text_in(&rt, &format!("sday-{}", today()), "day-label"), "Today");
     // A project picked: the spend of its sessions on each day, wherever they are listed.
     rt.update(|s, _| s.browser.set_quick_filters(QuickFilters { project: Some("~/src/app".into()), ..QuickFilters::default() }));
     settle(&mut rt);
     assert_eq!(header(&rt, 0), "1 session · $28.00 spent");
-    assert_eq!(header(&rt, 1), "1 session · $302 spent", "id0's $90 included");
+    assert_eq!(header(&rt, 1), "2 sessions · $302 spent", "id0's row of $90 included");
     // Warm and codex: id1 alone; it leaves when its cache goes cold.
     rt.update(|s, _| s.browser.set_quick_filters(QuickFilters { warm: true, agents: vec!["codex".into()], ..QuickFilters::default() }));
     settle(&mut rt);
@@ -340,7 +354,7 @@ fn days_headers_count_the_day_s_spend_of_what_the_filters_keep() {
     settle(&mut rt);
     assert_eq!(order(&rt), ["id0", "id3"]);
     assert_eq!(header(&rt, 0), "1 session · $28.00 spent");
-    assert_eq!(header(&rt, 1), "1 session · $128 spent", "id0's $90 and id3's $38.20");
+    assert_eq!(header(&rt, 1), "2 sessions · $128 spent", "id0's $90 and id3's $38.20");
 }
 
 #[test]
@@ -837,7 +851,7 @@ fn a_session_last_active_at_two_lists_under_the_day_before_and_opens_there() {
     let mut rt = in_sessions(night_desk(), (1400.0, 900.0));
     let slots = rt.state.sessions.layout.borrow().slots.clone();
     let (before, yesterday) = (today() - 2, today() - 1);
-    assert_eq!(slots, [Slot::Day(yesterday), Slot::Row(0), Slot::Day(before), Slot::Row(1)], "02:00 belongs to the day before");
+    assert_eq!(slots, [Slot::Day(yesterday), Slot::Row(0, Some(yesterday)), Slot::Day(before), Slot::Row(1, Some(before))], "02:00 belongs to the day before");
     assert_eq!(header(&rt, 2), "1 session · $50.00 spent", "the day before's spend, its 01:30 included");
     assert_eq!(header(&rt, 1), "1 session · $5.00 spent");
     assert_eq!(
@@ -1045,4 +1059,116 @@ fn a_narrow_window_folds_the_agent_pills_into_a_picker_and_the_toolbar_fits() {
     for e in rt.elements().into_iter().filter(|e| e.rect[1] >= bar[1] && e.rect[1] + e.rect[3] <= bar[1] + bar[3] && e.rect[2] > 0.0) {
         assert!(e.rect[0] + e.rect[2] <= 960.0 + 0.5, "{:?} ends past the window: {:?}", e.key, e.rect);
     }
+}
+
+/// A session of two days with requests, last active today without one: id0 spent $20 three days
+/// ago and $30 two days ago, started three days ago at 10:00, made its last request two days ago at
+/// 15:00, and wrote a timed record today. id1 spent $5 today.
+fn many_days_desk() -> Desk {
+    let rows = vec![srow(0, "claude", "~/src/app", today_at(2)), srow(1, "codex", "~/src/tool", today_at(10))];
+    let mut desk = Desk::new(Browser::detached(Arc::new(Catalog::new(Vec::new(), PathBuf::new())), rows, Pricing::defaults(), frontend()), false);
+    let g = |cost: f64, started: i64, ended: i64, title: &'static str| Glance {
+        ended_ms: Some(ended),
+        ..glance(G { cost, requests: 2, started, avoidable: 0.0, cold: 0, models: vec![("claude-opus-5-5", 2)], title, warm_until: None, working: None })
+    };
+    desk.browser.put_glance("id0", g(50.0, day_at(3, 10), day_at(2, 15), "Long fix"));
+    desk.browser.put_glance("id1", g(5.0, today_at(11), today_at(11), "Quick check"));
+    let mut long = spent("claude", "id0", &[(day_at(3, 11), 20.0), (day_at(2, 15), 30.0)]);
+    long.minutes[0].avoidable_usd = 4.0;
+    long.cold = vec![day_at(3, 11)];
+    let entries = vec![long, spent("codex", "id1", &[(today_at(11), 5.0)])];
+    desk.calendar.data.put_with(tokprof_core::calendar::Calendar::default(), Store { entries, ..Store::default() }, 0);
+    desk
+}
+
+#[test]
+fn a_session_of_many_days_has_a_row_under_each_of_them_that_adds_up_to_its_header() {
+    let mut rt = in_sessions(many_days_desk(), (1400.0, 900.0));
+    let t = today();
+    let slots = rt.state.sessions.layout.borrow().slots.clone();
+    assert_eq!(
+        slots,
+        [Slot::Day(t), Slot::Row(0, Some(t)), Slot::Row(1, Some(t)), Slot::Day(t - 2), Slot::Row(0, Some(t - 2)), Slot::Day(t - 3), Slot::Row(0, Some(t - 3))],
+        "a row under each day with requests, and one under the day of the last activity"
+    );
+    // The day of the last activity without a request: `—`, and the note after its last day.
+    let cells = |id: &str| ["col-requests", "col-cost", "col-avoidable", "col-cold", "col-note"].map(|c| text_in(&rt, id, c));
+    assert_eq!(cells("id0"), ["—", "—", "—", "—", "after day 2 · $50.00 in all"]);
+    let (two, three) = (format!("id0@{}", t - 2), format!("id0@{}", t - 3));
+    assert_eq!(cells(&two), ["1", "$30.00", "—", "—", "day 2 of 2 · $50.00 in all"]);
+    assert_eq!(cells(&three), ["1", "$20.00", "$4.00", "1", "day 1 of 2 · $50.00 in all"]);
+    assert_eq!(text_in(&rt, &two, "col-last"), local_time(day_at(2, 15), "%H:%M"), "its last request that day");
+    assert_eq!(text_in(&rt, &three, "col-started"), "10:00", "it started on that row's day");
+    assert_eq!(text_in(&rt, "id1", "col-note"), "", "a session of one row has no note");
+    // The rows add up to their headers, and the footer to the headers.
+    assert_eq!(header(&rt, 0), "2 sessions · $5.00 spent");
+    assert_eq!((header(&rt, 2), header(&rt, 3)), ("1 session · $30.00 spent".into(), "1 session · $20.00 spent".into()));
+    assert_eq!(text_of(&rt, "foot-title"), "2 sessions · all time", "each session once");
+    assert_eq!((text_of(&rt, "foot-cost"), text_of(&rt, "foot-avoidable"), text_of(&rt, "foot-cold")), ("$55.00".into(), "$4.00".into(), "1".into()));
+    // Duration from the first request to the last, on every row.
+    let span = tokprof_core::fmt::human_duration((day_at(2, 15) - day_at(3, 10)) as f64 / 1000.0);
+    assert_eq!((text_in(&rt, "id0", "col-duration"), text_in(&rt, &three, "col-duration")), (span.clone(), span));
+
+    // A click on an earlier day's row selects it; the other rows of the session are marked.
+    click(&mut rt, &three);
+    settle(&mut rt);
+    assert_eq!(rt.state.sessions.day, Some(t - 3));
+    let fill = |rt: &Runtime<Desk>, id: &str| inside(rt, id, "cells").map(|e| e.fill);
+    let p = pal::pal(rt.state.theme.get());
+    assert_eq!(fill(&rt, &three), Some(p.sel));
+    assert_eq!(fill(&rt, &two), Some(p.sel.alpha(p.sel.a * 0.5)), "a faint mark on the session's other rows");
+    assert_eq!(text_of(&rt, "day-line"), "that day $20.00 of $50.00 · day 1 of 2");
+    // ↑ moves to the next row up, the same session's row of another day.
+    press(&mut rt, RuneKey::Up);
+    assert_eq!((rt.state.current(), rt.state.sessions.day), (Some(0), Some(t - 2)));
+    assert_eq!(text_of(&rt, "day-line"), "that day $30.00 of $50.00 · day 2 of 2");
+    press(&mut rt, RuneKey::Up);
+    assert_eq!((rt.state.current(), rt.state.sessions.day), (Some(1), Some(t)), "past the header");
+    // ⏎ on a row of an earlier day opens that day.
+    click(&mut rt, &two);
+    settle(&mut rt);
+    press(&mut rt, RuneKey::Enter);
+    settle(&mut rt);
+    assert_eq!((rt.state.reports.mode, selected_id(&rt).as_deref()), (reports::Mode::Day, Some("id0")));
+    assert_eq!(lanes_date(&rt), t - 2);
+}
+
+#[test]
+fn sorted_by_cost_or_in_projects_a_session_of_many_days_has_one_row_of_its_whole_life() {
+    let mut rt = in_sessions(many_days_desk(), (1400.0, 900.0));
+    rt.update(|s, _| s.browser.sort_by(Sort::Cost));
+    settle(&mut rt);
+    let slots = rt.state.sessions.layout.borrow().slots.clone();
+    assert_eq!(slots, [Slot::Row(0, None), Slot::Row(1, None)]);
+    assert_eq!((text_in(&rt, "id0", "col-cost"), text_in(&rt, "id0", "col-note")), ("$50.00".into(), "".into()));
+    assert_eq!(text_of(&rt, "foot-cost"), "$55.00", "the whole-life costs");
+    rt.update(|s, tx| sessions::set_projects(s, true, tx));
+    settle(&mut rt);
+    assert!(rt.state.sessions.layout.borrow().slots.iter().all(|x| matches!(x, Slot::Project(_) | Slot::Row(_, None))));
+}
+
+#[test]
+fn this_week_keeps_the_rows_from_monday_on() {
+    let mut desk = many_days_desk();
+    desk.browser.set_quick_filters(QuickFilters { this_week: true, ..QuickFilters::default() });
+    let rt = in_sessions(desk, (1400.0, 900.0));
+    let offset = &rhythm::local_offset;
+    let monday = rhythm::date_of(tokprof_browse::browser::week_start(now_ms(), offset), offset);
+    let slots = rt.state.sessions.layout.borrow().slots.clone();
+    let dates: Vec<i64> = slots.iter().filter_map(|x| if let Slot::Row(0, Some(d)) = x { Some(*d) } else { None }).collect();
+    let want: Vec<i64> = [today(), today() - 2, today() - 3].into_iter().filter(|&d| d == today() || d >= monday).collect();
+    assert_eq!(dates, want, "the rows of the days before Monday are left out");
+}
+
+#[test]
+fn hidden_prices_mask_the_note_and_the_day_line() {
+    tokprof_core::fmt::with_prices(true, || {
+        let mut rt = in_sessions(many_days_desk(), (1400.0, 900.0));
+        let three = format!("id0@{}", today() - 3);
+        click(&mut rt, &three);
+        settle(&mut rt);
+        for t in [text_in(&rt, &three, "col-note"), text_in(&rt, &three, "col-cost"), text_of(&rt, "day-line")] {
+            assert!(t.contains("$•") && !has_amount(&t), "{t:?}");
+        }
+    });
 }

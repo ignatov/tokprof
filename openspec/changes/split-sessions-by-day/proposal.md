@@ -20,6 +20,8 @@ The author decided (2026-12-02):
 
 ## Decisions to confirm
 
+Confirmed by the author on 2026-12-02: every pick below, as written.
+
 Each line: my pick, then the other options.
 
 1. What a day's row shows in `Cost`: that day's amount; the whole-life amount is in the note after the title. Other: both in `Cost` (`$900 / $4,229`); a new `In all` column.

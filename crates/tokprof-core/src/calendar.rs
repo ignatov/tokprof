@@ -322,29 +322,84 @@ fn local_hour(ts: i64, offset: Offset) -> i64 {
 /// sums to the sessions it lists.
 #[derive(Clone, Debug, Default)]
 pub struct SessionDays {
-    days: HashMap<i64, HashMap<SessionKey, f64>>,
+    days: HashMap<i64, HashMap<SessionKey, DaySum>>,
+    lives: HashMap<SessionKey, Life>,
     rule: DayRule,
+}
+
+/// What a main session did on one day, subagents included.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct DaySum {
+    pub usd: f64,
+    pub requests: u64,
+    pub avoidable_usd: f64,
+    pub cold: u64,
+}
+
+/// The days of a main session with a request, subagents included, and what it spent in all.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Life {
+    /// The dates with a request, oldest first, each with the start of the last minute with a
+    /// request on it, in epoch ms.
+    pub dates: Vec<(i64, i64)>,
+    pub usd: f64,
+}
+
+impl Life {
+    /// The place of `date` among the session's days with a request, from 1; `None` for a date
+    /// without one.
+    pub fn place(&self, date: i64) -> Option<usize> {
+        self.dates.iter().position(|d| d.0 == date).map(|i| i + 1)
+    }
 }
 
 impl SessionDays {
     /// The spend of every entry by day and main session, as of `now_ms`.
     pub fn of(entries: &[Entry], now_ms: i64, offset: Offset) -> SessionDays {
         let rule = rule_of(entries.iter(), now_ms, offset);
-        let mut days: HashMap<i64, HashMap<SessionKey, f64>> = HashMap::new();
+        let mut days: HashMap<i64, HashMap<SessionKey, DaySum>> = HashMap::new();
+        let mut lives: HashMap<SessionKey, Life> = HashMap::new();
+        let mut last: HashMap<SessionKey, std::collections::BTreeMap<i64, i64>> = HashMap::new();
         for e in entries {
             let key = (e.agent.clone(), e.main.clone());
-            for m in e.minutes.iter().filter(|m| m.minute > 0) {
-                let date = rule.date_of(m.minute * MINUTE_MS, offset);
+            let mut sum = |date: i64, add: &dyn Fn(&mut DaySum)| {
                 let day = days.entry(date).or_default();
                 match day.get_mut(&key) {
-                    Some(usd) => *usd += m.usd,
+                    Some(d) => add(d),
                     None => {
-                        day.insert(key.clone(), m.usd);
+                        let mut d = DaySum::default();
+                        add(&mut d);
+                        day.insert(key.clone(), d);
                     }
                 }
+            };
+            for m in e.minutes.iter().filter(|m| m.minute > 0) {
+                let ts = m.minute * MINUTE_MS;
+                let date = rule.date_of(ts, offset);
+                sum(date, &|d| {
+                    d.usd += m.usd;
+                    d.requests += u64::from(m.requests);
+                    d.avoidable_usd += m.avoidable_usd;
+                });
+            }
+            for &ts in e.cold.iter().filter(|&&t| t > 0) {
+                sum(rule.date_of(ts, offset), &|d| d.cold += 1);
+            }
+            let life = lives.entry(key.clone()).or_default();
+            life.usd += e.minutes.iter().filter(|m| m.minute > 0).map(|m| m.usd).sum::<f64>();
+            let dates = last.entry(key).or_default();
+            for m in e.minutes.iter().filter(|m| m.minute > 0 && m.requests > 0) {
+                let ts = m.minute * MINUTE_MS;
+                let at = dates.entry(rule.date_of(ts, offset)).or_insert(ts);
+                *at = (*at).max(ts);
             }
         }
-        SessionDays { days, rule }
+        for (key, dates) in last {
+            if let Some(life) = lives.get_mut(&key) {
+                life.dates = dates.into_iter().collect();
+            }
+        }
+        SessionDays { days, lives, rule }
     }
 
     /// The date of the day a moment belongs to, as the days of the spend run: a moment before a
@@ -355,7 +410,7 @@ impl SessionDays {
 
     /// What the sessions that `keep` keeps, by agent and main session id, spent on `date`.
     pub fn spend(&self, date: i64, keep: impl Fn(&str, &str) -> bool) -> f64 {
-        self.days.get(&date).map_or(0.0, |d| d.iter().filter(|((a, m), _)| keep(a, m)).map(|(_, usd)| usd).sum())
+        self.days.get(&date).map_or(0.0, |d| d.iter().filter(|((a, m), _)| keep(a, m)).map(|(_, d)| d.usd).sum())
     }
 
     /// What every session spent on `date`: the calendar's cell of the date.
@@ -365,7 +420,17 @@ impl SessionDays {
 
     /// What each session spent on `date`.
     pub fn sessions(&self, date: i64) -> impl Iterator<Item = (&SessionKey, f64)> {
-        self.days.get(&date).into_iter().flatten().map(|(k, usd)| (k, *usd))
+        self.days.get(&date).into_iter().flatten().map(|(k, d)| (k, d.usd))
+    }
+
+    /// What the main session `main` of `agent` did on `date`.
+    pub fn day(&self, date: i64, agent: &str, main: &str) -> Option<DaySum> {
+        self.days.get(&date)?.get(&(agent.to_string(), main.to_string())).copied()
+    }
+
+    /// The days of the main session `main` of `agent` with a request, and its spend in all.
+    pub fn life(&self, agent: &str, main: &str) -> Option<&Life> {
+        self.lives.get(&(agent.to_string(), main.to_string()))
     }
 }
 
@@ -897,6 +962,26 @@ mod tests {
     }
 
     #[test]
+    fn a_session_day_counts_its_avoidable_dollars_cold_returns_and_last_request() {
+        let mut m = minute(at(0, 11, 0), 4.0);
+        m.avoidable_usd = 1.5;
+        m.requests = 3;
+        // A minute with a commit and no request makes no day of requests.
+        let commit = Minute { minute: at(1, 15, 0) / MINUTE_MS, commits: 1, ..Minute::default() };
+        let e = Entry {
+            cold: vec![at(0, 11, 0), at(1, 10, 0)],
+            ..main_log(&[at(0, 10, 0), at(1, 10, 0)], vec![m, minute(at(0, 13, 7), 1.0), minute(at(1, 10, 0), 2.0), commit])
+        };
+        let days = SessionDays::of(std::slice::from_ref(&e), at(1, 20, 0), &off);
+        let nov3 = NOV2 + 1;
+        assert_eq!(days.day(NOV2, "claude", "s1"), Some(DaySum { usd: 5.0, requests: 4, avoidable_usd: 1.5, cold: 1 }));
+        assert_eq!(days.day(nov3, "claude", "s1"), Some(DaySum { usd: 2.0, requests: 1, avoidable_usd: 0.0, cold: 1 }));
+        let life = days.life("claude", "s1").unwrap();
+        assert_eq!(life.dates, [(NOV2, at(0, 13, 7)), (nov3, at(1, 10, 0))], "the last minute with a request of each day");
+        assert_eq!(life.usd, 7.0);
+    }
+
+    #[test]
     fn a_days_spend_counts_each_session_with_its_subagents() {
         // s1 works on Nov 2 and Nov 3, its subagent spends on Nov 3; s2 only on Nov 3; a codex
         // session that nobody typed in spends after the night's middle.
@@ -939,6 +1024,24 @@ mod tests {
         let s1_only = |_: &str, main: &str| main == "s1";
         assert_eq!((days.spend(NOV2, s1_only), days.spend(nov3, s1_only)), (90.0, 33.0), "the session's subagent counts with it, on the day it spent");
         assert_eq!(days.spend(nov3, |agent, _| agent == "codex"), 1.0, "a session the rhythm leaves out still spends");
+        // Per day the requests, the avoidable dollars and the cold returns too, and the days of
+        // each session with a request.
+        let s1_day = |date| days.day(date, "claude", "s1").unwrap();
+        assert_eq!((s1_day(NOV2).usd, s1_day(nov3).usd), (90.0, 33.0));
+        assert_eq!(
+            s1_day(nov3).requests,
+            entries
+                .iter()
+                .filter(|e| e.main == "s1")
+                .flat_map(|e| &e.minutes)
+                .filter(|m| days.date_of(m.minute * MINUTE_MS, &off) == nov3)
+                .map(|m| u64::from(m.requests))
+                .sum::<u64>()
+        );
+        let life = days.life("claude", "s1").unwrap();
+        assert_eq!(life.dates.iter().map(|d| d.0).collect::<Vec<_>>(), [NOV2, nov3]);
+        assert_eq!((life.usd, life.place(nov3), life.place(nov3 + 1)), (123.0, Some(2), None));
+        assert!(days.life("claude", "none").is_none());
         // The night's middle, 03:30 on Nov 3, starts Nov 3: 02:00 belongs to Nov 2.
         assert_eq!((days.date_of(at(1, 2, 0), &off), days.date_of(at(1, 4, 0), &off)), (NOV2, nov3), "a moment before the day's start is the day before's");
 

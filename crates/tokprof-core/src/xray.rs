@@ -722,6 +722,9 @@ pub struct Glance {
     /// When the session started, in epoch ms: its first request, subagents included, or without
     /// one the first record of its main log with a time, when its source can tell.
     pub started_ms: Option<i64>,
+    /// When its last request was sent, subagents included, in epoch ms: with `started_ms` the
+    /// X-ray's span; `None` without a request.
+    pub ended_ms: Option<i64>,
     /// The premium of its unexpected misses, expected rebuilds left out, as the summary's
     /// `avoidable on cache misses` counts it (see cache-misses).
     pub avoidable: f64,
@@ -806,6 +809,7 @@ fn glance_of(main: Option<Session>, totals: &Totals, pricing: &Pricing, now_ms: 
         cold_at_ms: i64::MAX,
         requests: totals.requests,
         started_ms: totals.rows.iter().map(|r| r.ts_ms).filter(|&t| t > 0).min(),
+        ended_ms: totals.rows.iter().map(|r| r.ts_ms).filter(|&t| t > 0).max(),
         avoidable: totals.misses.iter().filter(|m| !m.cause.expected()).filter_map(|m| m.premium_usd).sum(),
         models: {
             let mut models: Vec<(String, u64)> = totals.models.iter().map(|(m, n)| (m.clone(), *n)).collect();
@@ -1169,6 +1173,7 @@ mod tests {
         assert_eq!(g.models, [("claude-opus-5-5".to_string(), 5), ("claude-fable-5-2".to_string(), 1)]);
         assert_eq!(g.model(), Some(("claude-opus-5-5", 1)));
         assert_eq!(g.started_ms, Some(crate::TEST_NOW_MS - 600 * MIN));
+        assert_eq!(g.ended_ms, Some(crate::TEST_NOW_MS - 600 * MIN + 125 * MIN), "the subagent's last request, as the X-ray's span ends");
         assert_eq!(g.cold_returns, 1, "the main conversation's return; the subagent's miss is no cold return");
 
         // The same numbers as the X-ray's misses and `tokprof pauses`.

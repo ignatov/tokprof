@@ -1638,6 +1638,12 @@ impl<T> Browser<T> {
         self.entries[self.visible[row]].glance.as_ref()
     }
 
+    /// The agent and the main session id of row `r`, as the day store names its session.
+    pub fn store_key(&self, r: usize) -> (&str, &str) {
+        let f = &self.entries[self.visible[r]].row.file;
+        (f.agent.name(), f.main_id.as_str())
+    }
+
     /// The listed sessions as the day store names them: agent and main session id; for the
     /// day store's spend of what the filters keep.
     pub fn store_keys(&self) -> HashSet<(&str, &str)> {

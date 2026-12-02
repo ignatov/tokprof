@@ -51,13 +51,13 @@ const TITLE_MIN: f32 = 100.0;
 const MODEL_PAD: f32 = 10.0;
 
 /// A slot of the table: a day's header, a group's label in waiting order, a project's row, or a
-/// session's row.
+/// session's row, under a day's header with the date of that day (desk-sessions, Rows of a day).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Slot {
     Day(i64),
     Label(&'static str),
     Project(usize),
-    Row(usize),
+    Row(usize, Option<i64>),
 }
 
 /// A project of Projects mode: its sessions' rows in the table's order and their sums.
@@ -105,6 +105,11 @@ pub struct Layout {
 pub struct Days(Option<Arc<SessionDays>>);
 
 impl Days {
+    /// The day store's days by session, once the store is there.
+    pub fn store(&self) -> Option<&SessionDays> {
+        self.0.as_deref()
+    }
+
     /// The date of the day the moment `ms` belongs to.
     pub fn date_of(&self, ms: i64) -> i64 {
         let offset = &rhythm::local_offset;
@@ -130,6 +135,9 @@ pub struct State {
     /// The project whose row the cursor is on, in Projects mode; otherwise the cursor is on the
     /// browser's selected row.
     pub cursor: Option<String>,
+    /// The day of the selected session's row in time order, when the user picked a row of a day;
+    /// `None` is the row of its last activity.
+    pub day: Option<i64>,
     /// The inspector shows the selected session; esc and its close button close it.
     pub inspector: bool,
     /// The inspector has the keyboard, not the table.
@@ -381,7 +389,7 @@ pub fn layout(s: &Desk) -> Layout {
         for (i, g) in out.groups.iter().enumerate() {
             out.slots.push(Slot::Project(i));
             if s.sessions.open.contains(&g.project) {
-                out.slots.extend(g.rows.iter().map(|&r| Slot::Row(r)));
+                out.slots.extend(g.rows.iter().map(|&r| Slot::Row(r, None)));
             }
         }
         return out;
@@ -396,7 +404,7 @@ pub fn layout(s: &Desk) -> Layout {
             if r == others {
                 out.slots.push(Slot::Label("Others"));
             }
-            out.slots.push(Slot::Row(r));
+            out.slots.push(Slot::Row(r, None));
         }
         if others >= n && last.is_none() {
             out.slots.push(Slot::Label("Others"));
@@ -405,19 +413,43 @@ pub fn layout(s: &Desk) -> Layout {
     }
     let by_day = b.sort_order() == Sort::Time && !b.sort_reversed();
     out.flat = !by_day;
-    let mut last = None;
-    for r in 0..n {
-        if by_day {
-            let date = out.days.date_of(b.active_ms(r));
-            if last != Some(date) {
-                out.slots.push(Slot::Day(date));
-                last = Some(date);
-            }
-            out.headers.entry(date).or_default().count += 1;
-        }
-        out.slots.push(Slot::Row(r));
+    if !by_day {
+        out.slots.extend((0..n).map(|r| Slot::Row(r, None)));
+        return out;
     }
-    if by_day && let Some(days) = out.days.0.clone() {
+    let store = out.days.0.clone();
+    let mut rows: Vec<(i64, i64, usize, Option<i64>)> = Vec::with_capacity(n);
+    match &store {
+        // Before the store comes, a row per session under the day of its last activity.
+        None => rows.extend((0..n).map(|r| (out.days.date_of(b.active_ms(r)), b.active_ms(r), r, None))),
+        Some(days) => {
+            let offset = &rhythm::local_offset;
+            let monday = b.quick_filters().this_week.then(|| rhythm::date_of(tokprof_browse::browser::week_start(now, offset), offset));
+            for r in 0..n {
+                let home = out.days.date_of(b.active_ms(r));
+                rows.push((home, b.active_ms(r), r, Some(home)));
+                let (agent, main) = b.store_key(r);
+                for &(date, last) in days.life(agent, main).map_or(&[][..], |l| &l.dates) {
+                    if date != home && monday.is_none_or(|m| date >= m) {
+                        rows.push((date, last, r, Some(date)));
+                    }
+                }
+            }
+            // Newest day first, and in a day the latest first; a session's rows keep the
+            // list's order among equals.
+            rows.sort_by(|x, y| y.0.cmp(&x.0).then(y.1.cmp(&x.1)).then(x.2.cmp(&y.2)));
+        }
+    }
+    let mut last = None;
+    for (date, _, r, day) in rows {
+        if last != Some(date) {
+            out.slots.push(Slot::Day(date));
+            last = Some(date);
+        }
+        out.headers.entry(date).or_default().count += 1;
+        out.slots.push(Slot::Row(r, day));
+    }
+    if let Some(days) = store {
         let unfiltered = b.quick_filters().is_empty() && b.filter().is_empty() && !s.sessions.narrowed;
         let keys = (!unfiltered).then(|| b.store_keys());
         for (date, h) in out.headers.iter_mut() {
@@ -428,6 +460,55 @@ pub fn layout(s: &Desk) -> Layout {
         }
     }
     out
+}
+
+/// What a session's row of a day shows beside the session's own numbers: that day's numbers, and
+/// the note of a session of many days.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DayRow {
+    pub sum: tokprof_core::calendar::DaySum,
+    /// The start of the last minute with a request on that day; `None` without one.
+    pub last_ms: Option<i64>,
+    /// `day <k> of <n> · <cost> in all`, or `after day <n> · <cost> in all` on a day without a
+    /// request; `None` for a session with one row.
+    pub note: Option<String>,
+    pub place: Option<usize>,
+    pub days: usize,
+    pub whole_usd: f64,
+}
+
+/// The day `date` of the session of row `r`, from the day store (desk-sessions, Rows of a day and
+/// A session of many days).
+pub fn day_row(s: &Desk, days: &Days, r: usize, date: i64) -> Option<DayRow> {
+    let store = days.store()?;
+    let (agent, main) = s.browser.store_key(r);
+    let home = days.date_of(s.browser.active_ms(r));
+    Some(day_of(store, agent, main, date, home))
+}
+
+/// The day `date` of the main session `main` of `agent`, whose last activity is on `home`.
+pub fn day_of(store: &SessionDays, agent: &str, main: &str, date: i64, home: i64) -> DayRow {
+    let sum = store.day(date, agent, main).unwrap_or_default();
+    let (dates, whole_usd) = store.life(agent, main).map_or((&[][..], 0.0), |l| (&l.dates[..], l.usd));
+    let n = dates.len();
+    let place = dates.iter().position(|d| d.0 == date).map(|i| i + 1);
+    // A session has a row per day with a request, and one more on the day of its last activity
+    // when it made none then.
+    let rows = n + usize::from(n > 0 && !dates.iter().any(|d| d.0 == home));
+    let note = (rows > 1).then(|| match place {
+        Some(k) => format!("day {k} of {n} · {} in all", usd(whole_usd)),
+        None => format!("after day {n} · {} in all", usd(whole_usd)),
+    });
+    DayRow { sum, last_ms: place.map(|k| dates[k - 1].1), note, place, days: n, whole_usd }
+}
+
+/// The note of a session of many days on a day, as Day's top sessions show it: `None` for a
+/// session of one day or before the store comes.
+pub fn note_on(s: &Desk, agent: &str, main: &str, date: i64) -> Option<String> {
+    let days = days(s);
+    let store = days.store()?;
+    let home = s.browser.row_of(main).map_or(date, |r| days.date_of(s.browser.active_ms(r)));
+    day_of(store, agent, main, date, home).note
 }
 
 /// 00:00 local time on the first of January of the year of `now`.
@@ -445,9 +526,9 @@ pub fn when(ms: i64, flat: bool, now: i64) -> String {
     if ms < year_start(now) { local_time(ms, "%-d %b %Y %H:%M") } else { local_time(ms, "%-d %b %H:%M") }
 }
 
-/// The `Started` cell: `HH:MM` on the day of the last activity, else its day and time.
-pub fn started(start: i64, active: i64, now: i64, days: &Days) -> String {
-    if days.date_of(start) == days.date_of(active) { local_time(start, "%H:%M") } else { when(start, true, now) }
+/// The `Started` cell: `HH:MM` on the row's day `date`, else its day and time.
+pub fn started(start: i64, date: i64, now: i64, days: &Days) -> String {
+    if days.date_of(start) == date { local_time(start, "%H:%M") } else { when(start, true, now) }
 }
 
 /// The `Model` cell: the model of most of the requests, and how many others there are.
@@ -489,7 +570,9 @@ fn reveal(s: &Desk, tx: &mut Tx) {
         Some(p) => tx.scroll_into_view(format!("proj-{p}")),
         None => {
             if let Some(r) = s.current() {
-                tx.scroll_into_view(s.browser.session(r).to_string());
+                let layout = s.sessions.layout.borrow();
+                let day = selected_day(s, &layout, r);
+                tx.scroll_into_view(row_key(s, &layout.days, r, day).into_owned());
             }
         }
     }
@@ -546,6 +629,9 @@ pub fn view(s: &Desk, cx: &Cx<Desk>, p: &Pal) -> El {
             s.sessions.keys_inspector,
             glance_version(s),
             cx.layout_size(PANE).map(|sz| sz[0].to_bits()),
+            // The selected row's day, for its day line.
+            s.current().and_then(|r| selected_day(s, &s.sessions.layout.borrow(), r)),
+            s.sessions.layout.borrow().days.store().map(|d| std::ptr::from_ref(d) as usize),
         ));
         let inspector = rune::memo("sessions-inspector", crate::view::hash_of((version, s.prices_hidden())), || inspector(s, cx, p));
         body = if over {
@@ -921,7 +1007,7 @@ fn header_row(s: &Desk, cols: &[(Col, f32)], p: &Pal) -> El {
     let b = &s.browser;
     let (sort, reversed) = (b.sort_order(), b.sort_reversed());
     let keys = table_has_keys(s);
-    let all_folded = s.sessions.projects && !s.sessions.layout.borrow().slots.iter().any(|x| matches!(x, Slot::Row(_)));
+    let all_folded = s.sessions.projects && !s.sessions.layout.borrow().slots.iter().any(|x| matches!(x, Slot::Row(..)));
     row().key("sessions-head").w_full().h(HEAD_H).px(PAD).gap(GAP).center_y().children(cols.iter().map(|&(c, w)| {
         if c == Col::Agent {
             return cell(c, w, el());
@@ -953,11 +1039,21 @@ fn header_row(s: &Desk, cols: &[(Col, f32)], p: &Pal) -> El {
 fn slot_key(s: &Desk, i: usize) -> Cow<'_, str> {
     let layout = s.sessions.layout.borrow();
     match layout.slots.get(i) {
-        Some(Slot::Row(r)) if *r < s.browser.len() => Cow::Borrowed(s.browser.session(*r)),
+        Some(&Slot::Row(r, day)) if r < s.browser.len() => row_key(s, &layout.days, r, day),
         Some(Slot::Day(d)) => Cow::Owned(format!("sday-{d}")),
         Some(Slot::Label(l)) => Cow::Owned(format!("label-{l}")),
         Some(Slot::Project(g)) => Cow::Owned(format!("proj-{}", layout.groups.get(*g).map_or("", |g| g.project.as_str()))),
         _ => Cow::Borrowed("gone"),
+    }
+}
+
+/// The key of the row of session `r` on `day`: the session's id on the day of its last activity
+/// and in one list, so that the browser and the palette find it; `<id>@<date>` on its other days.
+fn row_key<'a>(s: &'a Desk, days: &Days, r: usize, day: Option<i64>) -> Cow<'a, str> {
+    let id = s.browser.session(r);
+    match day {
+        Some(d) if d != days.date_of(s.browser.active_ms(r)) => Cow::Owned(format!("{id}@{d}")),
+        _ => Cow::Borrowed(id),
     }
 }
 
@@ -973,7 +1069,7 @@ fn slot_el(s: &Desk, i: usize) -> El {
 fn slot_built(s: &Desk, i: usize, p: &Pal) -> El {
     let layout = s.sessions.layout.borrow();
     match layout.slots.get(i).copied() {
-        Some(Slot::Row(r)) if r < s.browser.len() => session_row(s, r, &layout, p),
+        Some(Slot::Row(r, day)) if r < s.browser.len() => session_row(s, r, day, &layout, p),
         Some(Slot::Day(date)) => day_header(date, layout.today, layout.headers.get(&date).copied().unwrap_or_default(), p),
         Some(Slot::Label(label)) => {
             row().w_full().h(ROW).px(PAD).center_y().fill(p.bg).child(text(label).key("group-label").font(pal::SMALL_STRONG).ink(p.ink2).single_line())
@@ -1028,19 +1124,30 @@ fn t(key: &'static str, s: impl Into<String>, font: rune::TextStyle, color: Colo
     text(s.into()).key(key).font(font).ink(color).single_line().truncate().min_w(0.0)
 }
 
-/// A session's row. Its handlers find the session by its id: the row may hold another one by
-/// the time it is pressed.
-fn session_row(s: &Desk, r: usize, layout: &Layout, p: &Pal) -> El {
+/// A session's row, on `day` under a day's header. Its handlers find the session by its id: the
+/// row may hold another one by the time it is pressed.
+fn session_row(s: &Desk, r: usize, day: Option<i64>, layout: &Layout, p: &Pal) -> El {
     let b = &s.browser;
     let now = now_ms();
     let c = b.cells(r, now);
     let g = b.glance(r);
-    let selected = s.current() == Some(r) && s.sessions.cursor.is_none();
+    let home = layout.days.date_of(c.active_ms);
+    // The row of another day than the last activity's shows that day (desk-sessions, Rows of a day).
+    // Until the session is costed its numbers read `…`, on every row.
+    let part = day.filter(|_| g.is_some()).and_then(|d| day_row(s, &layout.days, r, d));
+    let other_day = day.is_some_and(|d| d != home);
+    let this = s.current() == Some(r) && s.sessions.cursor.is_none();
+    let selected = this && selected_day(s, layout, r) == day;
+    // The other rows of the selected session carry a faint mark.
+    let marked = this && !selected;
     let running = g.is_some_and(|g| g.runs_at(now));
     let pending = |v: Option<String>| v.unwrap_or_else(|| "…".to_string());
     let name = c.title.map_or_else(|| c.project.to_string(), str::to_string);
     let agent = p.agents[c.agent_place % p.agents.len()];
     let start = g.and_then(|gl| gl.started_ms);
+    // A day without a request reads `—` in its numbers.
+    let quiet = part.as_ref().is_some_and(|d| d.sum.requests == 0);
+    let dash = |key: &'static str| t(key, "—", pal::BODY_NUM, p.ink3);
     // Under a project the row leaves `Project` blank and sets its dot right.
     let under = s.sessions.projects;
     let cells = layout.cols.iter().map(|&(col, w)| {
@@ -1050,41 +1157,73 @@ fn session_row(s: &Desk, r: usize, layout: &Layout, p: &Pal) -> El {
             _ => w,
         };
         let content = match col {
+            Col::Last if other_day => t("col-last", when(part.as_ref().and_then(|d| d.last_ms).unwrap_or(c.active_ms), false, now), pal::SMALL_NUM, p.ink2),
             Col::Last => match b.wait(r, now) {
                 Some(wait) => t("col-last", rhythm::duration(wait), pal::SMALL_NUM, p.wait),
                 None if running => t("col-last", when(c.active_ms, layout.flat, now), pal::SMALL_STRONG, p.warm),
                 // In the waiting order a row of today needs no date.
-                None if b.sort_order() == Sort::Waiting && layout.days.date_of(c.active_ms) == layout.today => {
-                    t("col-last", when(c.active_ms, false, now), pal::SMALL_NUM, p.ink2)
-                }
+                None if b.sort_order() == Sort::Waiting && home == layout.today => t("col-last", when(c.active_ms, false, now), pal::SMALL_NUM, p.ink2),
                 None => t("col-last", when(c.active_ms, layout.flat, now), pal::SMALL_NUM, p.ink2),
             },
             Col::Agent if under => row().w_full().pl(UNDER_INDENT).child(dot(agent, 7.0).key("col-agent")),
             Col::Agent => dot(agent, 7.0).key("col-agent"),
             Col::Project if under => el(),
             Col::Project => project_text(c.project, p),
-            Col::Title => t("col-title", name.clone(), pal::BODY, if c.title.is_some() { p.ink } else { p.ink2 }),
-            Col::Started => t("col-started", start.map_or_else(|| "…".to_string(), |st| started(st, c.active_ms, now, &layout.days)), pal::SMALL_NUM, p.ink3),
-            Col::Duration => {
-                t("col-duration", start.map_or_else(|| "…".to_string(), |st| human_duration((c.active_ms - st).max(0) as f64 / 1000.0)), pal::BODY_NUM, p.ink)
+            Col::Title => {
+                let title = t("col-title", name.clone(), pal::BODY, if c.title.is_some() { p.ink } else { p.ink2 });
+                match part.as_ref().and_then(|d| d.note.clone()) {
+                    Some(note) => row()
+                        .w_full()
+                        .gap(8.0)
+                        .center_y()
+                        .child(title.shrink())
+                        .child(text(note).key("col-note").font(pal::SMALL_NUM).ink(p.ink3).single_line()),
+                    None => title,
+                }
             }
-            Col::Requests => t("col-requests", pending(g.map(|g| int(g.requests))), pal::BODY_NUM, p.ink),
-            Col::Cost => t("col-cost", c.cost.clone(), pal::STRONG_NUM, p.ink),
-            Col::Avoidable => match g {
-                None => t("col-avoidable", "…", pal::BODY_NUM, p.ink3),
-                Some(g) if g.avoidable >= 0.005 => t("col-avoidable", usd(g.avoidable), pal::BODY_NUM, p.cold),
-                Some(_) => t("col-avoidable", "—", pal::BODY_NUM, p.ink3),
+            Col::Started => {
+                t("col-started", start.map_or_else(|| "…".to_string(), |st| started(st, day.unwrap_or(home), now, &layout.days)), pal::SMALL_NUM, p.ink3)
+            }
+            Col::Duration => {
+                let end = g.and_then(|g| g.ended_ms).unwrap_or(c.active_ms);
+                t("col-duration", start.map_or_else(|| "…".to_string(), |st| human_duration((end - st).max(0) as f64 / 1000.0)), pal::BODY_NUM, p.ink)
+            }
+            Col::Requests if quiet => dash("col-requests"),
+            Col::Requests => match &part {
+                Some(d) => t("col-requests", int(d.sum.requests), pal::BODY_NUM, p.ink),
+                None => t("col-requests", pending(g.map(|g| int(g.requests))), pal::BODY_NUM, p.ink),
             },
-            Col::Cold => match g {
-                None => t("col-cold", "…", pal::BODY_NUM, p.ink3),
-                Some(g) if g.cold_returns > 0 => t("col-cold", int(g.cold_returns), pal::BODY_NUM, p.cold),
-                Some(_) => t("col-cold", "—", pal::BODY_NUM, p.ink3),
+            Col::Cost if quiet => dash("col-cost"),
+            Col::Cost => match &part {
+                Some(d) => t("col-cost", usd(d.sum.usd), pal::STRONG_NUM, p.ink),
+                None => t("col-cost", c.cost.clone(), pal::STRONG_NUM, p.ink),
+            },
+            Col::Avoidable => match (&part, g) {
+                (Some(d), _) if d.sum.avoidable_usd >= 0.005 => t("col-avoidable", usd(d.sum.avoidable_usd), pal::BODY_NUM, p.cold),
+                (Some(_), _) => dash("col-avoidable"),
+                (None, None) => t("col-avoidable", "…", pal::BODY_NUM, p.ink3),
+                (None, Some(g)) if g.avoidable >= 0.005 => t("col-avoidable", usd(g.avoidable), pal::BODY_NUM, p.cold),
+                (None, Some(_)) => dash("col-avoidable"),
+            },
+            Col::Cold => match (&part, g) {
+                (Some(d), _) if d.sum.cold > 0 => t("col-cold", int(d.sum.cold), pal::BODY_NUM, p.cold),
+                (Some(_), _) => dash("col-cold"),
+                (None, None) => t("col-cold", "…", pal::BODY_NUM, p.ink3),
+                (None, Some(g)) if g.cold_returns > 0 => t("col-cold", int(g.cold_returns), pal::BODY_NUM, p.cold),
+                (None, Some(_)) => dash("col-cold"),
             },
             Col::Next => view::next_cell(&c, now, p),
             Col::Model => t("col-model", pending(g.map(|g| model_cell(g.model()))), pal::SMALL, p.ink2).pl(MODEL_PAD),
         };
         cell(col, w, content)
     });
+    let fill = if selected {
+        p.sel
+    } else if marked {
+        p.sel.alpha(p.sel.a * 0.5)
+    } else {
+        Color::TRANSPARENT
+    };
     let inner = row()
         .key("cells")
         .w_full()
@@ -1093,22 +1232,43 @@ fn session_row(s: &Desk, r: usize, layout: &Layout, p: &Pal) -> El {
         .gap(GAP)
         .center_y()
         .radius(R_ROW)
-        .fill(if selected { p.sel } else { Color::TRANSPARENT })
+        .fill(fill)
         .hover(if selected { p.sel } else { p.hover })
         .children(cells);
     let inner = overlay::ring_at(inner, selected && table_has_keys(s), -RING_W, p);
     let (press, open) = (b.session(r).to_string(), b.session(r).to_string());
+    let cost = match &part {
+        Some(_) if quiet => "—".to_string(),
+        Some(d) => usd(d.sum.usd),
+        None => c.cost.clone(),
+    };
     row()
         .w_full()
         .h(ROW)
         .padding(INSET)
         .role("option")
-        .label(crate::masked::spoken(format!("{} {} {} {} {}", when(c.active_ms, layout.flat, now), c.agent, c.project, name, c.cost)))
+        .label(crate::masked::spoken(format!("{} {} {} {} {}", when(c.active_ms, layout.flat, now), c.agent, c.project, name, cost)))
         .checked(selected)
         .help_when_truncated(format!("{name}\n{}", c.project))
-        .on_press_tx(move |s: &mut Desk, tx| select(s, &press, tx))
-        .on_double_press_tx(move |s: &mut Desk, tx| open_in_day(s, &open, tx))
+        .on_press_tx(move |s: &mut Desk, tx| select_on(s, &press, day, tx))
+        .on_double_press_tx(move |s: &mut Desk, tx| {
+            select_on(s, &open, day, tx);
+            open_in_day(s, &open, tx);
+        })
         .child(inner)
+}
+
+/// The day of the selected session's row: the day picked, while the session has a row on it,
+/// else the day of its last activity; `None` in one list.
+pub fn selected_day(s: &Desk, layout: &Layout, r: usize) -> Option<i64> {
+    let rows = || layout.slots.iter().filter_map(move |x| if let Slot::Row(row, d) = *x { (row == r).then_some(d) } else { None });
+    if let Some(d) = s.sessions.day
+        && rows().any(|x| x == Some(d))
+    {
+        return Some(d);
+    }
+    let home = layout.days.date_of(s.browser.active_ms(r));
+    rows().find(|x| *x == Some(home)).or_else(|| rows().next()).flatten()
 }
 
 /// A project's row: its newest session's last activity, its fold, its name, its sessions with
@@ -1268,21 +1428,61 @@ pub struct Totals {
     pub pending: usize,
 }
 
-/// The sums of every session the filters keep, on the screen or not.
+/// The sums of every session the filters keep, on the screen or not: in time order the sums of
+/// the rows of each day, so the sum of the days' headers; else their whole-life amounts. Each
+/// session counts once.
 pub fn totals(s: &Desk) -> Totals {
     let b = &s.browser;
     let mut t = Totals { count: b.len(), ..Totals::default() };
     for r in 0..b.len() {
-        match b.glance(r) {
-            Some(g) => {
-                t.cost += g.cost;
-                t.avoidable += g.avoidable;
-                t.cold += g.cold_returns;
+        if b.glance(r).is_none() {
+            t.pending += 1;
+        }
+    }
+    let layout = s.sessions.layout.borrow();
+    if let Some(days) = layout.days.store()
+        && layout.slots.iter().any(|x| matches!(x, Slot::Row(_, Some(_))))
+    {
+        for x in &layout.slots {
+            if let &Slot::Row(r, Some(date)) = x
+                && r < b.len()
+            {
+                let (agent, main) = b.store_key(r);
+                let d = days.day(date, agent, main).unwrap_or_default();
+                t.cost += d.usd;
+                t.avoidable += d.avoidable_usd;
+                t.cold += d.cold;
             }
-            None => t.pending += 1,
+        }
+        return t;
+    }
+    for r in 0..b.len() {
+        if let Some(g) = b.glance(r) {
+            t.cost += g.cost;
+            t.avoidable += g.avoidable;
+            t.cold += g.cold_returns;
         }
     }
     t
+}
+
+/// The inspector's line of a session of many days on the selected row's day:
+/// `that day $900 of $4,229 · day 12 of 12` (desk-sessions, Sessions inspector).
+pub fn day_line(s: &Desk, p: &Pal) -> Option<El> {
+    if s.reports.mode != Mode::Sessions {
+        return None;
+    }
+    let r = s.current()?;
+    let layout = s.sessions.layout.borrow();
+    let date = selected_day(s, &layout, r)?;
+    let d = day_row(s, &layout.days, r, date)?;
+    d.note.as_ref()?;
+    let place = match d.place {
+        Some(k) => format!("day {k} of {}", d.days),
+        None => format!("after day {}", d.days),
+    };
+    let line = format!("that day {} of {} · {place}", usd(d.sum.usd), usd(d.whole_usd));
+    Some(text(line).key("day-line").w_full().wrap().font(pal::STRONG).ink(p.ink2))
 }
 
 /// What keeps the set: `all time`, the pills' names, the project, and the bar's filter.
@@ -1386,7 +1586,11 @@ fn inspector(s: &Desk, cx: &Cx<Desk>, p: &Pal) -> El {
                 None => text(n).key("computing").w_full().wrap().font(pal::BODY).ink(p.ink2),
             },
             tokprof_browse::browser::Pane::Empty(n) => text(n).w_full().wrap().font(pal::BODY).ink(p.ink2),
-        }],
+        }]
+        .into_iter()
+        // What the row knows of its day, while the X-ray is not there yet.
+        .chain(day_line(s, p))
+        .collect(),
     };
     let offset = s.sessions.pane_offset.clone();
     let pane = col()
@@ -1411,10 +1615,17 @@ fn inspector(s: &Desk, cx: &Cx<Desk>, p: &Pal) -> El {
 }
 
 /// Selects a session's row, as a click does: the inspector opens on its Summary from the top, and
-/// the table has the keyboard.
+/// the table has the keyboard. In time order it is the row of the session's last activity.
 pub fn select(s: &mut Desk, id: &str, tx: &mut Tx) {
+    select_on(s, id, None, tx);
+}
+
+/// Selects the row of a session on `day`, as a click on it does (desk-sessions, Selecting a day's
+/// row); `None` is the row of its last activity.
+pub fn select_on(s: &mut Desk, id: &str, day: Option<i64>, tx: &mut Tx) {
     s.select_session(id);
     let st = &mut s.sessions;
+    st.day = day;
     st.cursor = None;
     st.inspector = true;
     st.keys_inspector = false;
@@ -1443,9 +1654,12 @@ pub fn sorted(s: &Desk, tx: &mut Tx) {
 /// Shows Day on the day the session's row is listed under, with that session selected and its
 /// Summary from the top (desk-sessions, Opening a session in Day).
 pub fn open_in_day(s: &mut Desk, id: &str, tx: &mut Tx) {
-    // The day of its last activity as the table's headers have it, taken before the store or the
-    // list can change.
-    let date = s.browser.row_of(id).map(|r| days(s).date_of(s.browser.active_ms(r)));
+    // The day of its selected row, else of its last activity, as the table's headers have them,
+    // taken before the store or the list can change.
+    let date = s.browser.row_of(id).map(|r| {
+        let picked = (s.current() == Some(r)).then(|| selected_day(s, &s.sessions.layout.borrow(), r)).flatten();
+        picked.unwrap_or_else(|| days(s).date_of(s.browser.active_ms(r)))
+    });
     reports::show(s, Mode::Day);
     if s.browser.zoomed() {
         s.browser.on_key(Key::Backspace, s.viewport());
@@ -1473,7 +1687,7 @@ fn relayout(s: &Desk) {
 
 /// The slots the cursor stops at: the sessions' rows and the projects' rows.
 fn stops(layout: &Layout) -> Vec<usize> {
-    layout.slots.iter().enumerate().filter(|(_, s)| matches!(s, Slot::Row(_) | Slot::Project(_))).map(|(i, _)| i).collect()
+    layout.slots.iter().enumerate().filter(|(_, s)| matches!(s, Slot::Row(..) | Slot::Project(_))).map(|(i, _)| i).collect()
 }
 
 /// The slot the cursor is on.
@@ -1482,7 +1696,8 @@ fn cursor_slot(s: &Desk, layout: &Layout) -> Option<usize> {
         Some(p) => layout.slots.iter().position(|x| matches!(x, Slot::Project(g) if layout.groups.get(*g).is_some_and(|g| g.project == *p))),
         None => {
             let r = s.current()?;
-            layout.slots.iter().position(|x| *x == Slot::Row(r))
+            let day = selected_day(s, layout, r);
+            layout.slots.iter().position(|x| *x == Slot::Row(r, day))
         }
     }
 }
@@ -1510,10 +1725,11 @@ fn move_by(s: &mut Desk, step: isize, tx: &mut Tx) {
 /// Puts the cursor on a slot's row and shows it.
 fn go_to(s: &mut Desk, slot: Slot, tx: &mut Tx) {
     match slot {
-        Slot::Row(r) => {
+        Slot::Row(r, day) => {
             let id = s.browser.session(r).to_string();
-            select(s, &id, tx);
-            tx.scroll_into_view(id);
+            select_on(s, &id, day, tx);
+            let key = row_key(s, &s.sessions.layout.borrow().days, r, day).into_owned();
+            tx.scroll_into_view(key);
         }
         Slot::Project(g) => {
             let project = s.sessions.layout.borrow().groups.get(g).map(|g| g.project.clone());
@@ -1623,7 +1839,7 @@ pub fn on_key(s: &mut Desk, e: &KeyEvent, tx: &mut Tx) -> bool {
 /// The row of the first session in slot `slot` or after it.
 pub fn row_at(s: &Desk, slot: usize) -> Option<usize> {
     let layout = s.sessions.layout.borrow();
-    layout.slots.iter().skip(slot).find_map(|x| if let Slot::Row(r) = x { Some(*r) } else { None })
+    layout.slots.iter().skip(slot).find_map(|x| if let Slot::Row(r, _) = x { Some(*r) } else { None })
 }
 
 /// Tells the browser which row is first on the screen, as the table is scrolled.
@@ -1643,7 +1859,7 @@ pub fn restore(s: &Desk, tx: &mut Tx) {
     let layout = s.sessions.layout.borrow();
     let into = s.sessions.offset.get().rem_euclid(ROW);
     let top = s.browser.top();
-    let Some(mut slot) = layout.slots.iter().position(|x| *x == Slot::Row(top)) else { return };
+    let Some(mut slot) = layout.slots.iter().position(|x| matches!(x, Slot::Row(r, _) if *r == top)) else { return };
     if s.sessions.separator_on_top && slot > 0 && matches!(layout.slots.get(slot - 1), Some(Slot::Day(_) | Slot::Label(_))) {
         slot -= 1;
     }
@@ -1655,7 +1871,7 @@ pub fn counting(s: &Desk, now: i64) -> bool {
     let layout = s.sessions.layout.borrow();
     let first = (s.sessions.offset.get() / ROW).max(0.0) as usize;
     let shown = (s.sessions.height / ROW) as usize + 2;
-    layout.slots.iter().skip(first).take(shown).any(|x| matches!(x, Slot::Row(r) if *r < s.browser.len() && s.browser.cells(*r, now).warm_until.is_some()))
+    layout.slots.iter().skip(first).take(shown).any(|x| matches!(x, Slot::Row(r, _) if *r < s.browser.len() && s.browser.cells(*r, now).warm_until.is_some()))
 }
 
 /// Waits up to `limit` for every listed session to be costed, for a frame without a window.
@@ -1736,9 +1952,11 @@ mod tests {
         let now = at("2026-11-12", 14, 20);
         let (start, last) = (at("2026-11-09", 15, 20), at("2026-11-11", 22, 48));
         let days = Days::default();
-        assert_eq!(started(start, last, now, &days), "9 Nov 15:20");
-        assert_eq!(started(at("2026-11-11", 8, 0), last, now, &days), "08:00", "on the day of the last activity");
-        assert_eq!(started(at("2026-11-10", 23, 0), at("2026-11-11", 2, 0), now, &days), "23:00", "02:00 belongs to the day before");
+        let day = |ms: i64| days.date_of(ms);
+        assert_eq!(started(start, day(last), now, &days), "9 Nov 15:20");
+        assert_eq!(started(at("2026-11-11", 8, 0), day(last), now, &days), "08:00", "on the row's day");
+        assert_eq!(started(start, day(start), now, &days), "15:20", "on the row of its first day");
+        assert_eq!(started(at("2026-11-10", 23, 0), day(at("2026-11-11", 2, 0)), now, &days), "23:00", "02:00 belongs to the day before");
         assert_eq!(human_duration((last - start) as f64 / 1000.0), "2.3d", "session-xray's span of 55.5 hours");
     }
 

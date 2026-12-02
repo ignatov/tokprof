@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Rows of a day
-In time order, a session SHALL have a row under each day on which it or its subagents made a request, by the days the headers use, and under the day of its last activity if it made none then. On a day's row, `Requests`, `Cost`, `Avoidable` and `Cold` are that day's, from the day store, and `Last` is its last request that day, else its last activity. While the day store is being filled, a session has one row with its whole-life values.
+In time order, a session SHALL have a row under each day on which it or its subagents made a request, by the days the headers use, and under the day of its last activity if it made none then. On a day's row, `Requests`, `Cost`, `Avoidable` and `Cold` are that day's, from the day store, and `Last` is the last activity on the row of its day, else the last request that day. While the day store is being filled, a session has one row with its whole-life values.
 
 #### Scenario: A session of two days
 - **WHEN** a session spent $90 on Monday and $28 today, and was last active today
@@ -28,7 +28,7 @@ In time order, a session SHALL have a row under each day on which it or its suba
 - **THEN** each day's amount and each `in all` amount of a row is masked and blurred, as desk-window's Hide prices in the window draws an amount
 
 ### Requirement: A session of many days
-A row of a session with requests on more than one day SHALL end its title with a dim note `day <k> of <n> · <whole-life cost> in all`, where `<n>` counts the session's days with requests and `<k>` is the place of the row's day among them, the oldest first. A row of a day without a request reads `after day <n> · <whole-life cost> in all`. A session of one day has no note.
+A row of a session with requests on more than one day SHALL end its title with a dim note `day <k> of <n> · <whole-life cost> in all`, where `<n>` counts the session's days with requests and `<k>` is the place of the row's day among them, the oldest first. A row of a day without a request reads `after day <n> · <whole-life cost> in all`. A session with one row has no note.
 
 #### Scenario: The last day of twelve
 - **WHEN** a session made requests on 12 days, spent $900 today and $4,229 in all
@@ -39,7 +39,7 @@ A row of a session with requests on more than one day SHALL end its title with a
 - **THEN** its row under 21 Nov ends its title with `day 1 of 12 · $4,229 in all`
 
 #### Scenario: One day
-- **WHEN** a session made all its requests today
+- **WHEN** a session made all its requests today and was last active today
 - **THEN** its title has no note, and its `Cost` is its whole-life cost
 
 ### Requirement: Selecting a day's row

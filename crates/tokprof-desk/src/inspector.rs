@@ -899,6 +899,7 @@ pub fn summary_column(s: &Desk, x: &XRay, cx: &Cx<Desk>, p: &Pal) -> Vec<El> {
     } else {
         out.extend(request_track(s, x, cx, p, TRACK_H));
         out.extend([next_box(s, x, p), ways_box(x, p), spend_box(x, p)]);
+        out.extend(crate::sessions::day_line(s, p));
         out.extend(cache_line(s, p));
         out.extend(tips(x, p));
     }

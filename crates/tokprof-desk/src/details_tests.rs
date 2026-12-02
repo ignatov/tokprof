@@ -182,6 +182,8 @@ fn the_top_sessions_and_the_rest_add_up_to_the_spend_card_and_the_returns_to_the
     let spends: Vec<f64> = (0..details::TOP).map(|i| dollars(&text_in(&rt, &format!("top-{i}"), "top-spend"))).collect();
     assert_eq!(text_in(&rt, "top-0", "top-spend"), "$33.00", "id0's $28 and its subagent's $5 that day, not its $90 the day before");
     assert_eq!(text_in(&rt, "top-0", "title"), "Session 0");
+    assert_eq!(text_in(&rt, "top-0", "top-note"), "day 2 of 2 · $123 in all", "a session of two days says which day this is");
+    assert_eq!(text_in(&rt, "top-1", "top-note"), "", "a session of one day has no note");
     assert!(spends.windows(2).all(|w| w[0] >= w[1]), "most first: {spends:?}");
     assert_eq!(text_of(&rt, "top-more-text"), "2 more sessions");
     let rest = dollars(&text_of(&rt, "top-more-spend"));
