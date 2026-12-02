@@ -17,8 +17,9 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
+#[cfg(test)]
 use serde_json::Value;
 use tokprof_core::api::ApiId;
 use tokprof_core::labels::{command_head, display_path, message_label};
@@ -28,9 +29,15 @@ use tokprof_core::model::{
 };
 use tokprof_core::source::{AgentId, Decoder};
 use tokprof_core::trigger::{CallClass, Pending, Trigger, VcsActions, command_class, vcs_actions};
-use tokprof_logio::{json_len, parse_ts_ms, str_at, u64_at};
+use tokprof_logio::Needle;
+use tokprof_logio::json::{self, Arena, Json, canonical_string, json_len, len_at, str_at, ts_ms, u64_at};
+#[cfg(test)]
+use tokprof_logio::parse_ts_ms;
 
 use crate::tools::{self, tool_target};
+
+/// What marks the lines that repeat a response item for the UI, which are not read.
+static ITEM_COMPLETED: LazyLock<Needle> = LazyLock::new(|| Needle::new("\"item_completed\""));
 
 /// Size an image is counted as, in characters (roughly 1,400 tokens); low detail is 85 tokens.
 const IMAGE_CHARS: u64 = 5_000;
@@ -117,6 +124,8 @@ pub(crate) struct Parser {
     /// `session_meta` of a resumed rollout does not change it, so no miss gets the cause
     /// `agent updated` from a resume.
     version: Option<String>,
+    /// Where the values of the line being read live; it holds nothing between lines.
+    arena: Arena,
 }
 
 impl Parser {
@@ -150,20 +159,30 @@ impl Parser {
             vcs_by_call: HashMap::new(),
             call_ends: HashMap::new(),
             version: None,
+            arena: Arena::new(),
         }
     }
 
     fn line(&mut self, line: &str) {
         // Completed-item events repeat the response items for the UI.
-        if line.contains("\"item_completed\"") {
+        if ITEM_COMPLETED.is_in(line) {
             return;
         }
-        let Ok(v) = serde_json::from_str::<Value>(line) else { return };
-        let payload = v.get("payload").unwrap_or(&Value::Null);
-        let at = parse_ts_ms(v.get("timestamp"));
+        let mut arena = std::mem::take(&mut self.arena);
+        if let Some(v) = json::parse(&arena, line) {
+            self.record(v, &arena);
+        }
+        arena.reset();
+        self.arena = arena;
+    }
+
+    /// Takes a line that was read: its value, and the arena the value lives in.
+    fn record(&mut self, v: Json<'_>, arena: &Arena) {
+        let payload = v.get("payload").unwrap_or(Json::NULL);
+        let at = ts_ms(v.get("timestamp"));
         let ts = at.unwrap_or(0);
         let ptype = str_at(payload, "type").unwrap_or_default();
-        match str_at(&v, "type").unwrap_or_default() {
+        match str_at(v, "type").unwrap_or_default() {
             "session_meta" => self.session_meta(payload),
             "turn_context" => {
                 for s in &mut self.streams {
@@ -175,12 +194,12 @@ impl Parser {
                 self.note_cwd(payload);
             }
             "compacted" => {
-                let items: Vec<Value> = payload.get("replacement_history").and_then(Value::as_array).cloned().unwrap_or_default();
+                let items = payload.get("replacement_history").and_then(|h| h.as_array()).unwrap_or_default();
                 self.history.clear();
                 self.trailing_outputs = 0;
                 // The replacement history repeats old messages; none of them is typed anew.
-                for item in &items {
-                    self.push_item(item, None);
+                for item in items {
+                    self.push_item(*item, None, arena);
                 }
                 self.trailing_outputs = 0;
                 for s in &mut self.streams {
@@ -195,7 +214,7 @@ impl Parser {
                     self.streams[0].requests[at].compaction_call = true;
                 }
             }
-            "response_item" => self.push_item(payload, Some(ts)),
+            "response_item" => self.push_item(payload, Some(ts), arena),
             "token_usage_record" => {
                 let id = str_at(payload, "response_id");
                 if id.is_some_and(|id| self.responses.contains_key(id)) {
@@ -212,10 +231,10 @@ impl Parser {
             }
             "event_msg" if ptype == "token_count" => {
                 let Some(info) = payload.get("info").filter(|i| !i.is_null()) else { return };
-                if let Some(window) = info.get("model_context_window").and_then(Value::as_u64) {
+                if let Some(window) = info.get("model_context_window").and_then(|w| w.as_u64()) {
                     self.streams.iter_mut().for_each(|s| s.context_window = Some(window));
                 }
-                let total = info.get("total_token_usage").map(Value::to_string).unwrap_or_default();
+                let total = info.get("total_token_usage").map(canonical_string).unwrap_or_default();
                 if total != self.last_total {
                     self.last_total = total;
                     if let Some(last) = info.get("last_token_usage") {
@@ -242,7 +261,7 @@ impl Parser {
         }
     }
 
-    fn session_meta(&mut self, payload: &Value) {
+    fn session_meta(&mut self, payload: Json<'_>) {
         if let Some(id) = str_at(payload, "id") {
             self.session.id = id.to_string();
         }
@@ -256,13 +275,17 @@ impl Parser {
         }
         self.note_cwd(payload);
         if payload.get("parent_thread_id").is_some_and(|p| !p.is_null()) {
-            let source = payload.pointer("/source/subagent");
+            let source = payload.get("source").and_then(|s| s.get("subagent"));
             let spawn = source.and_then(|s| s.get("thread_spawn"));
             let role = match (spawn, source) {
                 // A thread the parent spawned with `spawn_agent`; it has no role by default.
                 (Some(spawn), _) => Some(str_at(spawn, "agent_role").unwrap_or("default").to_string()),
-                (None, Some(Value::String(s))) => Some(s.clone()),
-                (None, Some(Value::Object(m))) => m.values().find_map(|v| v.as_str().map(str::to_string)),
+                (None, Some(source)) => match (source.as_str(), source.as_object()) {
+                    (Some(s), _) => Some(s.to_string()),
+                    // The first string among its values, in the order of their keys.
+                    (None, Some(fields)) => fields.iter().find_map(|(_, v)| v.as_str().map(str::to_string)),
+                    (None, None) => None,
+                },
                 _ => None,
             };
             self.subagent = Some(role.map_or_else(|| "subagent".to_string(), |r| format!("subagent:{r}")));
@@ -276,7 +299,7 @@ impl Parser {
             }
         }
         if self.shape.is_none() {
-            let chars = payload.pointer("/base_instructions/text").and_then(Value::as_str).map_or(0, |t| t.len() as u64);
+            let chars = payload.get("base_instructions").and_then(|b| len_at(b, "text")).unwrap_or(0);
             let start = self.session.blocks.len();
             self.session.blocks.push(Block { class: Class::None, kind: BlockKind::System, chars, tool: None, target: None });
             self.session.shapes.push(Shape { blocks: start..start + 1, fingerprint: chars, tool_names: Vec::new(), system_chars: chars });
@@ -284,7 +307,7 @@ impl Parser {
         }
     }
 
-    fn note_cwd(&mut self, payload: &Value) {
+    fn note_cwd(&mut self, payload: Json<'_>) {
         if self.session.cwd.is_none()
             && let Some(cwd) = str_at(payload, "cwd")
         {
@@ -294,8 +317,8 @@ impl Parser {
     }
 
     /// Adds a conversation item; `ts_ms` is `None` for items replayed from a compaction.
-    fn push_item(&mut self, item: &Value, ts_ms: Option<i64>) {
-        let (blocks, output) = self.blocks(item);
+    fn push_item(&mut self, item: Json<'_>, ts_ms: Option<i64>, arena: &Arena) {
+        let (blocks, output) = self.blocks(item, arena);
         if blocks.is_empty() {
             return;
         }
@@ -305,10 +328,10 @@ impl Parser {
             if let (Some(ts_ms), None) = (ts_ms, &self.subagent) {
                 let text: Vec<&str> = item
                     .get("content")
-                    .and_then(Value::as_array)
+                    .and_then(|c| c.as_array())
                     .into_iter()
                     .flatten()
-                    .filter_map(|c| str_at(c, "text"))
+                    .filter_map(|c| str_at(*c, "text"))
                     .filter(|t| context_label(t).is_none())
                     .collect();
                 self.session.typed.push(TypedMessage { ts_ms, label: message_label(&text.join("\n\n")) });
@@ -326,7 +349,7 @@ impl Parser {
             self.blocks_by_call.entry(id.to_string()).or_default().extend(self.session.messages[idx].blocks.clone());
             self.call_of_message.insert(idx, id.to_string());
             if matches!(str_at(item, "type"), Some("function_call_output" | "custom_tool_call_output"))
-                && let Some(end) = tools::call_end(item.get("output").unwrap_or(&Value::Null))
+                && let Some(end) = tools::call_end(item.get("output").unwrap_or(Json::NULL))
             {
                 self.call_ends.insert(id.to_string(), end);
             }
@@ -377,7 +400,7 @@ impl Parser {
     }
 
     /// The blocks of one conversation item, and whether the model produced it.
-    fn blocks(&mut self, item: &Value) -> (Vec<Block>, bool) {
+    fn blocks(&mut self, item: Json<'_>, arena: &Arena) -> (Vec<Block>, bool) {
         let cwd = self.session.cwd.clone();
         let cwd = cwd.as_deref();
         let block = |kind, chars, tool: Option<String>, target: Option<String>| Block { class: Class::None, kind, chars, tool, target };
@@ -386,28 +409,29 @@ impl Parser {
             "message" => {
                 let role = str_at(item, "role").unwrap_or("user");
                 let mut blocks = Vec::new();
-                for c in item.get("content").and_then(Value::as_array).into_iter().flatten() {
+                for c in item.get("content").and_then(|c| c.as_array()).into_iter().flatten() {
+                    let c = *c;
                     if str_at(c, "type") == Some("input_image") {
                         blocks.push(block(BlockKind::Image, image_chars(c), None, None));
                         continue;
                     }
-                    let text = str_at(c, "text").unwrap_or_default();
+                    // The model's own text is only counted; the text of the others is read for its label.
+                    let text = || str_at(c, "text").unwrap_or_default();
                     let (kind, target) = match role {
                         "assistant" => (BlockKind::Text, None),
-                        "user" => match context_label(text) {
+                        "user" => match context_label(text()) {
                             Some(label) => (BlockKind::Reminder, Some(label)),
                             None => (BlockKind::Prompt, None),
                         },
-                        _ => (BlockKind::Reminder, Some(context_label(text).unwrap_or_else(|| "developer instructions".to_string()))),
+                        _ => (BlockKind::Reminder, Some(context_label(text()).unwrap_or_else(|| "developer instructions".to_string()))),
                     };
-                    blocks.push(block(kind, text.len() as u64, None, target));
+                    blocks.push(block(kind, len_at(c, "text").unwrap_or(0), None, target));
                 }
                 (blocks, role == "assistant")
             }
             "reasoning" => {
-                let encrypted = str_at(item, "encrypted_content").map_or(0, |e| e.len() as u64 * 3 / 4);
-                let summary: u64 =
-                    item.get("summary").and_then(Value::as_array).into_iter().flatten().map(|s| str_at(s, "text").map_or(0, |t| t.len() as u64)).sum();
+                let encrypted = len_at(item, "encrypted_content").map_or(0, |e| e * 3 / 4);
+                let summary: u64 = item.get("summary").and_then(|s| s.as_array()).into_iter().flatten().map(|s| len_at(*s, "text").unwrap_or(0)).sum();
                 (vec![block(BlockKind::Thinking, encrypted + summary, None, None)], true)
             }
             "function_call" | "custom_tool_call" => {
@@ -415,6 +439,8 @@ impl Parser {
                 let logged = str_at(item, "name").unwrap_or("?");
                 let name = mcp_name(item);
                 let name = name.as_deref().unwrap_or(logged);
+                // The arguments of a function call, which the log holds as the text of a JSON value.
+                let mut parsed = Json::NULL;
                 let (tool, target, chars, vcs) = if ty == "custom_tool_call" {
                     let input = str_at(item, "input").unwrap_or_default();
                     self.item_calls = code_calls(name, input);
@@ -422,10 +448,10 @@ impl Parser {
                     (tool, target, input.len() as u64, code_vcs(name, input))
                 } else {
                     let args = str_at(item, "arguments").unwrap_or_default();
-                    let parsed: Value = serde_json::from_str(args).unwrap_or(Value::Null);
-                    self.item_calls = vec![call_class(name, &parsed)];
-                    let vcs = shell_command(name, &parsed).map(|c| vcs_actions(&c)).unwrap_or_default();
-                    (name.to_string(), call_target(name, &parsed, cwd, &self.home), args.len() as u64, vcs)
+                    parsed = json::parse(arena, args).unwrap_or(Json::NULL);
+                    self.item_calls = vec![call_class(name, parsed)];
+                    let vcs = shell_command(name, parsed).map(|c| vcs_actions(&c)).unwrap_or_default();
+                    (name.to_string(), call_target(name, parsed, cwd, &self.home), args.len() as u64, vcs)
                 };
                 if let (Some(id), true) = (str_at(item, "call_id"), vcs.any()) {
                     self.vcs_by_call.insert(id.to_string(), vcs);
@@ -436,31 +462,30 @@ impl Parser {
                 let input = if ty == "custom_tool_call" {
                     code_input(&tool, str_at(item, "input").unwrap_or_default(), target.as_deref(), cwd, &self.home)
                 } else {
-                    call_input(name, &serde_json::from_str(str_at(item, "arguments").unwrap_or_default()).unwrap_or(Value::Null), target.as_deref())
+                    call_input(name, parsed, target.as_deref())
                 };
                 self.item_call = Some((tool.clone(), input));
                 (vec![block(BlockKind::ToolUse, logged.len() as u64 + chars, Some(tool), target)], true)
             }
             "function_call_output" | "custom_tool_call_output" => {
                 let (tool, target) = str_at(item, "call_id").and_then(|id| self.tools_by_call.get(id).cloned()).map_or((None, None), |(t, g)| (Some(t), g));
-                let chars = match item.get("output") {
-                    Some(Value::String(s)) => s.len() as u64,
-                    Some(Value::Array(items)) => items
-                        .iter()
-                        .map(|c| if str_at(c, "type") == Some("input_image") { image_chars(c) } else { str_at(c, "text").map_or(0, |t| t.len() as u64) })
-                        .sum(),
-                    Some(other) => json_len(other),
+                let chars = match item.get("output").map(|o| (o, o.str_len(), o.as_array())) {
+                    Some((_, Some(len), _)) => len as u64,
+                    Some((_, None, Some(items))) => {
+                        items.iter().map(|c| if str_at(*c, "type") == Some("input_image") { image_chars(*c) } else { len_at(*c, "text").unwrap_or(0) }).sum()
+                    }
+                    Some((other, None, None)) => json_len(other),
                     None => 0,
                 };
                 (vec![block(BlockKind::ToolResult, chars, tool, target)], false)
             }
             "additional_tools" => {
-                let tools = item.get("tools").and_then(Value::as_array).cloned().unwrap_or_default();
+                let tools = item.get("tools").and_then(|t| t.as_array()).unwrap_or_default();
                 let blocks = tools
                     .iter()
                     .map(|t| {
-                        let name = str_at(t, "name").unwrap_or("?").to_string();
-                        block(BlockKind::Tools, json_len(t), Some(name), None)
+                        let name = str_at(*t, "name").unwrap_or("?").to_string();
+                        block(BlockKind::Tools, json_len(*t), Some(name), None)
                     })
                     .collect();
                 (blocks, false)
@@ -475,7 +500,7 @@ impl Parser {
         }
     }
 
-    fn request(&mut self, stream: usize, usage: &Value, ts_ms: i64) {
+    fn request(&mut self, stream: usize, usage: Json<'_>, ts_ms: i64) {
         let prompt_len = self.history.len() - self.trailing_outputs.min(self.history.len());
         let produced = (self.trailing_outputs > 0).then(|| {
             let blocks: Vec<Block> =
@@ -615,7 +640,7 @@ fn class_of(b: &Block) -> Class {
     }
 }
 
-fn image_chars(item: &Value) -> u64 {
+fn image_chars(item: Json<'_>) -> u64 {
     if str_at(item, "detail") == Some("low") { LOW_DETAIL_IMAGE_CHARS } else { IMAGE_CHARS }
 }
 
@@ -633,13 +658,13 @@ fn context_label(text: &str) -> Option<String> {
 }
 
 /// Target of a function call, from its JSON arguments.
-fn call_target(name: &str, args: &Value, cwd: Option<&str>, home: &Path) -> Option<String> {
-    let s = |k: &str| args.get(k).and_then(Value::as_str);
+fn call_target(name: &str, args: Json<'_>, cwd: Option<&str>, home: &Path) -> Option<String> {
+    let s = |k: &str| str_at(args, k);
     match name {
-        "exec_command" | "shell" | "container.exec" => match args.get("cmd").or(args.get("command")) {
-            Some(Value::String(c)) => Some(command_head(c)),
-            Some(Value::Array(parts)) => {
-                let parts: Vec<&str> = parts.iter().filter_map(Value::as_str).collect();
+        "exec_command" | "shell" | "container.exec" => match args.get("cmd").or(args.get("command")).map(|c| (c.as_str(), c.as_array())) {
+            Some((Some(c), _)) => Some(command_head(c)),
+            Some((None, Some(parts))) => {
+                let parts: Vec<&str> = parts.iter().filter_map(|p| p.as_str()).collect();
                 let cmd = match parts.as_slice() {
                     [_, flag, script] if flag.starts_with('-') => script.to_string(),
                     _ => parts.join(" "),
@@ -657,7 +682,7 @@ fn call_target(name: &str, args: &Value, cwd: Option<&str>, home: &Path) -> Opti
 
 /// The input head of a function call (see session-logs, Input of a call): the first line of a
 /// shell command, the patched file or the agent type as the target shows them.
-fn call_input(name: &str, args: &Value, target: Option<&str>) -> Option<String> {
+fn call_input(name: &str, args: Json<'_>, target: Option<&str>) -> Option<String> {
     match name {
         "apply_patch" | "spawn_agent" => target.map(str::to_string),
         _ => shell_command(name, args).as_deref().and_then(tokprof_core::model::input_head),
@@ -678,7 +703,7 @@ fn code_input(tool: &str, code: &str, target: Option<&str>, cwd: Option<&str>, h
 /// The name of a call of an MCP server's tool that the item names by its server's `namespace`
 /// (`js` in `mcp__cua_repl`, seen in 0.154–0.169), as `exec` code names such a tool:
 /// `mcp__cua_repl__js`. `None` for a tool of Codex's own namespaces, such as `clock`.
-fn mcp_name(item: &Value) -> Option<String> {
+fn mcp_name(item: Json<'_>) -> Option<String> {
     let namespace = str_at(item, "namespace").filter(|n| n.starts_with("mcp__") && n.len() > 5)?;
     Some(format!("{namespace}__{}", str_at(item, "name")?))
 }
@@ -699,7 +724,7 @@ fn code_target(name: &str, code: &str, cwd: Option<&str>, home: &Path) -> (Strin
             let target = match one.as_str() {
                 "exec_command" => js_string(code, "cmd").map(|c| command_head(&c)),
                 "apply_patch" => patched_file(code, cwd, home),
-                t => crate::tools::tool_target(t, &Value::Null, cwd, home),
+                t => crate::tools::tool_target(t, Json::NULL, cwd, home),
             };
             (one.clone(), target)
         }
@@ -709,14 +734,14 @@ fn code_target(name: &str, code: &str, cwd: Option<&str>, home: &Path) -> (Strin
 
 /// The shell command of a function call that runs one: `exec_command`'s `cmd`, or the `command`
 /// of `shell` and `container.exec`, a string or an array whose script follows a flag.
-fn shell_command(name: &str, args: &Value) -> Option<String> {
+fn shell_command(name: &str, args: Json<'_>) -> Option<String> {
     if !matches!(name, "exec_command" | "shell" | "container.exec") {
         return None;
     }
-    match args.get("cmd").or(args.get("command")) {
-        Some(Value::String(c)) => Some(c.clone()),
-        Some(Value::Array(parts)) => {
-            let parts: Vec<&str> = parts.iter().filter_map(Value::as_str).collect();
+    match args.get("cmd").or(args.get("command")).map(|c| (c.as_str(), c.as_array())) {
+        Some((Some(c), _)) => Some(c.to_string()),
+        Some((None, Some(parts))) => {
+            let parts: Vec<&str> = parts.iter().filter_map(|p| p.as_str()).collect();
             match parts.as_slice() {
                 [_, flag, script] if flag.starts_with('-') => Some(script.to_string()),
                 _ => Some(parts.join(" ")),
@@ -747,7 +772,7 @@ fn code_vcs(name: &str, code: &str) -> VcsActions {
 }
 
 /// What a Codex function call did, for the trigger and activity of the request after it.
-fn call_class(name: &str, args: &Value) -> CallClass {
+fn call_class(name: &str, args: Json<'_>) -> CallClass {
     match name {
         "exec_command" | "shell" | "container.exec" => shell_command(name, args).map_or(CallClass::System, |c| command_class(&c)),
         "apply_patch" => CallClass::Editing,
@@ -828,6 +853,20 @@ impl Decoder for Parser {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Calls a rule with a value as the decoder reads it.
+    fn read<R>(v: &Value, rule: impl FnOnce(Json<'_>) -> R) -> R {
+        let (arena, text) = (Arena::new(), v.to_string());
+        rule(json::parse(&arena, &text).unwrap())
+    }
+
+    fn mcp_name(item: &Value) -> Option<String> {
+        read(item, super::mcp_name)
+    }
+
+    fn call_input(name: &str, args: &Value, target: Option<&str>) -> Option<String> {
+        read(args, |args| super::call_input(name, args, target))
+    }
 
     fn parser(id: &str) -> Parser {
         Parser::new(crate::Codex::agent(), id.into(), PathBuf::from("/h"), Arc::new(|parent: &str| parent.to_string()), Arc::new(Arc::default))

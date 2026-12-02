@@ -6,8 +6,9 @@ use std::path::Path;
 use serde_json::Value;
 use tokprof_core::labels::{exit_line, first_line};
 use tokprof_core::model::{CallEnd, Outcome};
+use tokprof_logio::json::{Json, str_at};
 
-pub(crate) fn tool_target(tool: &str, _input: &Value, _cwd: Option<&str>, _home: &Path) -> Option<String> {
+pub(crate) fn tool_target(tool: &str, _input: Json<'_>, _cwd: Option<&str>, _home: &Path) -> Option<String> {
     let rest = tool.strip_prefix("mcp__")?;
     rest.split("__").next().filter(|server| !server.is_empty()).map(|server| format!("mcp:{server}"))
 }
@@ -23,11 +24,11 @@ pub(crate) fn asks_the_user(tool: &str) -> bool {
 /// output starts with `Script failed` when the script threw, and each command it printed is a JSON
 /// object with its `exit_code`; a direct command reports `Process exited with code <n>`. Seen in
 /// 0.147–0.166.
-pub(crate) fn call_end(output: &Value) -> Option<CallEnd> {
-    let texts: Vec<&str> = match output {
-        Value::String(s) => vec![s.as_str()],
-        Value::Array(items) => items.iter().filter_map(|i| i.get("text").and_then(Value::as_str)).collect(),
-        _ => Vec::new(),
+pub(crate) fn call_end(output: Json<'_>) -> Option<CallEnd> {
+    let texts: Vec<&str> = match (output.as_str(), output.as_array()) {
+        (Some(s), _) => vec![s],
+        (None, Some(items)) => items.iter().filter_map(|i| str_at(*i, "text")).collect(),
+        (None, None) => Vec::new(),
     };
     let first = texts.first().map_or("", |t| t.trim_start());
     if first.starts_with("aborted by user") {
@@ -59,7 +60,8 @@ mod tests {
     use serde_json::json;
 
     fn end(output: Value) -> (Outcome, Option<String>) {
-        call_end(&output).map_or((Outcome::Worked, None), |e| (e.outcome, e.error))
+        let (arena, text) = (tokprof_logio::json::Arena::new(), output.to_string());
+        call_end(tokprof_logio::json::parse(&arena, &text).unwrap()).map_or((Outcome::Worked, None), |e| (e.outcome, e.error))
     }
 
     #[test]
