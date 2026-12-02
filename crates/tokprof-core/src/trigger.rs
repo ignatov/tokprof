@@ -192,7 +192,10 @@ const KEYWORDS: &[&str] = &["do", "then", "else", "if", "elif", "while", "until"
 /// Whether a shell command only reads: every part starts with a read-only program and nothing
 /// writes to a file. What the rule cannot read counts as not read-only.
 pub fn read_only_command(cmd: &str) -> bool {
-    let split = split(cmd);
+    read_only(&split(cmd))
+}
+
+fn read_only(split: &Split) -> bool {
     split.clean() && !split.parts.is_empty() && split.parts.iter().all(|p| read_only_part(p))
 }
 
@@ -283,21 +286,21 @@ pub fn known_programs() -> impl Iterator<Item = &'static str> {
 /// What a shell command does: it only reads; it writes a file with a program that reads or
 /// prints; or the class of its first program.
 pub fn command_class(cmd: &str) -> CallClass {
-    if read_only_command(cmd) {
+    let split = split(cmd);
+    if read_only(&split) {
         return CallClass::Reading;
     }
-    let split = split(cmd);
     let Some((path, program, args)) = split.parts.iter().find_map(|p| first_program(p)) else { return CallClass::System };
     let in_place = (program == "sed" && sed_in_place(&args))
         || (program == "perl" && args.iter().any(|a| a.starts_with("-i") || (a.starts_with("-p") && a.contains('i'))));
-    let tee = split.parts.iter().any(|p| first_program(p).is_some_and(|(_, prog, _)| prog == "tee"));
-    if (split.writes || split.heredoc || tee || in_place)
-        && (READ_ONLY_PROGRAMS.contains(&program.as_str()) || matches!(program.as_str(), "tee" | "sed" | "perl"))
-    {
+    let prints = READ_ONLY_PROGRAMS.contains(&program) || matches!(program, "tee" | "sed" | "perl");
+    // The parts are looked through for `tee` last, and only when the answer hangs on it.
+    let tee = || split.parts.iter().any(|p| first_program(p).is_some_and(|(_, prog, _)| prog == "tee"));
+    if prints && (split.writes || split.heredoc || in_place || tee()) {
         return CallClass::Editing;
     }
-    match program.as_str() {
-        "bun" if args.first().is_some_and(|a| a == "-e") => CallClass::Scripts,
+    match program {
+        "bun" if args.first().is_some_and(|a| *a == "-e") => CallClass::Scripts,
         "bun" => CallClass::Building,
         "git" | "gh" => CallClass::VersionControl,
         p if BUILD_PROGRAMS.contains(&p) => CallClass::Building,
@@ -309,29 +312,32 @@ pub fn command_class(cmd: &str) -> CallClass {
 
 /// The program a part starts with, after keywords, assignments and wrappers: whether it was
 /// given by a path, its name without path or `.cmd`/`.exe` suffix, and its arguments.
-fn first_program(part: &str) -> Option<(bool, String, Vec<String>)> {
+fn first_program(part: &str) -> Option<(bool, &str, Vec<&str>)> {
     let mut words: Vec<&str> = part.split_whitespace().collect();
+    // Where the program stands among the words.
+    let mut at = 0;
     loop {
-        let &w = words.first()?;
+        let &w = words.get(at)?;
         let assignment = w.split_once('=').is_some_and(|(name, _)| !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'));
         if KEYWORDS.contains(&w) || assignment || matches!(w, "time" | "env" | "nice") {
-            words.remove(0);
+            at += 1;
         } else if w == "timeout" {
-            words.drain(..words.len().min(2));
-        } else if w.starts_with('-') && words.len() > 1 {
+            at = words.len().min(at + 2);
+        } else if w.starts_with('-') && words.len() - at > 1 {
             // An option of a wrapper, such as `env -i` or `nice -n`.
-            words.remove(0);
+            at += 1;
         } else {
             break;
         }
     }
-    let first = words[0];
+    let first = words[at];
     if matches!(first, "cd" | "for" | "done" | "fi" | "{" | "}" | "(" | ")") {
         return None;
     }
     let name = first.rsplit('/').next().unwrap_or(first);
     let name = name.strip_suffix(".cmd").or_else(|| name.strip_suffix(".exe")).unwrap_or(name);
-    Some((first.contains('/'), name.to_string(), words[1..].iter().map(|w| w.to_string()).collect()))
+    words.drain(..=at);
+    Some((first.contains('/'), name, words))
 }
 
 /// What a shell command does to version control, in any of its parts: a commit, a push, a pull
@@ -356,22 +362,28 @@ const GIT_VALUE_OPTIONS: [&str; 5] = ["-C", "-c", "--git-dir", "--work-tree", "-
 /// in any of its parts, after `git`'s options before the subcommand.
 pub fn vcs_actions(cmd: &str) -> VcsActions {
     let mut a = VcsActions::default();
+    // The words that tell an action are whole pieces of the command, so a command that holds
+    // none of them does none of the actions, and is not split.
+    if !["commit", "push", "create"].iter().any(|word| cmd.contains(word)) {
+        return a;
+    }
     // A here-string's word is data too, and `split` reads `<<` as the start of a heredoc.
-    for part in &split(&without_heredoc_bodies(cmd).replace("<<<", " ")).parts {
+    let cmd = without_heredoc_bodies(cmd).replace("<<<", " ");
+    for part in &split(&cmd).parts {
         let Some((_, program, args)) = first_program(part) else { continue };
-        match program.as_str() {
+        match program {
             "git" => {
                 let mut i = 0;
                 while args.get(i).is_some_and(|w| w.starts_with('-')) {
-                    i += if GIT_VALUE_OPTIONS.contains(&args[i].as_str()) { 2 } else { 1 };
+                    i += if GIT_VALUE_OPTIONS.contains(&args[i]) { 2 } else { 1 };
                 }
-                match args.get(i).map(String::as_str) {
+                match args.get(i).copied() {
                     Some("commit") => a.commit = true,
                     Some("push") => a.push = true,
                     _ => {}
                 }
             }
-            "gh" if args.first().is_some_and(|w| w == "pr") && args.get(1).is_some_and(|w| w == "create") => a.pull_request = true,
+            "gh" if args.first() == Some(&"pr") && args.get(1) == Some(&"create") => a.pull_request = true,
             _ => {}
         }
     }
@@ -448,8 +460,9 @@ fn sed_in_place<S: AsRef<str>>(args: &[S]) -> bool {
 
 /// A command split at `&&`, `||`, `;`, `|`, `&` and line breaks outside quotes, with what the
 /// split saw on the way.
-struct Split {
-    parts: Vec<String>,
+struct Split<'a> {
+    /// The parts, each a piece of the command without the space around it; none is empty.
+    parts: Vec<&'a str>,
     /// `>` or `>>` to a file other than `/dev/null`, `&1` or `&2`.
     writes: bool,
     heredoc: bool,
@@ -458,74 +471,77 @@ struct Split {
     unclosed: bool,
 }
 
-impl Split {
+impl<'a> Split<'a> {
     fn clean(&self) -> bool {
         !(self.writes || self.heredoc || self.substitution || self.unclosed)
     }
+
+    fn push(&mut self, part: &'a str) {
+        let part = part.trim();
+        if !part.is_empty() {
+            self.parts.push(part);
+        }
+    }
 }
 
-fn split(cmd: &str) -> Split {
-    let chars: Vec<char> = cmd.chars().collect();
+fn split(cmd: &str) -> Split<'_> {
+    // Every character the split looks for is one byte, and no byte of a longer character equals
+    // one, so the command is read by its bytes: `i` is where it is read, and the part being read
+    // starts at `start`.
+    let b = cmd.as_bytes();
     let mut out = Split { parts: Vec::new(), writes: false, heredoc: false, substitution: false, unclosed: false };
-    let mut parts = Vec::new();
-    let mut cur = String::new();
     let (mut single, mut double) = (false, false);
-    let mut i = 0;
-    while i < chars.len() {
-        let c = chars[i];
-        let next = chars.get(i + 1).copied();
+    let (mut start, mut i) = (0, 0);
+    while i < b.len() {
+        let c = b[i];
+        let next = b.get(i + 1).copied();
         if single {
-            single = c != '\'';
-            cur.push(c);
+            single = c != b'\'';
             i += 1;
             continue;
         }
         match c {
-            '\\' => {
-                cur.push(c);
-                if let Some(n) = next {
-                    cur.push(n);
-                }
-                i += 2;
+            b'\\' => {
+                // The character after it is taken as it is.
+                i += 1 + cmd[i + 1..].chars().next().map_or(0, char::len_utf8);
                 continue;
             }
-            '\'' if !double => single = true,
-            '"' => double = !double,
-            '`' => out.substitution = true,
-            '$' if next == Some('(') => out.substitution = true,
+            b'\'' if !double => single = true,
+            b'"' => double = !double,
+            b'`' => out.substitution = true,
+            b'$' if next == Some(b'(') => out.substitution = true,
             _ if double => {}
-            '<' if next == Some('<') => {
+            b'<' if next == Some(b'<') => {
                 // The heredoc's body is data, not commands.
                 out.heredoc = true;
-                parts.push(std::mem::take(&mut cur));
+                out.push(&cmd[start..i]);
+                start = b.len();
                 break;
             }
-            '>' => {
-                let rest: String = chars[i + 1..].iter().collect();
-                let rest = rest.trim_start_matches('>').trim_start();
+            b'>' => {
+                let rest = cmd[i + 1..].trim_start_matches('>').trim_start();
                 let quiet = rest.starts_with("/dev/null") || rest.starts_with("&1") || rest.starts_with("&2");
                 out.writes |= !quiet;
             }
-            ';' | '|' | '&' | '\n' => {
+            b';' | b'|' | b'&' | b'\n' => {
                 // `2>&1` and `&>` belong to a redirect, not a separator.
-                let redirect = c == '&' && (cur.ends_with('>') || next == Some('>'));
+                let redirect = c == b'&' && (cmd[start..i].ends_with('>') || next == Some(b'>'));
                 if !redirect {
-                    parts.push(std::mem::take(&mut cur));
+                    out.push(&cmd[start..i]);
                     i += 1;
-                    while i < chars.len() && matches!(chars[i], '&' | '|') {
+                    while i < b.len() && matches!(b[i], b'&' | b'|') {
                         i += 1;
                     }
+                    start = i;
                     continue;
                 }
             }
             _ => {}
         }
-        cur.push(c);
         i += 1;
     }
     out.unclosed = single || double;
-    parts.push(cur);
-    out.parts = parts.into_iter().map(|p| p.trim().to_string()).filter(|p| !p.is_empty()).collect();
+    out.push(&cmd[start..]);
     out
 }
 
