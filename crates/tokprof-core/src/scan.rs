@@ -47,6 +47,25 @@ pub fn scan<T: Send>(
     scan_counted(catalog, files, query, on_unreadable, init, fold, merge, || {})
 }
 
+/// How many logs, the largest, each start on a worker of their own.
+const AT_ONCE: usize = 64;
+
+/// Reads each of `logs` and joins what the reads give in the order of the logs, with what `rest`
+/// gives last. Each read starts as soon as a worker is free, in the order of the logs. Rayon's
+/// parallel iterator starts the first logs of a list, which are the largest, on one worker, one
+/// after another, so the second largest log would wait for the largest, and a scan would end
+/// later than its largest logs need.
+fn each_at_once<R: Send>(
+    logs: &[SessionRef],
+    read: &(impl Fn(&SessionRef) -> R + Sync),
+    join: &(impl Fn(R, R) -> R + Sync),
+    rest: impl FnOnce() -> R + Send,
+) -> R {
+    let Some((first, others)) = logs.split_first() else { return rest() };
+    let (a, b) = rayon::join(|| read(first), || each_at_once(others, read, join, rest));
+    join(a, b)
+}
+
 /// `scan`, calling `on_log` after each log is read, whether it was kept or not, so that a screen
 /// can count them.
 #[allow(clippy::too_many_arguments)]
@@ -60,29 +79,24 @@ pub fn scan_counted<T: Send>(
     merge: impl Fn(T, T) -> T + Sync + Send,
     on_log: impl Fn() + Sync + Send,
 ) -> Result<(T, ScanStats)> {
-    // One log per job: rayon would otherwise hand each worker a run of neighbouring logs, and
-    // the largest, which come first, would be read one after another by the same worker.
-    let (value, unreadable) = files
-        .par_iter()
-        .with_max_len(1)
-        .map(|f| {
-            let mut t = init();
-            let mut unreadable = Vec::new();
-            match catalog.parse(f) {
-                Ok(s) if query.accepts(&s, f) => fold(&mut t, &s, f),
-                Ok(_) => {}
-                Err(e) => unreadable.push(format!("{}: {e:#}", f.path().display())),
-            }
-            on_log();
-            (t, unreadable)
-        })
-        .reduce(
-            || (init(), Vec::new()),
-            |(a, mut ua), (b, ub)| {
-                ua.extend(ub);
-                (merge(a, b), ua)
-            },
-        );
+    let read = |f: &SessionRef| {
+        let mut t = init();
+        let mut unreadable = Vec::new();
+        match catalog.parse(f) {
+            Ok(s) if query.accepts(&s, f) => fold(&mut t, &s, f),
+            Ok(_) => {}
+            Err(e) => unreadable.push(format!("{}: {e:#}", f.path().display())),
+        }
+        on_log();
+        (t, unreadable)
+    };
+    let join = |(a, mut ua): (T, Vec<String>), (b, ub): (T, Vec<String>)| {
+        ua.extend(ub);
+        (merge(a, b), ua)
+    };
+    let (largest, others) = files.split_at(files.len().min(AT_ONCE));
+    // One log per job: rayon would otherwise hand each worker a run of neighbouring logs.
+    let (value, unreadable) = each_at_once(largest, &read, &join, || others.par_iter().with_max_len(1).map(&read).reduce(|| (init(), Vec::new()), &join));
     if on_unreadable == OnUnreadable::Fail
         && let Some(first) = unreadable.first()
     {
