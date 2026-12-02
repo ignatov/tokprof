@@ -1061,8 +1061,50 @@ fn slot_el(s: &Desk, i: usize) -> El {
     let p = pal::pal(s.theme.get());
     // A row is built when the list mounts it, outside the pane's layers, and keyed by its slot:
     // a mask in its running text (a title with an amount) is drawn blurred over the row.
-    let masks = crate::masked::layer(&slot_key(s, i));
-    masks.over(slot_built(s, i, &p), p.ink2)
+    let key = slot_key(s, i);
+    let masks = crate::masked::layer(&key);
+    // A session's row is built again only when what it shows changed, so that a key that moves
+    // the selection builds two rows, not every row on the screen. With prices hidden its masks
+    // are found while it is built, so it is built every time.
+    let built = match row_version(s, i) {
+        Some(version) if !s.prices_hidden() => rune::memo(key.into_owned(), version, || slot_built(s, i, &p)),
+        _ => slot_built(s, i, &p),
+    };
+    masks.over(built, p.ink2)
+}
+
+/// What the row of slot `i` shows, when it is a session's: everything [`session_row`] reads, with
+/// the times as the row writes them, so that the row changes when one of them does.
+fn row_version(s: &Desk, i: usize) -> Option<u64> {
+    let layout = s.sessions.layout.borrow();
+    let Some(&Slot::Row(r, day)) = layout.slots.get(i) else { return None };
+    let b = &s.browser;
+    if r >= b.len() {
+        return None;
+    }
+    let now = now_ms();
+    let c = b.cells(r, now);
+    let g = b.glance(r);
+    let home = layout.days.date_of(c.active_ms);
+    let part = day.filter(|_| g.is_some()).and_then(|d| day_row(s, &layout.days, r, d));
+    let this = s.current() == Some(r) && s.sessions.cursor.is_none();
+    let selected = this && selected_day(s, &layout, r) == day;
+    let times = (
+        when(c.active_ms, layout.flat, now),
+        part.as_ref().and_then(|d| d.last_ms).map(|t| when(t, false, now)),
+        g.and_then(|g| g.started_ms).map(|st| started(st, day.unwrap_or(home), now, &layout.days)),
+        b.wait(r, now).map(rhythm::duration),
+        g.is_some_and(|g| g.runs_at(now)),
+    );
+    let cells = (c.time.as_str(), c.agent, c.agent_place, c.project, c.cost.as_str(), c.title, c.active_ms, c.next.as_ref());
+    let next = (c.warm_until.map(|until| view::countdown(until - now)), c.next_usd.map(f64::to_bits), c.usd.map(f64::to_bits));
+    let glance = g.map(|g| (g.started_ms, g.ended_ms, g.requests, g.avoidable.to_bits(), g.cold_returns, g.model()));
+    let cols: Vec<(Col, u32)> = layout.cols.iter().map(|&(c, w)| (c, w.to_bits())).collect();
+    Some(view::hash_of((
+        (b.session(r), day, home, layout.flat, layout.today, b.sort_order() == Sort::Waiting, s.sessions.projects, cols),
+        (this, selected, table_has_keys(s), std::ptr::from_ref(s.theme.get()) as usize, s.prices_hidden()),
+        (cells, next, glance, times, format!("{part:?}")),
+    )))
 }
 
 /// The row of slot `i`, as [`slot_el`] shows it.

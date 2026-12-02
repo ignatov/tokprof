@@ -391,7 +391,7 @@ impl Desk {
     pub fn xray_key(&self) -> Option<usize> {
         let x = self.browser.xray_shared();
         let key = x.as_ref().map(|x| Arc::as_ptr(x) as usize);
-        *self.xray_seen.borrow_mut() = x;
+        tokprof_browse::browser::let_go(self.xray_seen.replace(x));
         key
     }
 

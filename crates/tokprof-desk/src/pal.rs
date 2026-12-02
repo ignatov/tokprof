@@ -12,6 +12,7 @@ use rune::{Color, TextStyle};
 use crate::themes::Theme;
 
 /// The window's colors in one appearance.
+#[derive(Clone, Copy)]
 pub struct Pal {
     /// The theme is dark.
     pub dark: bool,
@@ -75,8 +76,24 @@ fn srgb(r: u8, g: u8, b: u8) -> Color {
 }
 
 /// The window's colors in a theme. The alphas of the translucent marks are lower on a light
-/// theme, where the same share of a color reads stronger.
+/// theme, where the same share of a color reads stronger. Each row of a list asks for them, so
+/// the colors of the theme asked for last are kept.
 pub fn pal(t: &Theme) -> Pal {
+    thread_local! {
+        static LAST: std::cell::Cell<Option<(*const Theme, Pal)>> = const { std::cell::Cell::new(None) };
+    }
+    let key = std::ptr::from_ref(t);
+    if let Some((last, p)) = LAST.get()
+        && last == key
+    {
+        return p;
+    }
+    let p = pal_of(t);
+    LAST.set(Some((key, p)));
+    p
+}
+
+fn pal_of(t: &Theme) -> Pal {
     let c = |role: &str| t.color(role);
     let dark = t.dark();
     let (wait, you, tail) = if dark { (0.45, 0.35, 0.3) } else { (0.3, 0.22, 0.25) };

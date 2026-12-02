@@ -687,12 +687,16 @@ fn request_track(s: &Desk, x: &XRay, cx: &Cx<Desk>, p: &Pal, tall: f32) -> Optio
     let mut track = el().key(TRACK).w_full().h(tall + 18.0);
     for (i, q) in x.points.iter().enumerate() {
         let h = height(q.usd);
-        track = track.child(el().key(format!("request-{i}")).absolute(xs(q.ts_ms) - 1.5, 18.0 + tall - h).w(3.0).h(h).radius(1.5).fill(p.bars).help(format!(
-            "{}: {}, {} in context",
-            local_time(q.ts_ms, "%H:%M:%S"),
-            usd(q.usd),
-            tokens(q.prompt_tokens as f64)
-        )));
+        let bar = el().key(format!("request-{i}")).absolute(xs(q.ts_ms) - 1.5, 18.0 + tall - h).w(3.0).h(h).radius(1.5).fill(p.bars);
+        // A bar that the next one covers for the most part has no tooltip of its own: the system
+        // adds and removes each tooltip in time that grows with their count, and a long session
+        // has thousands of requests on a few hundred points.
+        let covered = x.points.get(i + 1).is_some_and(|n| xs(n.ts_ms) - xs(q.ts_ms) < 1.5);
+        track = track.child(if covered {
+            bar
+        } else {
+            bar.help(format!("{}: {}, {} in context", local_time(q.ts_ms, "%H:%M:%S"), usd(q.usd), tokens(q.prompt_tokens as f64)))
+        });
     }
     // Where the next request's label sits, so that the largest request's label keeps clear of it.
     let mut next_label: Option<(f32, f32)> = None;
