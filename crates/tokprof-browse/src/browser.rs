@@ -1201,7 +1201,10 @@ impl<T> Browser<T> {
                     Sort::Project => Text(&e.row.project),
                     Sort::Title => g.and_then(|g| g.title.as_deref()).map_or(Unknown, Text),
                     Sort::Started => g.and_then(|g| g.started_ms).map_or(Unknown, |t| Num(t as f64)),
-                    Sort::Duration => g.and_then(|g| g.started_ms).map_or(Unknown, |t| Num((e.row.active_ms - t).max(0) as f64)),
+                    // The span the cell reads: from the first request to the last.
+                    Sort::Duration => g
+                        .and_then(|g| g.started_ms.map(|t| (t, g.ended_ms.unwrap_or(e.row.active_ms))))
+                        .map_or(Unknown, |(t, end)| Num((end - t).max(0) as f64)),
                     Sort::Requests => num(|g| g.requests as f64),
                     Sort::Avoidable => num(|g| g.avoidable),
                     Sort::Cold => num(|g| g.cold_returns as f64),
@@ -2501,6 +2504,22 @@ mod tests {
         press(&mut a, Key::Char('s'));
         assert_eq!(a.sort_order(), Sort::Cost);
         assert!(a.list_title(now_ms()).contains(" · by cost"), "{}", a.list_title(now_ms()));
+    }
+
+    #[test]
+    fn duration_sorts_by_the_span_from_the_first_request_to_the_last_as_the_cell_reads_it() {
+        // id0 was active long after its last request; id1 worked longer but stopped at once.
+        let mut a = app_of(vec![row(0, "~/p", 10_000), row(1, "~/p", 5_000)]);
+        let span = |started: i64, ended: i64| xray::Glance {
+            started_ms: Some(started * 1000),
+            ended_ms: Some(ended * 1000),
+            cold_at_ms: i64::MAX,
+            ..Default::default()
+        };
+        a.entries[0].glance = Some(span(1_000, 2_000));
+        a.entries[1].glance = Some(span(1_000, 5_000));
+        a.sort_by_column(Sort::Duration);
+        assert_eq!(sessions(&a), ["id1", "id0"], "4,000 s before 1,000 s, not 9,000 s to the last activity");
     }
 
     #[test]
