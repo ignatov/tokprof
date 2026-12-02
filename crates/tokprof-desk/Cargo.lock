@@ -3418,6 +3418,7 @@ dependencies = [
  "memchr",
  "serde_json",
  "sha2",
+ "simdutf8",
  "zstd",
 ]
 

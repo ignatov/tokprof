@@ -162,17 +162,55 @@ fn stopped(panic: &(dyn std::any::Any + Send)) -> std::io::Error {
     })
 }
 
-fn lines(mut reader: impl BufRead, mut f: impl FnMut(&str)) -> Result<()> {
-    let mut buf = Vec::new();
+fn lines(reader: impl BufRead, mut f: impl FnMut(&str)) -> Result<()> {
+    Ok(raw_lines(reader, |line| hand_text(line, &mut f))?)
+}
+
+/// Calls `f` for every line of a reader, with its newline, and then for what follows the last
+/// newline, if anything. A line that lies in one of the reader's chunks is handed over where it
+/// lies; only a line that crosses chunks is put together first. The newlines are found with the
+/// SIMD instructions of the processor, with a scalar fallback. After an error of the reader, the
+/// line it broke is not handed over.
+fn raw_lines(mut reader: impl BufRead, mut f: impl FnMut(&[u8])) -> std::io::Result<()> {
+    // The start of a line whose end is in a later chunk.
+    let mut held: Vec<u8> = Vec::new();
     loop {
-        buf.clear();
-        if reader.read_until(b'\n', &mut buf)? == 0 {
+        let chunk = match reader.fill_buf() {
+            Ok(chunk) => chunk,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        };
+        if chunk.is_empty() {
+            if !held.is_empty() {
+                f(&held);
+            }
             return Ok(());
         }
-        match std::str::from_utf8(&buf) {
-            Ok(s) => f(s),
-            Err(_) => f(&String::from_utf8_lossy(&buf)),
+        let mut at = 0;
+        for newline in memchr::memchr_iter(b'\n', chunk) {
+            let line = &chunk[at..=newline];
+            if held.is_empty() {
+                f(line);
+            } else {
+                held.extend_from_slice(line);
+                f(&held);
+                held.clear();
+            }
+            at = newline + 1;
         }
+        held.extend_from_slice(&chunk[at..]);
+        let read = chunk.len();
+        reader.consume(read);
+    }
+}
+
+/// Hands a line over as text, with what is not UTF-8 in it replaced. Whether it is UTF-8 is
+/// checked with the SIMD instructions of the processor, and as the standard library does without
+/// them.
+fn hand_text(line: &[u8], f: &mut impl FnMut(&str)) {
+    match simdutf8::basic::from_utf8(line) {
+        Ok(s) => f(s),
+        Err(_) => f(&String::from_utf8_lossy(line)),
     }
 }
 
@@ -208,28 +246,23 @@ pub fn for_each_line_from(path: &Path, from: u64, check: &[u8], mut f: impl FnMu
     if file.read_exact(&mut held).is_err() || held != check {
         return Ok(None);
     }
-    let mut reader = BufReader::with_capacity(1 << 20, file);
-    let mut buf = Vec::new();
+    let reader = BufReader::with_capacity(1 << 20, file);
     let mut end = from;
     // The bytes before `end`, for the next check.
     let mut last = check.to_vec();
-    loop {
-        buf.clear();
-        if reader.read_until(b'\n', &mut buf)? == 0 {
-            return Ok(Some(ReadOn { end, check: last, open: false }));
+    let mut open = false;
+    raw_lines(reader, |line| {
+        if line.last() != Some(&b'\n') {
+            // What follows the last newline: the last thing handed over.
+            open = serde_json::from_str::<Value>(&String::from_utf8_lossy(line)).is_ok();
+            return;
         }
-        if buf.last() != Some(&b'\n') {
-            let open = serde_json::from_str::<Value>(&String::from_utf8_lossy(&buf)).is_ok();
-            return Ok(Some(ReadOn { end, check: last, open }));
-        }
-        end += buf.len() as u64;
-        last.extend_from_slice(&buf[buf.len().saturating_sub(CHECK)..]);
+        end += line.len() as u64;
+        last.extend_from_slice(&line[line.len().saturating_sub(CHECK)..]);
         last.drain(..last.len().saturating_sub(CHECK));
-        match std::str::from_utf8(&buf) {
-            Ok(s) => f(s),
-            Err(_) => f(&String::from_utf8_lossy(&buf)),
-        }
-    }
+        hand_text(line, &mut f);
+    })?;
+    Ok(Some(ReadOn { end, check: last, open }))
 }
 
 /// Calls `f` for the lines of a plain JSONL file from the last to the first, without their
