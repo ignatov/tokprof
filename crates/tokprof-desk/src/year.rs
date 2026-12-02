@@ -848,7 +848,7 @@ fn punchcard(s: &Desk, sums: &PeriodSums, p: &Pal, w: f32) -> El {
                 cell(level(v, cuts), top, p, side, high, 4.0)
                     .key(format!("punch-{wd}-{h}"))
                     .absolute(LABEL_W + h as f32 * step, MONTH_H + wd as f32 * down)
-                    .label(format!("{} {h:02}:00, {}", WEEKDAYS[wd], amount(v, m.unit()))),
+                    .label(crate::masked::spoken(format!("{} {h:02}:00, {}", WEEKDAYS[wd], amount(v, m.unit())))),
             );
         }
     }

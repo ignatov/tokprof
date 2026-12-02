@@ -579,3 +579,18 @@ fn a_days_tooltip_names_every_metric() {
     );
     assert!(lines[4].starts_with("the day ran 26.0h"));
 }
+
+#[test]
+fn a_punchcard_cell_reads_price_hidden_while_prices_are_hidden() {
+    let labels = |rt: &Runtime<Desk>| -> Vec<String> {
+        rt.elements().into_iter().filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with("punch-"))).filter_map(|e| e.label).collect()
+    };
+    let shown = labels(&in_year(store(), (1400.0, 4400.0)));
+    assert_eq!(shown.len(), 7 * 24, "a label on each cell");
+    assert!(shown.iter().any(|l| l.contains('$')), "with prices shown, a cell reads its spend: {:?}", &shown[..3]);
+    tokprof_core::fmt::with_prices_hidden(|| {
+        let hidden = labels(&in_year(store(), (1400.0, 4400.0)));
+        assert_eq!(hidden.len(), 7 * 24);
+        assert!(hidden.iter().all(|l| !l.contains('$') && !l.contains('•') && l.ends_with(crate::masked::HIDDEN)), "{:?}", &hidden[..3]);
+    });
+}
