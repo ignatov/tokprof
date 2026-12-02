@@ -148,6 +148,9 @@ pub struct State {
     pub height: f32,
     /// The first slot on the screen is a header, as the last poll found the table.
     pub separator_on_top: bool,
+    /// The day of the first row on the screen, as the last poll found the table: a session of
+    /// many days has a row under each of them.
+    pub top_day: Option<i64>,
     /// The rows of the table, as the view last laid them out.
     pub layout: RefCell<Layout>,
     /// The day store's spend by day and session, with the store and the date it was made for.
@@ -1878,10 +1881,10 @@ pub fn on_key(s: &mut Desk, e: &KeyEvent, tx: &mut Tx) -> bool {
     true
 }
 
-/// The row of the first session in slot `slot` or after it.
-pub fn row_at(s: &Desk, slot: usize) -> Option<usize> {
+/// The row of the first session in slot `slot` or after it, with the day it is under.
+pub fn row_at(s: &Desk, slot: usize) -> Option<(usize, Option<i64>)> {
     let layout = s.sessions.layout.borrow();
-    layout.slots.iter().skip(slot).find_map(|x| if let Slot::Row(r, _) = x { Some(*r) } else { None })
+    layout.slots.iter().skip(slot).find_map(|x| if let Slot::Row(r, d) = x { Some((*r, *d)) } else { None })
 }
 
 /// Tells the browser which row is first on the screen, as the table is scrolled.
@@ -1889,19 +1892,22 @@ pub fn sync_top(s: &mut Desk) {
     let slot = (s.sessions.offset.get() / ROW).max(0.0) as usize;
     let top = row_at(s, slot);
     s.sessions.separator_on_top = matches!(s.sessions.layout.borrow().slots.get(slot), Some(Slot::Day(_) | Slot::Label(_)));
-    if let Some(top) = top {
+    if let Some((top, day)) = top {
         s.browser.set_top(top);
+        s.sessions.top_day = day;
     }
 }
 
-/// Scrolls the table so that its first row on the screen is the browser's, keeping how far into
-/// that row it was scrolled and the header above it, as the list in Day does.
+/// Scrolls the table so that its first row on the screen is the browser's, on the day it was
+/// on, keeping how far into that row it was scrolled and the header above it, as the list in Day
+/// does.
 pub fn restore(s: &Desk, tx: &mut Tx) {
     relayout(s);
     let layout = s.sessions.layout.borrow();
     let into = s.sessions.offset.get().rem_euclid(ROW);
     let top = s.browser.top();
-    let Some(mut slot) = layout.slots.iter().position(|x| matches!(x, Slot::Row(r, _) if *r == top)) else { return };
+    let on_day = layout.slots.iter().position(|x| *x == Slot::Row(top, s.sessions.top_day));
+    let Some(mut slot) = on_day.or_else(|| layout.slots.iter().position(|x| matches!(x, Slot::Row(r, _) if *r == top))) else { return };
     if s.sessions.separator_on_top && slot > 0 && matches!(layout.slots.get(slot - 1), Some(Slot::Day(_) | Slot::Label(_))) {
         slot -= 1;
     }

@@ -1172,3 +1172,36 @@ fn hidden_prices_mask_the_note_and_the_day_line() {
         }
     });
 }
+
+#[test]
+fn a_session_that_comes_or_goes_leaves_the_table_on_the_day_row_scrolled_to() {
+    let t = today();
+    let three = format!("id0@{}", t - 3);
+    let mut desk = many_days_desk();
+    // Sessions of today above the earlier days of id0, and of older days below them.
+    for i in 3..15 {
+        let at = if i < 9 { today_at(20 + i as i64) } else { day_at(i as i64, 10) };
+        desk.browser.apply_change(Change::Session(Box::new(srow(i, "codex", "~/src/tool", at))));
+    }
+    let mut rt = in_sessions(desk, (1400.0, 400.0));
+    // The row of id0 three days ago at the top of the table.
+    let slot = rt.state.sessions.layout.borrow().slots.iter().position(|x| *x == Slot::Row(0, Some(t - 3))).unwrap();
+    let (x, y) = rt.find("id1").unwrap();
+    rt.wheel(x, y, -(slot as f32 * sessions::ROW));
+    settle(&mut rt);
+    click(&mut rt, &three);
+    settle(&mut rt);
+    let before = rt.presented(&three).unwrap().0;
+    assert_eq!(rt.state.sessions.offset.get(), slot as f32 * sessions::ROW, "the table scrolled to the earlier day");
+    // A session comes in under an older day, and another leaves.
+    rt.update(|s, _| s.browser.apply_change(Change::Session(Box::new(srow(2, "claude", "~/src/old", day_at(20, 10))))));
+    settle(&mut rt);
+    assert_eq!(rt.state.browser.len(), 15);
+    assert_eq!(rt.presented(&three).map(|p| p.0), Some(before), "the row picked stays where it was");
+    assert_eq!((rt.state.current(), rt.state.sessions.day), (Some(0), Some(t - 3)), "and stays selected");
+    rt.update(|s, _| s.browser.apply_change(Change::Gone("/x/2.jsonl".into())));
+    settle(&mut rt);
+    assert_eq!(rt.state.browser.len(), 14);
+    assert_eq!(rt.presented(&three).map(|p| p.0), Some(before), "after one left too");
+    assert_eq!((rt.state.current(), rt.state.sessions.day), (Some(0), Some(t - 3)));
+}
