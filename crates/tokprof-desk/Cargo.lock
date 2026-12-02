@@ -3370,6 +3370,7 @@ version = "0.1.8"
 dependencies = [
  "anyhow",
  "chrono",
+ "libc",
  "notify",
  "rayon",
  "tokprof-core",

@@ -35,6 +35,70 @@ use crate::watch::{self, Change};
 /// changed.
 const BESIDE_DAY_PAUSE: Duration = Duration::from_secs(20);
 
+/// The X-rays computed at once: the one asked for last, beside one still computed for a session
+/// the selection left, which goes on so that its X-ray is there when the session is selected
+/// again.
+const XRAYS_AT_ONCE: usize = 2;
+/// How long the selection rests on a session before its X-ray starts beside one still being
+/// computed: keys that repeat pass a row in less, so the rows passed start none.
+const XRAY_BESIDE_AFTER: Duration = Duration::from_millis(100);
+
+/// The X-ray of a row of the entries, at a version of its log.
+type XrayJob = (usize, u32, SessionRef);
+
+/// What the X-rays' scheduler hears: an X-ray asked for, when, an X-ray that ended, and that no
+/// one can ask any more.
+enum XrayEvent {
+    Asked(Box<XrayJob>, Instant),
+    Done,
+    Closed,
+}
+
+/// Drops an X-ray that may be the last hold on it on a thread of its own: freeing the X-ray of a
+/// long session takes long enough to hold up a frame of the screen that let it go.
+pub fn let_go(x: Option<Arc<XRay>>) {
+    if let Some(x) = x
+        && Arc::strong_count(&x) == 1
+    {
+        std::thread::spawn(move || drop(x));
+    }
+}
+
+/// Starts the X-rays asked for in `inbox` with `start`: the newest at once while none is being
+/// computed, beside one once it was the newest for `XRAY_BESIDE_AFTER`, and never more than
+/// `XRAYS_AT_ONCE`; a newer ask replaces one that waits. Returns when no one can ask any more,
+/// leaving the X-rays being computed to end on their own.
+fn schedule_xrays(inbox: &Receiver<XrayEvent>, mut start: impl FnMut(XrayJob)) {
+    let mut running = 0;
+    let mut waiting: Option<(XrayJob, Instant)> = None;
+    loop {
+        let event = match &waiting {
+            Some((_, at)) if running < XRAYS_AT_ONCE => match inbox.recv_timeout(XRAY_BESIDE_AFTER.saturating_sub(at.elapsed())) {
+                Ok(event) => Some(event),
+                Err(mpsc::RecvTimeoutError::Timeout) => None,
+                Err(mpsc::RecvTimeoutError::Disconnected) => return,
+            },
+            _ => match inbox.recv() {
+                Ok(event) => Some(event),
+                Err(_) => return,
+            },
+        };
+        match event {
+            Some(XrayEvent::Asked(job, at)) => waiting = Some((*job, at)),
+            Some(XrayEvent::Done) => running -= 1,
+            Some(XrayEvent::Closed) => return,
+            None => {}
+        }
+        if let Some((_, at)) = &waiting
+            && (running == 0 || (running < XRAYS_AT_ONCE && at.elapsed() >= XRAY_BESIDE_AFTER))
+            && let Some((job, _)) = waiting.take()
+        {
+            running += 1;
+            start(job);
+        }
+    }
+}
+
 /// The order of the list: the column it sorts by. Each order sorts numbers and times greatest
 /// first and text from A to Z, unless the list is reversed (see [`Browser::sort_reversed`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -412,7 +476,7 @@ pub struct Browser<T> {
     notes: Receiver<Note>,
     notify: Notify,
     /// The X-ray worker; none for a detached browser.
-    xray_tx: Option<Sender<(usize, u32, SessionRef)>>,
+    xray_tx: Option<Sender<XrayJob>>,
     /// The day shown in the right pane instead of the X-ray: `Some(None)` is the day of the
     /// latest action, `Some(Some(date))` another day.
     day: Option<Option<i64>>,
@@ -486,7 +550,7 @@ impl<T> Browser<T> {
             let (catalog, pricing, notify, select, layout) = (catalog.clone(), pricing.clone(), notify.clone(), select.clone(), frontend.day_layout);
             std::thread::spawn(move || {
                 // A pool of its own, so that a day does not wait behind the costing of every session.
-                let pool = crate::contain::pool(4);
+                let pool = crate::contain::pool(4, crate::contain::Urgency::Asked);
                 while let Ok(mut ask) = day_rx.recv() {
                     while let Ok(newer) = day_rx.try_recv() {
                         ask = newer;
@@ -511,32 +575,41 @@ impl<T> Browser<T> {
             });
         }
 
-        // X-rays, one at a time; a newer request replaces the ones still waiting.
-        let (xray_tx, xray_rx) = mpsc::channel::<(usize, u32, SessionRef)>();
+        // X-rays on the pool of what the user waits for, so that none waits behind the costing of
+        // every session or a period's read; a newer request replaces the ones still waiting.
+        let (xray_tx, xray_rx) = mpsc::channel::<XrayJob>();
         {
             let (catalog, pricing, notify) = (catalog.clone(), pricing.clone(), notify.clone());
+            let (events, inbox) = mpsc::channel::<XrayEvent>();
+            let asks = events.clone();
             std::thread::spawn(move || {
-                while let Ok(mut job) = xray_rx.recv() {
-                    while let Ok(newer) = xray_rx.try_recv() {
-                        job = newer;
-                    }
-                    let (i, version, file) = job;
-                    let started = Instant::now();
-                    // An X-ray that panicked fails as one that could not be computed.
-                    let computed = crate::contain::run(|| {
-                        xray::xray(&catalog, &file, &pricing, now_ms()).map(|x| {
-                            let style = tokprof_core::fmt::Style::with_color(true);
-                            (crate::render_xray::text(&x, &style, &crate::paths::profile_dir(), catalog.home()), Some(Arc::new(x)))
-                        })
-                    });
-                    let (text, data) = match computed.map_err(anyhow::Error::msg).and_then(|x| x) {
-                        Ok(x) => x,
-                        Err(e) => (format!("error: {e:#}"), None),
-                    };
-                    if !notify.send(Note::Report(i, version, text, data, started.elapsed())) {
+                for job in xray_rx {
+                    if asks.send(XrayEvent::Asked(Box::new(job), Instant::now())).is_err() {
                         return;
                     }
                 }
+                let _ = asks.send(XrayEvent::Closed);
+            });
+            std::thread::spawn(move || {
+                schedule_xrays(&inbox, |(i, version, file)| {
+                    let (catalog, pricing, notify, events) = (catalog.clone(), pricing.clone(), notify.clone(), events.clone());
+                    std::thread::spawn(move || {
+                        let started = Instant::now();
+                        // An X-ray that panicked fails as one that could not be computed.
+                        let computed = crate::contain::run_on(crate::contain::asked(), || {
+                            xray::xray(&catalog, &file, &pricing, now_ms()).map(|x| {
+                                let style = tokprof_core::fmt::Style::with_color(true);
+                                (crate::render_xray::text(&x, &style, &crate::paths::profile_dir(), catalog.home()), Some(Arc::new(x)))
+                            })
+                        });
+                        let (text, data) = match computed.map_err(anyhow::Error::msg).and_then(|x| x) {
+                            Ok(x) => x,
+                            Err(e) => (format!("error: {e:#}"), None),
+                        };
+                        notify.send(Note::Report(i, version, text, data, started.elapsed()));
+                        let _ = events.send(XrayEvent::Done);
+                    });
+                });
             });
         }
 
@@ -570,7 +643,7 @@ impl<T> Browser<T> {
         frontend: Frontend<T>,
         notes: Receiver<Note>,
         notify: Notify,
-        xray_tx: Option<Sender<(usize, u32, SessionRef)>>,
+        xray_tx: Option<Sender<XrayJob>>,
         day_tx: Option<Sender<DayAsk>>,
     ) -> Browser<T> {
         let by_log = rows.iter().enumerate().map(|(i, r)| (r.file.locator.clone(), i)).collect();
@@ -793,7 +866,7 @@ impl<T> Browser<T> {
                     let e = &mut self.entries[i];
                     e.report = Some(shown);
                     e.raw_report = Some(text);
-                    e.xray = data;
+                    let_go(std::mem::replace(&mut e.xray, data));
                     e.reported = version;
                     self.report_after = Instant::now() + took;
                 }
@@ -2974,6 +3047,33 @@ mod tests {
         let text = shown(&app).expect("the healthy X-ray arrived");
         assert!(!text.starts_with("error"), "{text}");
         assert!(app.xray().is_some());
+    }
+
+    #[test]
+    fn an_x_ray_starts_at_once_and_one_beside_another_once_the_selection_rested() {
+        let (events, inbox) = mpsc::channel();
+        let (started, starts) = mpsc::channel();
+        let scheduler = std::thread::spawn(move || schedule_xrays(&inbox, |(i, _, _)| started.send(i).unwrap()));
+        let job = |i: usize| (i, 0, row(i, "~/a", 1).file);
+        let ask = |i: usize| events.send(XrayEvent::Asked(Box::new(job(i)), Instant::now())).unwrap();
+        let next = || starts.recv_timeout(Duration::from_secs(5)).ok();
+        let none_within = |d: Duration| starts.recv_timeout(d).is_err();
+        ask(1);
+        assert_eq!(next(), Some(1), "none was being computed: at once");
+        // Rows passed while 1 is computed start nothing; the row the selection rests on starts
+        // beside it.
+        let asked = Instant::now();
+        ask(2);
+        ask(3);
+        assert_eq!(next(), Some(3));
+        assert!(asked.elapsed() >= XRAY_BESIDE_AFTER, "after the selection rested");
+        // Two are being computed: the next waits until one ends, then starts at once.
+        ask(4);
+        assert!(none_within(XRAY_BESIDE_AFTER * 3));
+        events.send(XrayEvent::Done).unwrap();
+        assert_eq!(next(), Some(4));
+        events.send(XrayEvent::Closed).unwrap();
+        scheduler.join().unwrap();
     }
 
     #[test]

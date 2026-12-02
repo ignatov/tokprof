@@ -42,14 +42,44 @@ pub fn contained() -> bool {
     CONTAINED.try_with(|c| c.get() > 0).unwrap_or(false)
 }
 
-/// A pool of `threads` threads for contained work, one per core for 0; `None` when the threads
-/// cannot be started. Its threads write prices whatever the switch of hidden prices is: the
-/// browser keeps what they write and masks it when it shows it.
-pub fn pool(threads: usize) -> Option<ThreadPool> {
+/// How soon the work of a pool is wanted, which tells the system how to share the cores between
+/// it, the screen and the other pools: on macOS its threads' quality of service, elsewhere nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Urgency {
+    /// What the user waits for on the screen: the selected session's X-ray, the day shown. It
+    /// comes before the background work and the other programs, after the screen's own thread.
+    Asked,
+    /// The work of the background: costing every session, the periods' reads, the day store. It
+    /// has the class every thread starts with, as other programs' work does: it keeps its speed
+    /// beside them, and the screen and what the user asked for come first.
+    Background,
+}
+
+/// Gives the current thread `urgency`. A thread it starts, such as a log reader's helper, starts
+/// with the default class again.
+fn set_urgency(urgency: Urgency) {
+    #[cfg(target_os = "macos")]
+    {
+        let class = match urgency {
+            Urgency::Asked => libc::qos_class_t::QOS_CLASS_USER_INITIATED,
+            Urgency::Background => libc::qos_class_t::QOS_CLASS_DEFAULT,
+        };
+        // SAFETY: it changes only the calling thread's own class, and takes no pointer.
+        unsafe { libc::pthread_set_qos_class_self_np(class, 0) };
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = urgency;
+}
+
+/// A pool of `threads` threads for contained work, one per core for 0, at `urgency`; `None` when
+/// the threads cannot be started. Its threads write prices whatever the switch of hidden prices
+/// is: the browser keeps what they write and masks it when it shows it.
+pub fn pool(threads: usize, urgency: Urgency) -> Option<ThreadPool> {
     rayon::ThreadPoolBuilder::new()
         .num_threads(threads)
-        .start_handler(|_| {
+        .start_handler(move |_| {
             mark(true);
+            set_urgency(urgency);
             // What contained work writes is kept and masked when shown, so it writes prices.
             tokprof_core::fmt::set_prices_hidden_here(Some(false));
         })
@@ -57,11 +87,18 @@ pub fn pool(threads: usize) -> Option<ThreadPool> {
         .ok()
 }
 
-/// The pool most contained work runs on, with as many threads as rayon's own pool, in its place:
-/// what runs on it shares the cores as it did there.
+/// The pool most contained work runs on, the background's, with as many threads as rayon's own
+/// pool, in its place: what runs on it shares the cores as it did there.
 fn shared() -> Option<&'static ThreadPool> {
     static POOL: OnceLock<Option<ThreadPool>> = OnceLock::new();
-    POOL.get_or_init(|| pool(0)).as_ref()
+    POOL.get_or_init(|| pool(0, Urgency::Background)).as_ref()
+}
+
+/// The pool of what the user asked for and waits for, with a thread per core: its jobs never
+/// queue behind the background's, and take the cores before them.
+pub fn asked() -> Option<&'static ThreadPool> {
+    static POOL: OnceLock<Option<ThreadPool>> = OnceLock::new();
+    POOL.get_or_init(|| pool(0, Urgency::Asked)).as_ref()
 }
 
 /// Runs `job` on the shared pool, where the parallel work it starts runs too, and gives what it
