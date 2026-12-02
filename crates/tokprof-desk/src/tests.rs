@@ -2122,3 +2122,6 @@ fn turning_the_price_switch_shows_the_status_in_its_other_form_without_bringing_
         assert_eq!(rt.state.status.0, "saved ~/t/m.png");
     });
 }
+
+#[path = "lag_bench.rs"]
+mod lag_bench;
