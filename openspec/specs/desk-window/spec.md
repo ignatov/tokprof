@@ -1673,11 +1673,15 @@ The Sittings, Agents, Answers, Queue and Cache cards SHALL each show one number 
 - **THEN** the Cache card shows `3 cold returns` large in the theme's red, and the dollars under it
 
 ### Requirement: Top sessions of the day
-`Top sessions of the day` SHALL list the 5 sessions with the most spend inside the day's bounds, most first. Each row has the agent's dot, the project and the title, a bar as long as its share of the first, its spend that day and its `Next` cell. `<n> more sessions` follows with the spend of the rest. A session's spend that day counts its requests and its subagents' inside the day's bounds. A click on a row selects its session.
+`Top sessions of the day` SHALL list the 5 sessions with the most spend inside the day's bounds, most first. Each row has the agent's dot, the project and the title, a bar as long as its share of the first, its spend that day, its subagents' included, and its `Next` cell. A session of more than one day ends its title with the note of desk-sessions, A session of many days. `<n> more sessions` follows with the spend of the rest. A click on a row selects its session.
 
 #### Scenario: A session from yesterday
 - **WHEN** a session cost $90 yesterday and $28 today
-- **THEN** its row on today's summary reads `$28.00`
+- **THEN** its row on today's summary reads `$28.00` and ends its title with `day 2 of 2 · $118 in all`
+
+#### Scenario: The last day of twelve
+- **WHEN** a session made requests on 12 days, spent $900 today and $4,229 in all
+- **THEN** its row on today's summary ends its title with `day 12 of 12 · $4,229 in all`, dim, and the amount is masked and blurred while prices are hidden
 
 #### Scenario: The rest
 - **WHEN** the day had 16 sessions with spend
