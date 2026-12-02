@@ -304,7 +304,18 @@ pub fn str_at<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
 pub fn canonical_hash(v: &Value) -> String {
     let mut out = Vec::with_capacity(4096);
     write_canonical(v, &mut out);
-    format!("{:x}", Sha256::digest(&out))
+    hex(&Sha256::digest(&out))
+}
+
+/// The bytes as lowercase hex digits.
+fn hex(bytes: &[u8]) -> String {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for &b in bytes {
+        out.push(DIGITS[(b >> 4) as usize] as char);
+        out.push(DIGITS[(b & 15) as usize] as char);
+    }
+    out
 }
 
 pub fn canonical_string(v: &Value) -> String {
