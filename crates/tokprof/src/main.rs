@@ -306,11 +306,27 @@ enum Value {
     Avoidable,
 }
 
+/// The command line, with `names` as the default agents. The X-ray counts the whole session
+/// whatever the time filters (session-xray, Whole session with its subagents), so `scan` has the
+/// time filters with a help of its own: there they pick the session. Their values are the global
+/// ones, wherever they are given.
+fn command(names: &'static str) -> clap::Command {
+    let time = |id: &'static str, name: &'static str, help: &'static str| clap::Arg::new(id).long(id).value_name(name).global(true).help(help);
+    Cli::command().mut_arg("agent", |a| a.default_value(names)).mut_subcommand("scan", |scan| {
+        scan.arg(time(
+            "since",
+            "SINCE",
+            "Only sessions whose log was written on or after this date (YYYY-MM-DD) or this many days back (7d); the X-ray still counts the whole session",
+        ))
+        .arg(time("until", "UNTIL", "Only sessions whose log was created before this date (YYYY-MM-DD); the X-ray still counts the whole session"))
+    })
+}
+
 fn main() -> Result<()> {
     let catalog = paths::placing(tokprof_sources::catalog());
     // The default agents are the ones the catalog reads by default; clap keeps the text for `--help`.
     let names: &'static str = Box::leak(catalog.default_agents().iter().map(AgentId::name).collect::<Vec<_>>().join(",").into_boxed_str());
-    let matches = Cli::command().mut_arg("agent", |a| a.default_value(names)).get_matches();
+    let matches = command(names).get_matches();
     let mut cli = Cli::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
     cli.project = cli.project.as_deref().map(normalize_project);
     let agents = cli.agent.iter().map(|a| catalog.agent(a)).collect::<Result<Vec<_>>>()?;

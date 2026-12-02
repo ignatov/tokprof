@@ -381,3 +381,26 @@ fn a_dump_with_hidden_prices_masks_every_amount() {
     assert!(!String::from_utf8_lossy(&help.stdout).contains("hide-prices"));
     std::fs::remove_dir_all(&home).unwrap();
 }
+
+/// `scan --help` says what the time filters do there: they pick the session, and the X-ray counts
+/// the whole of it (session-xray, Whole session with its subagents). Given before or after `scan`,
+/// they pick the same.
+#[test]
+fn the_time_filters_of_scan_pick_the_session() {
+    let home = common::temp_home("scan-time-filters");
+    let run = |args: &[&str]| common::tokprof_fixtures(&home, true).args(args).output().unwrap();
+    let help = String::from_utf8(run(&["scan", "--help"]).stdout).unwrap();
+    assert!(help.contains("Only sessions whose log was written on or after this date") && help.contains("the X-ray still counts the whole session"), "{help}");
+    assert!(!help.contains("Only requests on or after"), "{help}");
+    let summary = String::from_utf8(run(&["summary", "--help"]).stdout).unwrap();
+    assert!(summary.contains("Only requests on or after this date"), "{summary}");
+    for args in [["--since", "2099-01-01", "scan"], ["scan", "--since", "2099-01-01"]] {
+        let out = run(&args);
+        assert!(!out.status.success() && String::from_utf8_lossy(&out.stderr).contains("no session logs found for these filters"), "{args:?}");
+    }
+    let (before, after) = (run(&["--since", "2000-01-01", "scan"]), run(&["scan", "--since", "2000-01-01"]));
+    let session = |o: &std::process::Output| String::from_utf8_lossy(&o.stdout).lines().find(|l| l.starts_with("session")).map(str::to_string);
+    assert!(before.status.success() && after.status.success(), "{}", String::from_utf8_lossy(&before.stderr));
+    assert!(session(&before).is_some() && session(&before) == session(&after) && session(&before) == session(&run(&["scan"])));
+    std::fs::remove_dir_all(&home).unwrap();
+}
