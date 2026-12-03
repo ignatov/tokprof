@@ -1263,3 +1263,34 @@ fn a_new_session_above_the_first_one_leaves_the_table_on_its_earlier_day_scrolle
     assert_eq!(rt.presented(&three).map(|p| p.0), Some(before), "the row picked stays where it was");
     assert_eq!((rt.state.current(), rt.state.sessions.day), (Some(1), Some(t - 3)), "and stays selected");
 }
+
+/// id0 and id1 of `many_days_desk` and twelve more sessions of the days before, in Sessions,
+/// scrolled down so that id5's row is first on the screen.
+fn scrolled_to_id5() -> Runtime<Desk> {
+    let mut desk = many_days_desk();
+    for i in 3..15 {
+        desk.browser.apply_change(Change::Session(Box::new(srow(i, "codex", "~/src/tool", day_at(i as i64, 10)))));
+    }
+    let mut rt = in_sessions(desk, (1400.0, 400.0));
+    let row = rt.state.browser.row_of("id5").unwrap();
+    let slot = rt.state.sessions.layout.borrow().slots.iter().position(|x| matches!(x, Slot::Row(r, _) if *r == row)).unwrap();
+    let (x, y) = rt.find("id1").unwrap();
+    rt.wheel(x, y, -(slot as f32 * sessions::ROW));
+    settle(&mut rt);
+    assert_eq!(rt.state.sessions.top_session.as_deref(), Some("id5"));
+    rt
+}
+
+#[test]
+fn the_top_row_is_read_from_the_rows_the_list_still_has_after_a_filter_shrank_it() {
+    let mut rt = scrolled_to_id5();
+    // A filter shrinks the list before the table is laid out again: the layout still holds the
+    // rows of the longer list.
+    rt.update(|s, _| {
+        s.browser.set_filter("long fix");
+        assert!(s.browser.len() < 5);
+        sessions::sync_top(s);
+    });
+    settle(&mut rt);
+    assert_eq!(order(&rt), vec!["id0".to_string()]);
+}

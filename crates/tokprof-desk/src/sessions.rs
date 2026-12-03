@@ -1946,7 +1946,9 @@ pub fn row_at(s: &Desk, slot: usize) -> Option<(usize, Option<i64>)> {
 /// Tells the browser which row is first on the screen, as the table is scrolled.
 pub fn sync_top(s: &mut Desk) {
     let slot = (s.sessions.offset.get() / ROW).max(0.0) as usize;
-    let top = row_at(s, slot);
+    // A filter that shrank the list since the table was laid out leaves rows in the layout that
+    // the list no longer has.
+    let top = row_at(s, slot).filter(|&(r, _)| r < s.browser.len());
     s.sessions.separator_on_top = matches!(s.sessions.layout.borrow().slots.get(slot), Some(Slot::Day(_) | Slot::Label(_)));
     if let Some((top, day)) = top {
         s.browser.set_top(top);
