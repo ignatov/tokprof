@@ -17,7 +17,6 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, bail};
-use rayon::prelude::*;
 
 use tokprof_core::catalog::Catalog;
 use tokprof_core::fmt::{local_time, usd};
@@ -1038,7 +1037,7 @@ impl<T> Browser<T> {
             return;
         }
         let now = Instant::now();
-        let due: Vec<(usize, u32, SessionRow)> = self
+        let mut due: Vec<(usize, u32, SessionRow)> = self
             .entries
             .iter_mut()
             .enumerate()
@@ -1051,16 +1050,25 @@ impl<T> Browser<T> {
         if due.is_empty() {
             return;
         }
+        glance_order(&mut due, crate::day::window(None, now_ms(), &rhythm::local_offset).0);
         let (catalog, pricing, notify, temp) = (self.catalog.clone(), self.pricing.clone(), self.notify.clone(), self.temp.clone());
         std::thread::spawn(move || {
             let _ = crate::contain::run(|| {
-                due.into_par_iter().for_each_with(notify, |notify, (i, version, row)| {
-                    let started = Instant::now();
-                    // A glance that panicked counts as one whose logs could not be read, and the
-                    // others of the batch go on.
-                    let g = crate::contain::run(|| xray::glance(&catalog, &row, &pricing, now_ms(), &temp))
-                        .unwrap_or_else(|_| Glance { cold_at_ms: i64::MAX, ..Glance::default() });
-                    notify.send(Note::Glance(i, version, g, started.elapsed()));
+                // Each glance starts in the order of `due` as soon as a worker is free: a parallel
+                // iterator would give the first sessions of the list to one worker, one after
+                // another, so today's would be costed among the last.
+                rayon::scope_fifo(|scope| {
+                    for (i, version, row) in due {
+                        let (catalog, pricing, notify, temp) = (&catalog, &pricing, notify.clone(), &temp);
+                        scope.spawn_fifo(move |_| {
+                            let started = Instant::now();
+                            // A glance that panicked counts as one whose logs could not be read,
+                            // and the others of the batch go on.
+                            let g = crate::contain::run(|| xray::glance(catalog, &row, pricing, now_ms(), temp))
+                                .unwrap_or_else(|_| Glance { cold_at_ms: i64::MAX, ..Glance::default() });
+                            notify.send(Note::Glance(i, version, g, started.elapsed()));
+                        });
+                    }
                 });
             });
         });
@@ -2022,6 +2030,21 @@ fn order(keys: &[(SortKey, i64)], reversed: bool, a: usize, b: usize) -> Orderin
     by_value.then(tb.cmp(ta)).then(a.cmp(&b))
 }
 
+/// The order sessions are costed in: those active since `recent_ms`, the latest first, so that
+/// the rows of today and of the day shown fill in first; then the others, the largest logs
+/// first, so that the costing does not end on one huge log started last.
+fn glance_order(due: &mut [(usize, u32, SessionRow)], recent_ms: i64) {
+    let bytes = |r: &SessionRow| r.file.size + r.subagents.iter().map(|s| s.size).sum::<u64>();
+    due.sort_by(|(i, _, a), (j, _, b)| {
+        match (a.active_ms >= recent_ms, b.active_ms >= recent_ms) {
+            (true, true) => b.active_ms.cmp(&a.active_ms),
+            (false, false) => bytes(b).cmp(&bytes(a)),
+            (x, y) => y.cmp(&x),
+        }
+        .then(i.cmp(j))
+    });
+}
+
 /// The start of the current week at `now_ms`: 00:00 local time on its Monday.
 pub fn week_start(now_ms: i64, offset: rhythm::Offset) -> i64 {
     let date = rhythm::date_of(now_ms, offset);
@@ -2060,6 +2083,18 @@ mod tests {
             active_ms: at as i64 * 1000,
             client: None,
         }
+    }
+
+    #[test]
+    fn the_sessions_active_lately_are_costed_first_the_latest_first_then_the_largest() {
+        // Active at 100, 300 and 200 s, the recent ones from 150 s; sizes 1 + their times, and
+        // session 3 of 50 s has a large subagent.
+        let mut big = row(3, "p", 50);
+        big.subagents.push(SessionRef { size: 1000, ..row(9, "p", 50).file });
+        let mut due: Vec<(usize, u32, SessionRow)> =
+            vec![(0, 0, row(0, "p", 100)), (1, 0, row(1, "p", 300)), (2, 0, row(2, "p", 200)), (3, 0, big), (4, 0, row(4, "p", 10))];
+        glance_order(&mut due, 150_000);
+        assert_eq!(due.iter().map(|d| d.0).collect::<Vec<_>>(), [1, 2, 3, 0, 4]);
     }
 
     /// Session `i`'s row, its log last written `written` seconds after the epoch and the session
