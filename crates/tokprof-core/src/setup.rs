@@ -4,7 +4,8 @@
 //! `model::setup_source`). Its cost is the spend that cost attribution charges to that content,
 //! summed by agent and source, with the part charged to subagent chains apart.
 
-use std::collections::{BTreeMap, HashMap};
+use foldhash::HashMap;
+use std::collections::BTreeMap;
 
 use crate::analysis::{Fact, MissEvent, RequestRecord, Sink, billed, continues_earlier_chain, live_chain, prompt_of};
 use crate::model::{BlockKind, Chain, ChainKind, Session, setup_source};

@@ -1,7 +1,8 @@
 //! Collects analysis output: spend by model, component and work, misses, the cache-lifetime
 //! replay and the profile stacks. The CLI renders the reports from it.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use foldhash::{HashMap, HashMapExt, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::analysis::{Component, Fact, Filter, MissEvent, RequestRecord, Sink};
 use crate::model::{ChainKind, Session, Usage};

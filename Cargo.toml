@@ -29,6 +29,9 @@ bumpalo = { version = "3.20", features = ["collections"] }
 chrono = "0.4"
 clap = { version = "4.5", features = ["derive"] }
 flate2 = "1"
+# A fast hash for the maps the analysis fills for every request; the input is local logs, so it
+# needs no defense against chosen keys.
+foldhash = "0.2"
 # Byte and substring search with the processor's SIMD instructions, and a scalar fallback.
 memchr = "2.7"
 notify = "8"

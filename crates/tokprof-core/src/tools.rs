@@ -2,7 +2,8 @@
 //! inputs were, what keeping them in the context cost (rent), what they made the agent do
 //! (trips), and a fixed hint on the habit to change.
 
-use std::collections::{BTreeSet, HashMap};
+use foldhash::{HashMap, HashMapExt, HashSet};
+use std::collections::BTreeSet;
 
 use crate::analysis::{Fact, MissEvent, RequestRecord, Sink};
 use crate::model::{BlockKind, ChainKind, Class, HandoffKind, Outcome, Session, ToolClass};
@@ -393,7 +394,7 @@ struct Windows {
     /// Open windows by row: the requests after the first, held back until a call of the row works.
     open: HashMap<ToolKey, Vec<(usize, Values)>>,
     /// Requests of the chain that the table's total counts already.
-    counted: std::collections::HashSet<usize>,
+    counted: HashSet<usize>,
 }
 
 impl ToolTable {

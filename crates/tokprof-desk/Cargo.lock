@@ -3379,6 +3379,7 @@ dependencies = [
  "anyhow",
  "chrono",
  "flate2",
+ "foldhash 0.2.0",
  "prost",
  "rayon",
  "serde",

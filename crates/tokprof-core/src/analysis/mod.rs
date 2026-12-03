@@ -10,7 +10,7 @@
 
 pub mod cache;
 
-use std::collections::HashMap;
+use foldhash::{HashMap, HashMapExt};
 
 use crate::api::ApiId;
 use crate::model::{BlockKind, Chain, ChainKind, Class, Outcome, PromptDelta, Request, Session, Usage};
