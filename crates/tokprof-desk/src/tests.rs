@@ -2125,3 +2125,6 @@ fn turning_the_price_switch_shows_the_status_in_its_other_form_without_bringing_
 
 #[path = "lag_bench.rs"]
 mod lag_bench;
+
+#[path = "start_bench.rs"]
+mod start_bench;
