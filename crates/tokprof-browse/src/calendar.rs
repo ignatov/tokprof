@@ -37,8 +37,21 @@ pub fn update(
     path: &Path,
     progress: impl Fn(usize, usize) + Sync + Send,
 ) -> Result<(Store, Refreshed)> {
+    update_recent_first(catalog, agents, pricing, path, None, progress)
+}
+
+/// `update`, reading first the logs written since `recent.0`, after which `recent.1` gets the
+/// store as it is then, when older logs are left to read (see `daystore::refresh_recent_first`).
+pub fn update_recent_first(
+    catalog: &Catalog,
+    agents: &[AgentId],
+    pricing: &Pricing,
+    path: &Path,
+    recent: daystore::Recent<'_>,
+    progress: impl Fn(usize, usize) + Sync + Send,
+) -> Result<(Store, Refreshed)> {
     let mut store = Store::load(path, now_ms());
-    let mut refreshed = daystore::refresh(&mut store, catalog, agents, pricing, &crate::day::temp_folders(), progress)?;
+    let mut refreshed = daystore::refresh_recent_first(&mut store, catalog, agents, pricing, &crate::day::temp_folders(), recent, progress)?;
     let shown = |p: &Path| display_path(&p.to_string_lossy(), None, catalog.home());
     if let Some(e) = &store.unreadable {
         refreshed.warnings.push(format!("warning: the day store {} could not be read ({e}); this run keeps it in memory and does not write it", shown(path)));
@@ -169,6 +182,16 @@ struct Done {
 struct Shared {
     done: AtomicUsize,
     total: AtomicUsize,
+    /// While the store is being filled, the store once the recent logs are read, and the date
+    /// it is up to date for: today's (see `recent_from`).
+    early: Mutex<Option<(Arc<Store>, i64)>>,
+}
+
+/// From when a log was written that the store reads first: 18:00 two days before today, the
+/// start of the logs that Day reads for the day of the latest action. Every request of today is
+/// in a log written since.
+pub fn recent_from(now_ms: i64) -> i64 {
+    crate::day::window(None, now_ms, &rhythm::local_offset).0
 }
 
 /// The calendar and the worker that computes it.
@@ -198,6 +221,10 @@ impl Calendars {
         {
             let shared = shared.clone();
             std::thread::spawn(move || {
+                // A pool of its own, so that the store's read does not wait behind the costing of
+                // every session, which fills the shared pool's queues on start: today's numbers
+                // come from the store.
+                let pool = crate::contain::pool(0, crate::contain::Urgency::Background);
                 while let Ok(mut changes) = rx.recv() {
                     while let Ok(newer) = rx.try_recv() {
                         changes = newer;
@@ -217,8 +244,17 @@ impl Calendars {
                     };
                     // A calendar that panicked fails as one whose store could not be brought up to date.
                     let pricing = watch.current();
-                    let computed = crate::contain::run(|| {
-                        update(&catalog, &select.agents, pricing, &path, progress).map(|(store, r)| (compute(&store, &select, now_ms()), r, store))
+                    // Today's logs first: the store as it is then shows today's numbers while the
+                    // older logs are read.
+                    let mut early = |store: &Store| {
+                        let today = rhythm::date_of(now_ms(), &rhythm::local_offset);
+                        *shared.early.lock().unwrap_or_else(|e| e.into_inner()) = Some((Arc::new(store.clone()), today));
+                        wake();
+                    };
+                    let recent = Some((recent_from(now_ms()), &mut early as &mut (dyn FnMut(&Store) + Send)));
+                    let computed = crate::contain::run_on(pool.as_ref(), || {
+                        update_recent_first(&catalog, &select.agents, pricing, &path, recent, progress)
+                            .map(|(store, r)| (compute(&store, &select, now_ms()), r, store))
                     });
                     let (calendar, gone, store, warnings) = match computed.map_err(anyhow::Error::msg).and_then(|c| c) {
                         Ok((calendar, r, store)) => (Ok(calendar), r.gone, Some(Arc::new(store)), r.warnings),
@@ -273,6 +309,7 @@ impl Calendars {
         let mut arrived = false;
         while let Ok(d) = self.notes.try_recv() {
             arrived = true;
+            *self.shared.early.lock().unwrap_or_else(|e| e.into_inner()) = None;
             if self.pending == Some(d.changes) {
                 self.pending = None;
             }
@@ -340,6 +377,15 @@ impl Calendars {
     /// Whether it is being computed, a first time or again.
     pub fn reading(&self) -> bool {
         self.pending.is_some()
+    }
+
+    /// While the store is being filled a first time, the store once the recent logs were read,
+    /// with the one date it holds the final numbers of: today's. None once the store came.
+    pub fn early(&self) -> Option<(Arc<Store>, i64)> {
+        if self.kept.as_ref().is_some_and(|c| c.store.is_some()) {
+            return None;
+        }
+        self.shared.early.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     /// The logs read into the store of all to read, while it is being computed.
@@ -468,6 +514,42 @@ mod tests {
         assert!(line.starts_with("read no log in 0.3s; ") && line.contains(", 1 gone from disk ("), "{line}");
     }
 
+    #[test]
+    fn the_recent_logs_are_read_first_and_the_store_ends_the_same() {
+        let dir = scratch("recent-first");
+        let logs = dir.join("projects");
+        copy_dir(&fixtures(), &logs);
+        let pricing = Pricing::defaults();
+        let catalog = catalog_at(&logs);
+        let agents = catalog.agents();
+        let all = catalog.discover(&agents);
+        assert!(all.len() >= 2);
+        // Every log but the first was last written in 2026-09; the first is recent.
+        let old = std::time::UNIX_EPOCH + Duration::from_millis(1_788_256_800_000);
+        for f in &all[1..] {
+            std::fs::File::options().append(true).open(f.path()).unwrap().set_modified(old).unwrap();
+        }
+        let catalog = catalog_at(&logs);
+        let recent = catalog.discover(&agents).into_iter().filter(|f| f.modified_ms() > 1_790_000_000_000).count();
+        assert_eq!(recent, 1);
+        let (whole, _) = update(&catalog, &agents, &pricing, &dir.join("one.json"), |_, _| {}).unwrap();
+        let mut early = Vec::new();
+        let mut keep = |s: &Store| early.push(s.entries.clone());
+        let path = dir.join("two.json");
+        let (store, r) = update_recent_first(&catalog, &agents, &pricing, &path, Some((1_790_000_000_000, &mut keep)), |_, _| {}).unwrap();
+        assert_eq!(store.entries, whole.entries, "the same store, in the same order");
+        assert_eq!(r.read.len(), all.len());
+        assert_eq!(early.len(), 1, "the store once the recent log was read");
+        let first = &early[0];
+        assert!(!first.is_empty() && first.len() < whole.entries.len(), "{} of {}", first.len(), whole.entries.len());
+        assert!(first.iter().all(|e| whole.entries.contains(e)));
+        // Up to date, nothing is left to read after the recent logs: no store before the end.
+        let mut calls = 0;
+        let mut count = |_: &Store| calls += 1;
+        update_recent_first(&catalog, &agents, &pricing, &path, Some((1_790_000_000_000, &mut count)), |_, _| {}).unwrap();
+        assert_eq!(calls, 0);
+    }
+
     /// The entry of a deleted log of `agent`, whose session ran in `project`, with one request on
     /// 2026-09-01 at 10:00 UTC.
     fn kept(agent: &str, key: &Path, project: &str) -> daystore::Entry {
@@ -522,7 +604,7 @@ mod tests {
         let loaded = Store::load(&path, 0);
         assert_eq!(loaded.entries.iter().map(|e| (e.project.as_str(), e.folder.as_str())).collect::<Vec<_>>(), placed);
         let select = |project: &str| Query { agents: agents.clone(), project: Some(project.into()), ..Query::default() };
-        let now = 1_800_000_000_000;
+        let now = 1_790_000_000_000;
         let repository = compute(&store, &select(&app), now);
         assert_eq!((repository.active(Metric::Spend).0, repository.total(Metric::Spend)), (1, 2.5), "one day with spend");
         assert_eq!(compute(&store, &select("lease"), now).total(Metric::Spend), 2.5, "the folder's text too");

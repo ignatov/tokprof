@@ -359,6 +359,27 @@ pub fn refresh(
     temp: &[String],
     progress: impl Fn(usize, usize) + Sync + Send,
 ) -> Result<Refreshed> {
+    refresh_recent_first(store, catalog, agents, pricing, temp, None, progress)
+}
+
+/// From when a log counts as recent, in epoch ms, and what gets the store once the recent logs
+/// are read (see `refresh_recent_first`).
+pub type Recent<'a> = Option<(i64, &'a mut (dyn FnMut(&Store) + Send))>;
+
+/// `refresh`, reading first the logs written at or after `recent.0`, so that the store is up to
+/// date for the days of those logs before the older logs are read. When older logs are left to
+/// read, `recent.1` gets the store as it is then, as `refresh` would leave it but for the entries
+/// of the older logs still to read: each day whose requests are all at or after `recent.0` has
+/// its final numbers in it.
+pub fn refresh_recent_first(
+    store: &mut Store,
+    catalog: &Catalog,
+    agents: &[AgentId],
+    pricing: &Pricing,
+    temp: &[String],
+    recent: Recent<'_>,
+    progress: impl Fn(usize, usize) + Sync + Send,
+) -> Result<Refreshed> {
     let fp = fingerprint(pricing);
     let logs = catalog.discover(agents);
     let names: HashSet<&str> = agents.iter().map(AgentId::name).collect();
@@ -382,21 +403,51 @@ pub fn refresh(
     let total = stale.len();
     let done = AtomicUsize::new(0);
     let query = Query { agents: agents.to_vec(), ..Query::default() };
-    let (read, stats) = scan_counted(
-        catalog,
-        &stale,
-        &query,
-        OnUnreadable::Skip,
-        Vec::new,
-        |v: &mut Vec<Entry>, s, f| v.push(entry_of(s, f, pricing, temp, &fp)),
-        |mut a, b| {
-            a.extend(b);
-            a
-        },
-        || progress(done.fetch_add(1, Ordering::Relaxed) + 1, total),
-    )?;
+    let read = |files: &[SessionRef]| {
+        scan_counted(
+            catalog,
+            files,
+            &query,
+            OnUnreadable::Skip,
+            Vec::new,
+            |v: &mut Vec<Entry>, s, f| v.push(entry_of(s, f, pricing, temp, &fp)),
+            |mut a, b| {
+                a.extend(b);
+                a
+            },
+            || progress(done.fetch_add(1, Ordering::Relaxed) + 1, total),
+        )
+    };
+    // The recent logs, then the others, each part largest first as the logs are listed.
+    let (first, rest): (Vec<SessionRef>, Vec<SessionRef>) = match &recent {
+        Some((from, _)) => stale.iter().cloned().partition(|f| f.modified_ms() >= *from),
+        None => (stale.clone(), Vec::new()),
+    };
+    let (mut entries, stats) = read(&first)?;
     out.unreadable = stats.unreadable;
-    out.changed = !read.is_empty();
+    if let Some((_, early)) = recent
+        && !rest.is_empty()
+    {
+        let mut now = store.clone();
+        put(&mut now, &mut by_key.clone(), entries.clone());
+        settle(&mut now, catalog, &names, &live, &mut Refreshed::default());
+        early(&now);
+        let (more, stats) = read(&rest)?;
+        out.unreadable.extend(stats.unreadable);
+        entries.extend(more);
+        // In the order of the logs, as one read gives them, so that the store is the same.
+        let at: HashMap<String, usize> = stale.iter().enumerate().map(|(i, f)| (key_of(f), i)).collect();
+        entries.sort_by_key(|e| at.get(&e.key).copied().unwrap_or(usize::MAX));
+    }
+    out.changed = !entries.is_empty();
+    put(store, &mut by_key, entries);
+    out.read = stale;
+    settle(store, catalog, &names, &live, &mut out);
+    Ok(out)
+}
+
+/// Puts the entries read in place of those of their logs, or adds them.
+fn put(store: &mut Store, by_key: &mut HashMap<String, usize>, read: Vec<Entry>) {
     for e in read {
         match by_key.get(&e.key) {
             Some(&i) => store.entries[i] = e,
@@ -406,10 +457,14 @@ pub fn refresh(
             }
         }
     }
-    out.read = stale;
-    // The entries of the logs not found: moved ones go, once the log at the new key has an entry
-    // of its own; so does one whose log is still on disk but no longer its agent's, such as a log
-    // of an agent that was renamed. The others stay as the only record.
+}
+
+/// The entries of the logs not found, of the agents `names`, where `live` holds the keys of the
+/// logs found: moved ones go, once the log at the new key has an entry of its own; so does one
+/// whose log is still on disk but no longer its agent's, such as a log of an agent that was
+/// renamed. The others stay as the only record, flagged `gone`. Then the projects are placed
+/// again.
+fn settle(store: &mut Store, catalog: &Catalog, names: &HashSet<&str>, live: &HashSet<String>, out: &mut Refreshed) {
     let ids: HashSet<(String, String, String)> =
         store.entries.iter().filter(|e| live.contains(&e.key)).map(|e| (e.agent.clone(), e.session.clone(), e.main.clone())).collect();
     let before = store.entries.len();
@@ -424,7 +479,6 @@ pub fn refresh(
         out.gone += usize::from(e.gone);
     }
     out.changed |= place_again(store, catalog);
-    Ok(out)
 }
 
 /// Places again the project of each entry that names no folder, as the folder of a log of its

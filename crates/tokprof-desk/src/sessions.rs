@@ -16,6 +16,7 @@ use crate::masked::Ink;
 use crate::masked::text;
 use tokprof_browse::browser::{Key, QuickFilters, Sort, now_ms};
 use tokprof_core::calendar::{DaySum, SessionDays};
+use tokprof_core::daystore::Store;
 use tokprof_core::fmt::{human_duration, int, local_time, usd};
 use tokprof_core::rhythm;
 
@@ -346,6 +347,17 @@ pub fn table_has_keys(s: &Desk) -> bool {
 /// The day store's spend by day and session, made once per store and date.
 fn session_days(s: &Desk) -> Option<Arc<SessionDays>> {
     let store = s.calendar.data.get()?.store.clone()?;
+    days_of(s, store)
+}
+
+/// While the store is being filled a first time, its spend by day and session once today's logs
+/// are in it, with today's date, the one day whose numbers are final in it.
+fn early_days(s: &Desk) -> Option<(Arc<SessionDays>, i64)> {
+    let (store, today) = s.calendar.data.early()?;
+    days_of(s, store).map(|d| (d, today))
+}
+
+fn days_of(s: &Desk, store: Arc<Store>) -> Option<Arc<SessionDays>> {
     let now = now_ms();
     let today = rhythm::date_of(now, &rhythm::local_offset);
     let key = Arc::as_ptr(&store) as usize;
@@ -454,6 +466,19 @@ pub fn layout(s: &Desk) -> Layout {
         }
         out.headers.entry(date).or_default().count += 1;
         out.slots.push(Slot::Row(r, day));
+    }
+    // Before the store comes, today's header once today's logs are in it.
+    if store.is_none()
+        && let Some((days, today)) = early_days(s)
+        && days.date_of(now, &rhythm::local_offset) == today
+        && let Some(h) = out.headers.get_mut(&out.today).filter(|_| out.today == today)
+    {
+        let unfiltered = b.quick_filters().is_empty() && b.filter().is_empty() && !s.sessions.narrowed;
+        let keys = (!unfiltered).then(|| b.store_keys());
+        h.spend = Some(match &keys {
+            None => days.total(today),
+            Some(keys) => days.spend(today, |a, m| keys.contains(&(a, m))),
+        });
     }
     if let Some(days) = store {
         let unfiltered = b.quick_filters().is_empty() && b.filter().is_empty() && !s.sessions.narrowed;

@@ -62,7 +62,10 @@ pub struct Memo {
 pub fn day_spend(s: &Desk) -> Option<Result<Arc<DaySpend>, String>> {
     let parts = s.browser.day_parts()?;
     let computed = s.calendar.data.get();
-    let store = match computed.and_then(|c| c.store.clone()) {
+    let date = rhythm::date_of(s.browser.day_noon(), &rhythm::local_offset);
+    // Today's numbers come once today's logs are in the store, before the older logs.
+    let early = s.calendar.data.early().filter(|(_, today)| *today == date).map(|(store, _)| store);
+    let store = match computed.and_then(|c| c.store.clone()).or(early) {
         Some(store) => store,
         None => {
             if let (Some(c), false) = (computed, s.calendar.data.reading())
@@ -75,7 +78,6 @@ pub fn day_spend(s: &Desk) -> Option<Result<Arc<DaySpend>, String>> {
     };
     let now = now_ms();
     let latest = s.browser.day_is_latest();
-    let date = rhythm::date_of(s.browser.day_noon(), &rhythm::local_offset);
     let key = (Arc::as_ptr(&store) as usize, parts.bounds, date, latest.then_some(now / 60_000));
     let mut memo = s.day_spend.borrow_mut();
     if memo.key == Some(key)
