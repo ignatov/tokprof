@@ -50,20 +50,21 @@ pub fn scan<T: Send>(
 /// How many logs, the largest, each start on a worker of their own.
 const AT_ONCE: usize = 64;
 
-/// Reads each of `logs` and joins what the reads give in the order of the logs, with what `rest`
-/// gives last. Each read starts as soon as a worker is free, in the order of the logs. Rayon's
+/// Reads each of `logs` and gives what the reads give, the last log first, with what `rest` gives
+/// before them. Each read starts as soon as a worker is free, in the order of the logs. Rayon's
 /// parallel iterator starts the first logs of a list, which are the largest, on one worker, one
 /// after another, so the second largest log would wait for the largest, and a scan would end
-/// later than its largest logs need.
-fn each_at_once<R: Send>(
-    logs: &[SessionRef],
-    read: &(impl Fn(&SessionRef) -> R + Sync),
-    join: &(impl Fn(R, R) -> R + Sync),
-    rest: impl FnOnce() -> R + Send,
-) -> R {
-    let Some((first, others)) = logs.split_first() else { return rest() };
-    let (a, b) = rayon::join(|| read(first), || each_at_once(others, read, join, rest));
-    join(a, b)
+/// later than its largest logs need. The reads are not joined here: joined as they nest, each log
+/// would take in all that the logs after it gave, which moves that once for every log.
+fn each_at_once<R: Send>(logs: &[SessionRef], read: &(impl Fn(&SessionRef) -> R + Sync), rest: impl FnOnce() -> R + Send) -> Vec<R> {
+    let Some((first, others)) = logs.split_first() else {
+        let mut read = Vec::with_capacity(AT_ONCE + 1);
+        read.push(rest());
+        return read;
+    };
+    let (a, mut after) = rayon::join(|| read(first), || each_at_once(others, read, rest));
+    after.push(a);
+    after
 }
 
 /// `scan`, calling `on_log` after each log is read, whether it was kept or not, so that a screen
@@ -96,7 +97,10 @@ pub fn scan_counted<T: Send>(
     };
     let (largest, others) = files.split_at(files.len().min(AT_ONCE));
     // One log per job: rayon would otherwise hand each worker a run of neighbouring logs.
-    let (value, unreadable) = each_at_once(largest, &read, &join, || others.par_iter().with_max_len(1).map(&read).reduce(|| (init(), Vec::new()), &join));
+    let read_last_first = each_at_once(largest, &read, || others.par_iter().with_max_len(1).map(&read).reduce(|| (init(), Vec::new()), &join));
+    // Joined in the order of the logs, each into what the logs before it gave: a `merge` that
+    // moves its second value into its first, as those of the commands do, moves each once.
+    let (value, unreadable) = read_last_first.into_iter().rev().reduce(&join).unwrap_or_else(|| (init(), Vec::new()));
     if on_unreadable == OnUnreadable::Fail
         && let Some(first) = unreadable.first()
     {
