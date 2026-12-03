@@ -1955,6 +1955,10 @@ pub fn sync_top(s: &mut Desk) {
         s.sessions.top_day = day;
         // At the table's top a session that comes first is on the screen, as the browser keeps it.
         s.sessions.top_session = (slot > 0).then(|| s.browser.session(top).to_string());
+    } else if s.browser.is_empty() {
+        // An empty list has no first row: a list that comes later shows from its first row.
+        s.sessions.top_session = None;
+        s.sessions.top_day = None;
     }
 }
 

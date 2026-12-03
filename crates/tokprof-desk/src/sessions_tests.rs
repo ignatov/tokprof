@@ -1294,3 +1294,22 @@ fn the_top_row_is_read_from_the_rows_the_list_still_has_after_a_filter_shrank_it
     settle(&mut rt);
     assert_eq!(order(&rt), vec!["id0".to_string()]);
 }
+
+#[test]
+fn a_list_that_went_empty_forgets_the_row_it_was_scrolled_to() {
+    let mut rt = scrolled_to_id5();
+    rt.update(|s, _| s.browser.set_filter("no such session"));
+    settle(&mut rt);
+    assert!(rt.state.browser.is_empty());
+    // The filter is cleared as a new session comes: the list shows again from its top, not from
+    // the row it was scrolled to before it went empty.
+    rt.update(|s, _| {
+        s.browser.clear_filter();
+        s.browser.apply_change(Change::Session(Box::new(srow(20, "claude", "~/src/new", today_at(1)))));
+    });
+    settle(&mut rt);
+    assert_eq!(rt.state.browser.session(0), "id20");
+    let slot = (rt.state.sessions.offset.get() / sessions::ROW) as usize;
+    let first = sessions::row_at(&rt.state, slot).map(|(r, _)| rt.state.browser.session(r).to_string());
+    assert_eq!(first.as_deref(), Some("id20"), "the list's first row is first on the screen");
+}
