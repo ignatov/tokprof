@@ -151,6 +151,9 @@ pub struct State {
     /// The day of the first row on the screen, as the last poll found the table: a session of
     /// many days has a row under each of them.
     pub top_day: Option<i64>,
+    /// The session of the first row on the screen while the table is scrolled down from its top:
+    /// a session that comes above it moves the screen with that row, also the first session's.
+    pub top_session: Option<String>,
     /// The rows of the table, as the view last laid them out.
     pub layout: RefCell<Layout>,
     /// The day store's spend by day and session, with the store and the date it was made for.
@@ -1948,6 +1951,8 @@ pub fn sync_top(s: &mut Desk) {
     if let Some((top, day)) = top {
         s.browser.set_top(top);
         s.sessions.top_day = day;
+        // At the table's top a session that comes first is on the screen, as the browser keeps it.
+        s.sessions.top_session = (slot > 0).then(|| s.browser.session(top).to_string());
     }
 }
 
@@ -1958,7 +1963,7 @@ pub fn restore(s: &Desk, tx: &mut Tx) {
     relayout(s);
     let layout = s.sessions.layout.borrow();
     let into = s.sessions.offset.get().rem_euclid(ROW);
-    let top = s.browser.top();
+    let top = s.sessions.top_session.as_deref().and_then(|id| s.browser.row_of(id)).unwrap_or(s.browser.top());
     let on_day = layout.slots.iter().position(|x| *x == Slot::Row(top, s.sessions.top_day));
     let Some(mut slot) = on_day.or_else(|| layout.slots.iter().position(|x| matches!(x, Slot::Row(r, _) if *r == top))) else { return };
     if s.sessions.separator_on_top && slot > 0 && matches!(layout.slots.get(slot - 1), Some(Slot::Day(_) | Slot::Label(_))) {

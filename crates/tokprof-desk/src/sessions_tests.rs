@@ -1234,3 +1234,32 @@ fn a_new_session_and_the_first_request_of_a_new_day_show_their_numbers_before_th
     assert_eq!(header(&rt, 0), "3 sessions · $20.00 spent");
     assert_eq!((text_of(&rt, "foot-cost"), text_of(&rt, "foot-avoidable"), text_of(&rt, "foot-cold")), ("$70.00".into(), "$6.50".into(), "3".into()));
 }
+
+#[test]
+fn a_new_session_above_the_first_one_leaves_the_table_on_its_earlier_day_scrolled_to() {
+    // id0 is the newest session and first in the list; the user scrolled to its row of three days
+    // ago, and a new session starts, which goes first.
+    let t = today();
+    let three = format!("id0@{}", t - 3);
+    let mut desk = many_days_desk();
+    for i in 3..15 {
+        desk.browser.apply_change(Change::Session(Box::new(srow(i, "codex", "~/src/tool", day_at(i as i64, 10)))));
+    }
+    let mut rt = in_sessions(desk, (1400.0, 400.0));
+    assert_eq!(rt.state.browser.session(0), "id0");
+    let slot = rt.state.sessions.layout.borrow().slots.iter().position(|x| *x == Slot::Row(0, Some(t - 3))).unwrap();
+    let (x, y) = rt.find("id1").unwrap();
+    rt.wheel(x, y, -(slot as f32 * sessions::ROW));
+    settle(&mut rt);
+    click(&mut rt, &three);
+    settle(&mut rt);
+    let offset = rt.state.sessions.offset.get();
+    assert_eq!(offset, slot as f32 * sessions::ROW, "the table scrolled to the earlier day");
+    let before = rt.presented(&three).unwrap().0;
+    rt.update(|s, _| s.browser.apply_change(Change::Session(Box::new(srow(20, "claude", "~/src/new", today_at(1))))));
+    settle(&mut rt);
+    assert_eq!(rt.state.browser.session(0), "id20", "the new session goes first");
+    assert_eq!(rt.state.sessions.offset.get(), offset + sessions::ROW, "the rows on the screen move with the row that came above");
+    assert_eq!(rt.presented(&three).map(|p| p.0), Some(before), "the row picked stays where it was");
+    assert_eq!((rt.state.current(), rt.state.sessions.day), (Some(1), Some(t - 3)), "and stays selected");
+}
