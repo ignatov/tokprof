@@ -51,3 +51,6 @@ zstd = "0.14"
 
 [profile.release]
 debug = "line-tables-only"
+# Inlines across crates, as from tokprof-logio and the sources into the analysis. One codegen
+# unit took no fewer instructions and twice the time to build.
+lto = "thin"
