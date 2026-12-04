@@ -77,6 +77,8 @@ enum Node<'a> {
     Array(&'a [Json<'a>]),
     /// The fields, sorted by key, each key once.
     Object(&'a [(&'a str, Json<'a>)]),
+    /// The fields in source order (may contain duplicate keys; the last wins).
+    UnsortedObject(&'a [(&'a str, Json<'a>)]),
 }
 
 struct Lazy<'a> {
@@ -109,7 +111,7 @@ impl<'a> Json<'a> {
     }
 
     pub fn is_object(&self) -> bool {
-        matches!(self.0, Node::Object(_))
+        matches!(self.0, Node::Object(_) | Node::UnsortedObject(_))
     }
 
     pub fn as_bool(&self) -> Option<bool> {
@@ -152,6 +154,20 @@ impl<'a> Json<'a> {
         }
     }
 
+    /// The raw JSON string between quotes, without decoding escapes.
+    pub fn raw_str(&self) -> Option<&'a str> {
+        match self.0 {
+            Node::Plain(s) | Node::Text(s) => Some(s),
+            Node::Lazy(l) => Some(l.raw),
+            _ => None,
+        }
+    }
+
+    /// Whether this value is a string with JSON escapes not yet decoded.
+    pub fn is_escaped(&self) -> bool {
+        matches!(self.0, Node::Lazy(_))
+    }
+
     /// The length of the decoded string in bytes, without decoding it.
     pub fn str_len(&self) -> Option<usize> {
         match self.0 {
@@ -168,10 +184,10 @@ impl<'a> Json<'a> {
         }
     }
 
-    /// The fields of an object, sorted by key.
+    /// The fields of an object, sorted by key when parsed with [`parse`].
     pub fn as_object(&self) -> Option<&'a [(&'a str, Json<'a>)]> {
         match self.0 {
-            Node::Object(fields) => Some(fields),
+            Node::Object(fields) | Node::UnsortedObject(fields) => Some(fields),
             _ => None,
         }
     }
@@ -180,6 +196,7 @@ impl<'a> Json<'a> {
     pub fn get(&self, key: &str) -> Option<Json<'a>> {
         match self.0 {
             Node::Object(fields) => fields.iter().find(|(k, _)| *k == key).map(|(_, v)| *v),
+            Node::UnsortedObject(fields) => fields.iter().rev().find(|(k, _)| *k == key).map(|(_, v)| *v),
             _ => None,
         }
     }
@@ -194,7 +211,7 @@ impl<'a> Json<'a> {
             Node::F(n) => Value::from(n),
             Node::Plain(_) | Node::Text(_) | Node::Lazy(_) => Value::String(self.as_str().unwrap_or_default().to_string()),
             Node::Array(items) => Value::Array(items.iter().map(Json::to_value).collect()),
-            Node::Object(fields) => Value::Object(fields.iter().map(|(k, v)| (k.to_string(), v.to_value())).collect()),
+            Node::Object(fields) | Node::UnsortedObject(fields) => Value::Object(fields.iter().map(|(k, v)| (k.to_string(), v.to_value())).collect()),
         }
     }
 }
@@ -217,15 +234,143 @@ pub fn u64_at(v: Json<'_>, key: &str) -> u64 {
 pub fn ts_ms(v: Option<Json<'_>>) -> Option<i64> {
     let v = v?;
     match v.as_str() {
-        Some(s) => chrono::DateTime::parse_from_rfc3339(s).ok().map(|t| t.timestamp_millis()),
+        Some(s) => parse_rfc3339_ms(s),
         None => v.as_i64().map(|t| if t < 100_000_000_000 { t * 1000 } else { t }),
     }
 }
 
+/// Fast RFC 3339 timestamp parser to epoch ms, handling the common `YYYY-MM-DDTHH:MM:SS(.fff)Z`
+/// UTC form without allocating or scanning format tables, falling back to `chrono` for offsets
+/// and other valid RFC 3339 forms.
+pub fn parse_rfc3339_ms(s: &str) -> Option<i64> {
+    if let Some(ms) = parse_utc_rfc3339_fast(s.as_bytes()) {
+        return Some(ms);
+    }
+    chrono::DateTime::parse_from_rfc3339(s).ok().map(|t| t.timestamp_millis())
+}
+
+#[inline]
+fn parse_utc_rfc3339_fast(b: &[u8]) -> Option<i64> {
+    // Must end in 'Z' and be at least "YYYY-MM-DDTHH:MM:SSZ" (20 bytes).
+    if b.len() < 20 || *b.last()? != b'Z' || b[4] != b'-' || b[7] != b'-' || b[10] != b'T' || b[13] != b':' || b[16] != b':' {
+        return None;
+    }
+    let d2 = |i: usize| -> Option<u32> {
+        let a = b[i].wrapping_sub(b'0');
+        let c = b[i + 1].wrapping_sub(b'0');
+        (a < 10 && c < 10).then(|| u32::from(a) * 10 + u32::from(c))
+    };
+    let year = (d2(0)? * 100 + d2(2)?) as i64;
+    let month = d2(5)?;
+    let day = d2(8)?;
+    let hour = d2(11)?;
+    let min = d2(14)?;
+    let sec = d2(17)?;
+    if !(1..=12).contains(&month) || day == 0 || hour > 23 || min > 59 || sec > 59 {
+        return None;
+    }
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let max_day = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => return None,
+    };
+    if day > max_day {
+        return None;
+    }
+    let frac = &b[19..b.len() - 1];
+    let ms = if frac.is_empty() {
+        0i64
+    } else if frac[0] == b'.' && frac.len() >= 2 && frac.len() <= 10 {
+        let digits = &frac[1..];
+        let mut val = 0u64;
+        for &c in digits {
+            let d = c.wrapping_sub(b'0');
+            if d >= 10 {
+                return None;
+            }
+            val = val * 10 + u64::from(d);
+        }
+        match digits.len() {
+            1 => (val * 100) as i64,
+            2 => (val * 10) as i64,
+            3 => val as i64,
+            n => (val / 10u64.pow((n - 3) as u32)) as i64,
+        }
+    } else {
+        return None;
+    };
+    // Howard Hinnant's civil-from-days inverse: days since 1970-01-01.
+    let y = year - i64::from(month <= 2);
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let mp = i64::from(month) + if month > 2 { -3 } else { 9 };
+    let doy = (153 * mp + 2) / 5 + i64::from(day) - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    let secs = days * 86_400 + i64::from(hour) * 3600 + i64::from(min) * 60 + i64::from(sec);
+    Some(secs * 1000 + ms)
+}
+
 /// The value of a line's JSON text, in the arena; `None` where `serde_json` fails on the text.
 pub fn parse<'a>(arena: &'a Arena, text: &'a str) -> Option<Json<'a>> {
+    parse_mode(arena, text, true)
+}
+
+/// Like [`parse`], but keeps object fields in source order without sorting or deduplicating keys.
+/// Faster when canonical serialization or sorted `as_object()` order is not needed; `get()` still
+/// returns the last occurrence of duplicate keys, and `canonical_*` still sorts when called.
+pub fn parse_unsorted<'a>(arena: &'a Arena, text: &'a str) -> Option<Json<'a>> {
+    parse_mode(arena, text, false)
+}
+
+/// Like [`parse`], but reads raw bytes directly, validating UTF-8 lazily per string (with
+/// zero-cost ASCII detection inside the SIMD string scan) and replacing invalid UTF-8 bytes inside
+/// strings identically to [`crate::for_each_line`].
+pub fn parse_bytes<'a>(arena: &'a Arena, src: &'a [u8]) -> Option<Json<'a>> {
+    parse_bytes_mode(arena, src, true)
+}
+
+/// Like [`parse_bytes`], keeping object fields in source order without sorting keys.
+pub fn parse_unsorted_bytes<'a>(arena: &'a Arena, src: &'a [u8]) -> Option<Json<'a>> {
+    parse_bytes_mode(arena, src, false)
+}
+
+fn parse_bytes_mode<'a>(arena: &'a Arena, src: &'a [u8], sort_keys: bool) -> Option<Json<'a>> {
     let bump = &arena.0;
-    let mut reader = Reader { text, src: text.as_bytes(), at: 0, arena: bump, depth: 0, values: BumpVec::new_in(bump), fields: BumpVec::new_in(bump) };
+    let mut reader = Reader { src, at: 0, arena: bump, depth: 0, sort_keys, trusted_utf8: false, values: BumpVec::new_in(bump), fields: BumpVec::new_in(bump) };
+    match reader.document() {
+        Some(v) => Some(v),
+        None => {
+            let text = crate::from_utf8_or_lossy(src);
+            serde_json::from_str::<Value>(&text).ok().map(|v| from_value(bump, &v))
+        }
+    }
+}
+
+/// Parses a single JSON value starting at byte offset `at` from raw bytes (no leading whitespace
+/// expected) into `arena`, returning the value and the byte offset immediately after it.
+pub fn parse_value_bytes_at<'a>(arena: &'a Arena, src: &'a [u8], at: usize, sort_keys: bool) -> Option<(Json<'a>, usize)> {
+    let bump = &arena.0;
+    let mut reader = Reader { src, at, arena: bump, depth: 0, sort_keys, trusted_utf8: false, values: BumpVec::new_in(bump), fields: BumpVec::new_in(bump) };
+    let v = reader.value()?;
+    Some((v, reader.at))
+}
+
+fn parse_mode<'a>(arena: &'a Arena, text: &'a str, sort_keys: bool) -> Option<Json<'a>> {
+    let bump = &arena.0;
+    let mut reader = Reader {
+        src: text.as_bytes(),
+        at: 0,
+        arena: bump,
+        depth: 0,
+        sort_keys,
+        trusted_utf8: true,
+        values: BumpVec::new_in(bump),
+        fields: BumpVec::new_in(bump),
+    };
     match reader.document() {
         Some(v) => Some(v),
         // `serde_json` has the last word on a text this reader refuses, so that a rule this reader
@@ -266,11 +411,13 @@ enum Scanned<'a> {
 }
 
 struct Reader<'a> {
-    text: &'a str,
     src: &'a [u8],
     at: usize,
     arena: &'a Bump,
     depth: u8,
+    sort_keys: bool,
+    /// True when `src` came from a valid `&str`, so slices need no UTF-8 check.
+    trusted_utf8: bool,
     /// The items of the arrays being read, innermost last.
     values: BumpVec<'a, Json<'a>>,
     /// The fields of the objects being read, innermost last.
@@ -339,8 +486,9 @@ impl<'a> Reader<'a> {
                 (true, n) => Node::I(-(n as i64)),
             }));
         }
-        // Any other number is read as `serde_json` reads it.
-        let n: serde_json::Number = serde_json::from_str(&self.text[start..self.at]).ok()?;
+        // Any other number is read as `serde_json` reads it; every byte in `token` is ASCII.
+        let tok_str = unsafe { std::str::from_utf8_unchecked(token) };
+        let n: serde_json::Number = serde_json::from_str(tok_str).ok()?;
         number(&n).map(Json)
     }
 
@@ -416,32 +564,38 @@ impl<'a> Reader<'a> {
         self.depth -= 1;
         let fields = &mut self.fields[base..];
         let mut len = fields.len();
-        if !fields.windows(2).all(|w| key_cmp(w[0].0, w[1].0).is_lt()) {
-            // The sort keeps equal keys in the line's order, and the last one stays.
-            if fields.len() <= 24 {
-                for i in 1..fields.len() {
-                    let field = fields[i];
-                    let mut at = i;
-                    while at > 0 && key_cmp(field.0, fields[at - 1].0).is_lt() {
-                        fields[at] = fields[at - 1];
-                        at -= 1;
+        if self.sort_keys {
+            if !fields.windows(2).all(|w| key_cmp(w[0].0, w[1].0).is_lt()) {
+                // The sort keeps equal keys in the line's order, and the last one stays.
+                if fields.len() <= 24 {
+                    for i in 1..fields.len() {
+                        let field = fields[i];
+                        let mut at = i;
+                        while at > 0 && key_cmp(field.0, fields[at - 1].0).is_lt() {
+                            fields[at] = fields[at - 1];
+                            at -= 1;
+                        }
+                        fields[at] = field;
                     }
-                    fields[at] = field;
+                } else {
+                    fields.sort_by(|a, b| key_cmp(a.0, b.0));
                 }
-            } else {
-                fields.sort_by(|a, b| key_cmp(a.0, b.0));
-            }
-            len = 0;
-            for i in 0..fields.len() {
-                if i + 1 == fields.len() || fields[i].0 != fields[i + 1].0 {
-                    fields[len] = fields[i];
-                    len += 1;
+                len = 0;
+                for i in 0..fields.len() {
+                    if i + 1 == fields.len() || fields[i].0 != fields[i + 1].0 {
+                        fields[len] = fields[i];
+                        len += 1;
+                    }
                 }
             }
+            let object = self.arena.alloc_slice_copy(&self.fields[base..base + len]);
+            self.fields.truncate(base);
+            Some(Json(Node::Object(object)))
+        } else {
+            let object = self.arena.alloc_slice_copy(&self.fields[base..base + len]);
+            self.fields.truncate(base);
+            Some(Json(Node::UnsortedObject(object)))
         }
-        let object = self.arena.alloc_slice_copy(&self.fields[base..base + len]);
-        self.fields.truncate(base);
-        Some(Json(Node::Object(object)))
     }
 
     /// Reads a string to its closing quote; the opening one is passed. It checks what `serde_json`
@@ -449,74 +603,642 @@ impl<'a> Reader<'a> {
     fn string(&mut self) -> Option<Scanned<'a>> {
         let src = self.src;
         let start = self.at;
-        let mut at = start;
-        let (mut shrink, mut canonical, mut escaped) = (0, true, false);
-        loop {
-            at += string_stop(&src[at..])?;
-            if src[at] == b'"' {
-                break;
+        let (end, shrink, canonical, escaped, ascii) = scan_string_inner(src, start, self.trusted_utf8)?;
+        self.at = end;
+        let raw_bytes = &src[start..end - 1];
+        let raw: &'a str = if self.trusted_utf8 || ascii {
+            // SAFETY: either `src` came from a valid `&str` and `start`/`end - 1` sit on ASCII `"`
+            // boundaries, or every byte in `raw_bytes` was verified < 0x80 during the scan.
+            unsafe { std::str::from_utf8_unchecked(raw_bytes) }
+        } else {
+            match simdutf8::basic::from_utf8(raw_bytes) {
+                Ok(s) => s,
+                Err(_) => self.arena.alloc_str(&String::from_utf8_lossy(raw_bytes)),
             }
-            escaped = true;
-            match *src.get(at + 1)? {
-                b'"' | b'\\' | b'b' | b'f' | b'n' | b'r' | b't' => {
-                    shrink += 1;
-                    at += 2;
-                }
-                b'/' => {
-                    (shrink, canonical) = (shrink + 1, false);
-                    at += 2;
-                }
-                b'u' => {
-                    let (n, lower) = hex4(src, at + 2)?;
-                    match n {
-                        0xDC00..=0xDFFF => return None,
-                        0xD800..=0xDBFF => {
-                            if src.get(at + 6) != Some(&b'\\') || src.get(at + 7) != Some(&b'u') {
-                                return None;
-                            }
-                            let (low, _) = hex4(src, at + 8)?;
-                            if !(0xDC00..=0xDFFF).contains(&low) {
-                                return None;
-                            }
-                            (shrink, canonical) = (shrink + 12 - 4, false);
-                            at += 12;
-                        }
-                        _ => {
-                            let width = if n < 0x80 {
-                                1
-                            } else if n < 0x800 {
-                                2
-                            } else {
-                                3
-                            };
-                            shrink += 6 - width;
-                            // The canonical form writes only the control characters without a
-                            // short escape this way, with lowercase digits.
-                            canonical &= lower && n < 0x20 && !matches!(n, 8 | 9 | 10 | 12 | 13);
-                            at += 6;
-                        }
-                    }
-                }
-                _ => return None,
-            }
-        }
-        self.at = at + 1;
-        let raw = &self.text[start..at];
+        };
         Some(if escaped { Scanned::Escaped { raw, len: raw.len() - shrink, canonical } } else { Scanned::Plain(raw) })
     }
 }
 
+/// Fused string scanner returning `(end_after_quote, shrink, canonical, escaped, is_ascii)`.
+/// Keeps NEON constants in registers across `\n`/`\"`/etc. escapes instead of calling out per
+/// escape on multi-line JSON text.
+#[inline]
+fn scan_string_inner(src: &[u8], start: usize, trusted_utf8: bool) -> Option<(usize, usize, bool, bool, bool)> {
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    {
+        unsafe { scan_string_inner_neon(src, start, trusted_utf8) }
+    }
+    #[cfg(not(all(target_arch = "aarch64", target_feature = "neon")))]
+    {
+        scan_string_inner_generic(src, start, trusted_utf8)
+    }
+}
+
+#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+#[target_feature(enable = "neon")]
+#[inline]
+unsafe fn scan_string_inner_neon(src: &[u8], start: usize, trusted_utf8: bool) -> Option<(usize, usize, bool, bool, bool)> {
+    use std::arch::aarch64::*;
+    let len = src.len();
+    let ptr = src.as_ptr();
+    let vq = vdupq_n_u8(b'"');
+    let vbs = vdupq_n_u8(b'\\');
+    let vsp = vdupq_n_u8(0x20);
+    let mut hi = vdupq_n_u8(0);
+    let mut at = start;
+    let (mut shrink, mut canonical, mut escaped, mut ascii) = (0usize, true, false, true);
+
+    loop {
+        // Fast inline 16-byte probe (catches keys and short escape-separated lines in 1 vector).
+        if at + 16 <= len {
+            let v = unsafe { vld1q_u8(ptr.add(at)) };
+            let m = vorrq_u8(vorrq_u8(vceqq_u8(v, vq), vceqq_u8(v, vbs)), vcltq_u8(v, vsp));
+            if vmaxvq_u8(m) != 0 {
+                let off = unsafe { neon_first_match(m) };
+                let pos = at + off;
+                let b = unsafe { *ptr.add(pos) };
+                if b < 0x20 {
+                    return None;
+                }
+                if !trusted_utf8 && ascii && vmaxvq_u8(v) >= 0x80 {
+                    ascii = src[at..pos].iter().all(|&c| c < 0x80);
+                }
+                at = pos;
+            } else {
+                if !trusted_utf8 {
+                    hi = vorrq_u8(hi, v);
+                }
+                at += 16;
+                // 64-byte unrolled loop for long unescaped runs (base64, long prose/code lines).
+                let mut hit = false;
+                while at + 64 <= len {
+                    let (v0, v1, v2, v3) =
+                        unsafe { (vld1q_u8(ptr.add(at)), vld1q_u8(ptr.add(at + 16)), vld1q_u8(ptr.add(at + 32)), vld1q_u8(ptr.add(at + 48))) };
+                    let m0 = vorrq_u8(vorrq_u8(vceqq_u8(v0, vq), vceqq_u8(v0, vbs)), vcltq_u8(v0, vsp));
+                    let m1 = vorrq_u8(vorrq_u8(vceqq_u8(v1, vq), vceqq_u8(v1, vbs)), vcltq_u8(v1, vsp));
+                    let m2 = vorrq_u8(vorrq_u8(vceqq_u8(v2, vq), vceqq_u8(v2, vbs)), vcltq_u8(v2, vsp));
+                    let m3 = vorrq_u8(vorrq_u8(vceqq_u8(v3, vq), vceqq_u8(v3, vbs)), vcltq_u8(v3, vsp));
+                    if vmaxvq_u8(vorrq_u8(vorrq_u8(m0, m1), vorrq_u8(m2, m3))) != 0 {
+                        let off = if vmaxvq_u8(m0) != 0 {
+                            unsafe { neon_first_match(m0) }
+                        } else if vmaxvq_u8(m1) != 0 {
+                            if !trusted_utf8 {
+                                hi = vorrq_u8(hi, v0);
+                            }
+                            16 + unsafe { neon_first_match(m1) }
+                        } else if vmaxvq_u8(m2) != 0 {
+                            if !trusted_utf8 {
+                                hi = vorrq_u8(hi, vorrq_u8(v0, v1));
+                            }
+                            32 + unsafe { neon_first_match(m2) }
+                        } else {
+                            if !trusted_utf8 {
+                                hi = vorrq_u8(hi, vorrq_u8(vorrq_u8(v0, v1), v2));
+                            }
+                            48 + unsafe { neon_first_match(m3) }
+                        };
+                        let pos = at + off;
+                        if unsafe { *ptr.add(pos) } < 0x20 {
+                            return None;
+                        }
+                        if !trusted_utf8 && ascii {
+                            let tail_start = at + (off & !15);
+                            ascii = src[tail_start..pos].iter().all(|&c| c < 0x80);
+                        }
+                        at = pos;
+                        hit = true;
+                        break;
+                    }
+                    if !trusted_utf8 {
+                        hi = vorrq_u8(hi, vorrq_u8(vorrq_u8(v0, v1), vorrq_u8(v2, v3)));
+                    }
+                    at += 64;
+                }
+                if !hit {
+                    while at + 16 <= len {
+                        let v = unsafe { vld1q_u8(ptr.add(at)) };
+                        let m = vorrq_u8(vorrq_u8(vceqq_u8(v, vq), vceqq_u8(v, vbs)), vcltq_u8(v, vsp));
+                        if vmaxvq_u8(m) != 0 {
+                            let off = unsafe { neon_first_match(m) };
+                            let pos = at + off;
+                            if unsafe { *ptr.add(pos) } < 0x20 {
+                                return None;
+                            }
+                            if !trusted_utf8 && ascii && vmaxvq_u8(v) >= 0x80 {
+                                ascii = src[at..pos].iter().all(|&c| c < 0x80);
+                            }
+                            at = pos;
+                            hit = true;
+                            break;
+                        }
+                        if !trusted_utf8 {
+                            hi = vorrq_u8(hi, v);
+                        }
+                        at += 16;
+                    }
+                }
+                if !hit {
+                    let (step, tail_ascii) = if trusted_utf8 { (string_stop_swar(&src[at..])?, true) } else { string_stop_swar_ascii(&src[at..])? };
+                    ascii &= tail_ascii;
+                    at += step;
+                }
+            }
+        } else {
+            let (step, tail_ascii) = if trusted_utf8 { (string_stop_swar(&src[at..])?, true) } else { string_stop_swar_ascii(&src[at..])? };
+            ascii &= tail_ascii;
+            at += step;
+        }
+
+        if src[at] == b'"' {
+            if !trusted_utf8 {
+                ascii &= vmaxvq_u8(hi) < 0x80;
+            }
+            return Some((at + 1, shrink, canonical, escaped, ascii));
+        }
+        escaped = true;
+        match *src.get(at + 1)? {
+            b'"' | b'\\' | b'b' | b'f' | b'n' | b'r' | b't' => {
+                shrink += 1;
+                at += 2;
+            }
+            b'/' => {
+                (shrink, canonical) = (shrink + 1, false);
+                at += 2;
+            }
+            b'u' => {
+                let (n, lower) = hex4(src, at + 2)?;
+                match n {
+                    0xDC00..=0xDFFF => return None,
+                    0xD800..=0xDBFF => {
+                        if src.get(at + 6) != Some(&b'\\') || src.get(at + 7) != Some(&b'u') {
+                            return None;
+                        }
+                        let (low, _) = hex4(src, at + 8)?;
+                        if !(0xDC00..=0xDFFF).contains(&low) {
+                            return None;
+                        }
+                        (shrink, canonical) = (shrink + 12 - 4, false);
+                        at += 12;
+                    }
+                    _ => {
+                        let width = if n < 0x80 {
+                            1
+                        } else if n < 0x800 {
+                            2
+                        } else {
+                            3
+                        };
+                        shrink += 6 - width;
+                        canonical &= lower && n < 0x20 && !matches!(n, 8 | 9 | 10 | 12 | 13);
+                        at += 6;
+                    }
+                }
+            }
+            _ => return None,
+        }
+    }
+}
+
+#[cfg(not(all(target_arch = "aarch64", target_feature = "neon")))]
+#[inline]
+fn scan_string_inner_generic(src: &[u8], start: usize, trusted_utf8: bool) -> Option<(usize, usize, bool, bool, bool)> {
+    let mut at = start;
+    let (mut shrink, mut canonical, mut escaped, mut ascii) = (0usize, true, false, true);
+    loop {
+        let (step, run_ascii) = if trusted_utf8 { (string_stop(&src[at..])?, true) } else { string_stop_ascii(&src[at..])? };
+        ascii &= run_ascii;
+        at += step;
+        if src[at] == b'"' {
+            return Some((at + 1, shrink, canonical, escaped, ascii));
+        }
+        escaped = true;
+        match *src.get(at + 1)? {
+            b'"' | b'\\' | b'b' | b'f' | b'n' | b'r' | b't' => {
+                shrink += 1;
+                at += 2;
+            }
+            b'/' => {
+                (shrink, canonical) = (shrink + 1, false);
+                at += 2;
+            }
+            b'u' => {
+                let (n, lower) = hex4(src, at + 2)?;
+                match n {
+                    0xDC00..=0xDFFF => return None,
+                    0xD800..=0xDBFF => {
+                        if src.get(at + 6) != Some(&b'\\') || src.get(at + 7) != Some(&b'u') {
+                            return None;
+                        }
+                        let (low, _) = hex4(src, at + 8)?;
+                        if !(0xDC00..=0xDFFF).contains(&low) {
+                            return None;
+                        }
+                        (shrink, canonical) = (shrink + 12 - 4, false);
+                        at += 12;
+                    }
+                    _ => {
+                        let width = if n < 0x80 {
+                            1
+                        } else if n < 0x800 {
+                            2
+                        } else {
+                            3
+                        };
+                        shrink += 6 - width;
+                        canonical &= lower && n < 0x20 && !matches!(n, 8 | 9 | 10 | 12 | 13);
+                        at += 6;
+                    }
+                }
+            }
+            _ => return None,
+        }
+    }
+}
+
+/// Like [`string_stop`], and also reports whether every scanned byte before the stop is ASCII
+/// (`< 0x80`), at virtually zero extra cost in the SIMD pass.
+///
+/// Checks the first 16 bytes inline (catching ~95% of JSON keys and short strings in ~6
+/// instructions) before entering the 64-byte unrolled loop for long strings.
+#[inline(always)]
+pub fn string_stop_ascii(rest: &[u8]) -> Option<(usize, bool)> {
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    {
+        if rest.len() >= 16 {
+            use std::arch::aarch64::*;
+            let ptr = rest.as_ptr();
+            // SAFETY: `rest.len() >= 16`, NEON is guaranteed by `target_feature = "neon"`.
+            unsafe {
+                let v = vld1q_u8(ptr);
+                let vq = vdupq_n_u8(b'"');
+                let vbs = vdupq_n_u8(b'\\');
+                let vsp = vdupq_n_u8(0x20);
+                let m = vorrq_u8(vorrq_u8(vceqq_u8(v, vq), vceqq_u8(v, vbs)), vcltq_u8(v, vsp));
+                if vmaxvq_u8(m) != 0 {
+                    let pos = neon_first_match(m);
+                    if *ptr.add(pos) < 0x20 {
+                        return None;
+                    }
+                    let is_ascii = vmaxvq_u8(v) < 0x80 || rest[..pos].iter().all(|&b| b < 0x80);
+                    return Some((pos, is_ascii));
+                }
+                return string_stop_neon_ascii_long(rest, v);
+            }
+        }
+    }
+    #[cfg(all(target_arch = "aarch64", not(target_feature = "neon")))]
+    {
+        if rest.len() >= 16 {
+            return unsafe { string_stop_neon_ascii(rest) };
+        }
+    }
+    #[cfg(target_arch = "x86_64")]
+    {
+        if rest.len() >= 16 {
+            return unsafe { string_stop_sse2_ascii(rest) };
+        }
+    }
+    string_stop_swar_ascii(rest)
+}
+
+#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+#[target_feature(enable = "neon")]
+#[inline(never)]
+unsafe fn string_stop_neon_ascii_long(rest: &[u8], first16: std::arch::aarch64::uint8x16_t) -> Option<(usize, bool)> {
+    use std::arch::aarch64::*;
+    let len = rest.len();
+    let ptr = rest.as_ptr();
+    let vq = vdupq_n_u8(b'"');
+    let vbs = vdupq_n_u8(b'\\');
+    let vsp = vdupq_n_u8(0x20);
+    let mut hi = first16;
+    let mut at = 16;
+
+    while at + 64 <= len {
+        let (v0, v1, v2, v3) = unsafe { (vld1q_u8(ptr.add(at)), vld1q_u8(ptr.add(at + 16)), vld1q_u8(ptr.add(at + 32)), vld1q_u8(ptr.add(at + 48))) };
+
+        let m0 = vorrq_u8(vorrq_u8(vceqq_u8(v0, vq), vceqq_u8(v0, vbs)), vcltq_u8(v0, vsp));
+        let m1 = vorrq_u8(vorrq_u8(vceqq_u8(v1, vq), vceqq_u8(v1, vbs)), vcltq_u8(v1, vsp));
+        let m2 = vorrq_u8(vorrq_u8(vceqq_u8(v2, vq), vceqq_u8(v2, vbs)), vcltq_u8(v2, vsp));
+        let m3 = vorrq_u8(vorrq_u8(vceqq_u8(v3, vq), vceqq_u8(v3, vbs)), vcltq_u8(v3, vsp));
+
+        let m01 = vorrq_u8(m0, m1);
+        let m23 = vorrq_u8(m2, m3);
+        if vmaxvq_u8(vorrq_u8(m01, m23)) != 0 {
+            let off = if vmaxvq_u8(m0) != 0 {
+                unsafe { neon_first_match(m0) }
+            } else if vmaxvq_u8(m1) != 0 {
+                hi = vorrq_u8(hi, v0);
+                16 + unsafe { neon_first_match(m1) }
+            } else if vmaxvq_u8(m2) != 0 {
+                hi = vorrq_u8(hi, vorrq_u8(v0, v1));
+                32 + unsafe { neon_first_match(m2) }
+            } else {
+                hi = vorrq_u8(hi, vorrq_u8(vorrq_u8(v0, v1), v2));
+                48 + unsafe { neon_first_match(m3) }
+            };
+            let pos = at + off;
+            if unsafe { *ptr.add(pos) } < 0x20 {
+                return None;
+            }
+            let mut is_ascii = vmaxvq_u8(hi) < 0x80;
+            if is_ascii {
+                let tail_start = at + (off & !15);
+                is_ascii = rest[tail_start..pos].iter().all(|&b| b < 0x80);
+            }
+            return Some((pos, is_ascii));
+        }
+        hi = vorrq_u8(hi, vorrq_u8(vorrq_u8(v0, v1), vorrq_u8(v2, v3)));
+        at += 64;
+    }
+
+    while at + 16 <= len {
+        let v = unsafe { vld1q_u8(ptr.add(at)) };
+        let m = vorrq_u8(vorrq_u8(vceqq_u8(v, vq), vceqq_u8(v, vbs)), vcltq_u8(v, vsp));
+        if vmaxvq_u8(m) != 0 {
+            let off = unsafe { neon_first_match(m) };
+            let pos = at + off;
+            if unsafe { *ptr.add(pos) } < 0x20 {
+                return None;
+            }
+            let is_ascii = vmaxvq_u8(hi) < 0x80 && (vmaxvq_u8(v) < 0x80 || rest[at..pos].iter().all(|&b| b < 0x80));
+            return Some((pos, is_ascii));
+        }
+        hi = vorrq_u8(hi, v);
+        at += 16;
+    }
+
+    let (off, tail_ascii) = string_stop_swar_ascii(&rest[at..])?;
+    Some((at + off, vmaxvq_u8(hi) < 0x80 && tail_ascii))
+}
+
+#[cfg(all(target_arch = "aarch64", not(target_feature = "neon")))]
+#[target_feature(enable = "neon")]
+unsafe fn string_stop_neon_ascii(rest: &[u8]) -> Option<(usize, bool)> {
+    use std::arch::aarch64::*;
+    let len = rest.len();
+    let ptr = rest.as_ptr();
+    let vq = vdupq_n_u8(b'"');
+    let vbs = vdupq_n_u8(b'\\');
+    let vsp = vdupq_n_u8(0x20);
+    let mut hi = vdupq_n_u8(0);
+    let mut at = 0;
+
+    while at + 16 <= len {
+        let v = unsafe { vld1q_u8(ptr.add(at)) };
+        let m = vorrq_u8(vorrq_u8(vceqq_u8(v, vq), vceqq_u8(v, vbs)), vcltq_u8(v, vsp));
+        if vmaxvq_u8(m) != 0 {
+            let off = unsafe { neon_first_match(m) };
+            let pos = at + off;
+            if unsafe { *ptr.add(pos) } < 0x20 {
+                return None;
+            }
+            let is_ascii = vmaxvq_u8(hi) < 0x80 && rest[at..pos].iter().all(|&b| b < 0x80);
+            return Some((pos, is_ascii));
+        }
+        hi = vorrq_u8(hi, v);
+        at += 16;
+    }
+
+    let (off, tail_ascii) = string_stop_swar_ascii(&rest[at..])?;
+    Some((at + off, vmaxvq_u8(hi) < 0x80 && tail_ascii))
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "sse2")]
+unsafe fn string_stop_sse2_ascii(rest: &[u8]) -> Option<(usize, bool)> {
+    use std::arch::x86_64::*;
+    let len = rest.len();
+    let ptr = rest.as_ptr();
+    let vq = _mm_set1_epi8(b'"' as i8);
+    let vbs = _mm_set1_epi8(b'\\' as i8);
+    let v1f = _mm_set1_epi8(0x1f);
+    let zero = _mm_setzero_si128();
+    let mut hi = zero;
+    let mut at = 0;
+
+    while at + 16 <= len {
+        let v = unsafe { _mm_loadu_si128(ptr.add(at) as *const __m128i) };
+        let mq = _mm_cmpeq_epi8(v, vq);
+        let mbs = _mm_cmpeq_epi8(v, vbs);
+        let mctrl = _mm_cmpeq_epi8(_mm_subs_epu8(v, v1f), zero);
+        let mask = _mm_movemask_epi8(_mm_or_si128(_mm_or_si128(mq, mbs), mctrl)) as u32;
+        if mask != 0 {
+            let off = mask.trailing_zeros() as usize;
+            let pos = at + off;
+            if unsafe { *ptr.add(pos) } < 0x20 {
+                return None;
+            }
+            let is_ascii = _mm_movemask_epi8(hi) == 0 && rest[at..pos].iter().all(|&b| b < 0x80);
+            return Some((pos, is_ascii));
+        }
+        hi = _mm_or_si128(hi, v);
+        at += 16;
+    }
+
+    let (off, tail_ascii) = string_stop_swar_ascii(&rest[at..])?;
+    Some((at + off, _mm_movemask_epi8(hi) == 0 && tail_ascii))
+}
+
+#[inline]
+fn string_stop_swar_ascii(rest: &[u8]) -> Option<(usize, bool)> {
+    const ONES: u64 = u64::MAX / 255;
+    let mut hi = 0u64;
+    let mut at = 0;
+    while at + 8 <= rest.len() {
+        let word = u64::from_le_bytes(rest[at..at + 8].try_into().unwrap_or_default());
+        let control = word.wrapping_sub(ONES * 0x20) & !word;
+        let quote = word ^ (ONES * u64::from(b'"'));
+        let backslash = word ^ (ONES * u64::from(b'\\'));
+        let found = (control | (quote.wrapping_sub(ONES) & !quote) | (backslash.wrapping_sub(ONES) & !backslash)) & (ONES << 7);
+        if found != 0 {
+            let off = (found.trailing_zeros() / 8) as usize;
+            let pos = at + off;
+            if rest[pos] < 0x20 {
+                return None;
+            }
+            let is_ascii = (hi & (ONES << 7)) == 0 && rest[at..pos].iter().all(|&b| b < 0x80);
+            return Some((pos, is_ascii));
+        }
+        hi |= word;
+        at += 8;
+    }
+    let mut tail_ascii = (hi & (ONES << 7)) == 0;
+    for (i, &b) in rest[at..].iter().enumerate() {
+        if b == b'"' || b == b'\\' {
+            return Some((at + i, tail_ascii));
+        }
+        if b < 0x20 {
+            return None;
+        }
+        tail_ascii &= b < 0x80;
+    }
+    None
+}
+
 /// How many bytes of a string come before its next quote or backslash; `None` when there is none,
 /// or when a control character comes first.
-fn string_stop(rest: &[u8]) -> Option<usize> {
-    const ONES: u64 = u64::MAX / 255;
-    // Most strings are short, and text has an escape every few words: eight bytes at a time, the
-    // lowest byte that is a quote, a backslash or a control character sets the lowest high bit.
-    let mut at = 0;
-    while at < NEAR
-        && let Some(chunk) = rest.get(at..at + 8)
+///
+/// Single-pass SIMD on aarch64 (inline 16-byte NEON fast-path + 64-byte unrolled loop) and x86_64
+/// (SSE2, 16 bytes/iter), with an 8-byte SWAR path for short runs and other architectures.
+#[inline(always)]
+pub fn string_stop(rest: &[u8]) -> Option<usize> {
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
     {
-        let word = u64::from_le_bytes(chunk.try_into().unwrap_or_default());
+        if rest.len() >= 16 {
+            use std::arch::aarch64::*;
+            let ptr = rest.as_ptr();
+            unsafe {
+                let v = vld1q_u8(ptr);
+                let vq = vdupq_n_u8(b'"');
+                let vbs = vdupq_n_u8(b'\\');
+                let vsp = vdupq_n_u8(0x20);
+                let m = vorrq_u8(vorrq_u8(vceqq_u8(v, vq), vceqq_u8(v, vbs)), vcltq_u8(v, vsp));
+                if vmaxvq_u8(m) != 0 {
+                    let pos = neon_first_match(m);
+                    return (*ptr.add(pos) >= 0x20).then_some(pos);
+                }
+                return string_stop_neon_long(rest);
+            }
+        }
+    }
+    #[cfg(all(target_arch = "aarch64", not(target_feature = "neon")))]
+    {
+        if rest.len() >= 16 {
+            return unsafe { string_stop_neon(rest) };
+        }
+    }
+    #[cfg(target_arch = "x86_64")]
+    {
+        if rest.len() >= 16 {
+            return unsafe { string_stop_sse2(rest) };
+        }
+    }
+    string_stop_swar(rest)
+}
+
+#[cfg(target_arch = "aarch64")]
+#[target_feature(enable = "neon")]
+#[inline]
+unsafe fn neon_first_match(m: std::arch::aarch64::uint8x16_t) -> usize {
+    use std::arch::aarch64::*;
+    let nibbles = vreinterpret_u64_u8(vshrn_n_u16(vreinterpretq_u16_u8(m), 4));
+    let mask = vget_lane_u64(nibbles, 0);
+    (mask.trailing_zeros() >> 2) as usize
+}
+
+#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+#[target_feature(enable = "neon")]
+#[inline(never)]
+unsafe fn string_stop_neon_long(rest: &[u8]) -> Option<usize> {
+    use std::arch::aarch64::*;
+    let len = rest.len();
+    let ptr = rest.as_ptr();
+    let vq = vdupq_n_u8(b'"');
+    let vbs = vdupq_n_u8(b'\\');
+    let vsp = vdupq_n_u8(0x20);
+    let mut at = 16;
+
+    // 64 bytes per iteration: 4 independent NEON lanes saturate Apple Silicon's execution units
+    // and check quotes, backslashes and control characters in a single memory pass.
+    while at + 64 <= len {
+        let (v0, v1, v2, v3) = unsafe { (vld1q_u8(ptr.add(at)), vld1q_u8(ptr.add(at + 16)), vld1q_u8(ptr.add(at + 32)), vld1q_u8(ptr.add(at + 48))) };
+
+        let m0 = vorrq_u8(vorrq_u8(vceqq_u8(v0, vq), vceqq_u8(v0, vbs)), vcltq_u8(v0, vsp));
+        let m1 = vorrq_u8(vorrq_u8(vceqq_u8(v1, vq), vceqq_u8(v1, vbs)), vcltq_u8(v1, vsp));
+        let m2 = vorrq_u8(vorrq_u8(vceqq_u8(v2, vq), vceqq_u8(v2, vbs)), vcltq_u8(v2, vsp));
+        let m3 = vorrq_u8(vorrq_u8(vceqq_u8(v3, vq), vceqq_u8(v3, vbs)), vcltq_u8(v3, vsp));
+
+        let m01 = vorrq_u8(m0, m1);
+        let m23 = vorrq_u8(m2, m3);
+        if vmaxvq_u8(vorrq_u8(m01, m23)) != 0 {
+            let off = if vmaxvq_u8(m0) != 0 {
+                unsafe { neon_first_match(m0) }
+            } else if vmaxvq_u8(m1) != 0 {
+                16 + unsafe { neon_first_match(m1) }
+            } else if vmaxvq_u8(m2) != 0 {
+                32 + unsafe { neon_first_match(m2) }
+            } else {
+                48 + unsafe { neon_first_match(m3) }
+            };
+            let pos = at + off;
+            return (unsafe { *ptr.add(pos) } >= 0x20).then_some(pos);
+        }
+        at += 64;
+    }
+
+    while at + 16 <= len {
+        let v = unsafe { vld1q_u8(ptr.add(at)) };
+        let m = vorrq_u8(vorrq_u8(vceqq_u8(v, vq), vceqq_u8(v, vbs)), vcltq_u8(v, vsp));
+        if vmaxvq_u8(m) != 0 {
+            let pos = at + unsafe { neon_first_match(m) };
+            return (unsafe { *ptr.add(pos) } >= 0x20).then_some(pos);
+        }
+        at += 16;
+    }
+
+    string_stop_swar(&rest[at..]).map(|off| at + off)
+}
+
+#[cfg(all(target_arch = "aarch64", not(target_feature = "neon")))]
+#[target_feature(enable = "neon")]
+unsafe fn string_stop_neon(rest: &[u8]) -> Option<usize> {
+    use std::arch::aarch64::*;
+    let len = rest.len();
+    let ptr = rest.as_ptr();
+    let vq = vdupq_n_u8(b'"');
+    let vbs = vdupq_n_u8(b'\\');
+    let vsp = vdupq_n_u8(0x20);
+    let mut at = 0;
+
+    while at + 16 <= len {
+        let v = unsafe { vld1q_u8(ptr.add(at)) };
+        let m = vorrq_u8(vorrq_u8(vceqq_u8(v, vq), vceqq_u8(v, vbs)), vcltq_u8(v, vsp));
+        if vmaxvq_u8(m) != 0 {
+            let pos = at + unsafe { neon_first_match(m) };
+            return (unsafe { *ptr.add(pos) } >= 0x20).then_some(pos);
+        }
+        at += 16;
+    }
+
+    string_stop_swar(&rest[at..]).map(|off| at + off)
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "sse2")]
+unsafe fn string_stop_sse2(rest: &[u8]) -> Option<usize> {
+    use std::arch::x86_64::*;
+    let len = rest.len();
+    let ptr = rest.as_ptr();
+    let vq = _mm_set1_epi8(b'"' as i8);
+    let vbs = _mm_set1_epi8(b'\\' as i8);
+    let v1f = _mm_set1_epi8(0x1f);
+    let zero = _mm_setzero_si128();
+    let mut at = 0;
+
+    while at + 16 <= len {
+        let v = unsafe { _mm_loadu_si128(ptr.add(at) as *const __m128i) };
+        let mq = _mm_cmpeq_epi8(v, vq);
+        let mbs = _mm_cmpeq_epi8(v, vbs);
+        let mctrl = _mm_cmpeq_epi8(_mm_subs_epu8(v, v1f), zero);
+        let mask = _mm_movemask_epi8(_mm_or_si128(_mm_or_si128(mq, mbs), mctrl)) as u32;
+        if mask != 0 {
+            let pos = at + mask.trailing_zeros() as usize;
+            return (unsafe { *ptr.add(pos) } >= 0x20).then_some(pos);
+        }
+        at += 16;
+    }
+
+    string_stop_swar(&rest[at..]).map(|off| at + off)
+}
+
+#[inline]
+fn string_stop_swar(rest: &[u8]) -> Option<usize> {
+    const ONES: u64 = u64::MAX / 255;
+    let mut at = 0;
+    while at + 8 <= rest.len() {
+        let word = u64::from_le_bytes(rest[at..at + 8].try_into().unwrap_or_default());
         let control = word.wrapping_sub(ONES * 0x20) & !word;
         let quote = word ^ (ONES * u64::from(b'"'));
         let backslash = word ^ (ONES * u64::from(b'\\'));
@@ -527,26 +1249,291 @@ fn string_stop(rest: &[u8]) -> Option<usize> {
         }
         at += 8;
     }
-    if at < NEAR {
-        // The last bytes of the text.
-        for (i, &b) in rest[at..].iter().enumerate() {
-            if b == b'"' || b == b'\\' {
-                return Some(at + i);
-            }
-            if b < 0x20 {
-                return None;
-            }
+    for (i, &b) in rest[at..].iter().enumerate() {
+        if b == b'"' || b == b'\\' {
+            return Some(at + i);
         }
-        return None;
+        if b < 0x20 {
+            return None;
+        }
     }
-    // A long run without an escape, such as an image: the search that uses SIMD.
-    let stop = at + memchr::memchr2(b'"', b'\\', &rest[at..])?;
-    let control = rest[at..stop].iter().fold(false, |any, &b| any | (b < 0x20));
-    (!control).then_some(stop)
+    None
 }
 
-/// How far into a run of a string its end is looked for eight bytes at a time.
-const NEAR: usize = 128;
+/// Scans a JSON string starting right after its opening quote (`start`), validating all escapes and
+/// control characters. Returns `(end_after_quote, decoded_byte_len, escaped, canonical)`.
+#[inline]
+pub fn scan_string_bytes(src: &[u8], start: usize) -> Option<(usize, usize, bool, bool)> {
+    let (end, shrink, canonical, escaped, _) = scan_string_inner(src, start, true)?;
+    let raw_len = (end - 1) - start;
+    Some((end, raw_len - shrink, escaped, canonical))
+}
+
+/// Skips a JSON string starting right after its opening quote (`start`), validating escapes and
+/// control characters without tracking decoded length or canonicality.
+#[inline]
+pub fn skip_string_bytes(src: &[u8], start: usize) -> Option<usize> {
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    {
+        unsafe { skip_string_bytes_neon(src, start) }
+    }
+    #[cfg(not(all(target_arch = "aarch64", target_feature = "neon")))]
+    {
+        skip_string_bytes_generic(src, start)
+    }
+}
+
+#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+#[target_feature(enable = "neon")]
+#[inline]
+unsafe fn skip_string_bytes_neon(src: &[u8], start: usize) -> Option<usize> {
+    use std::arch::aarch64::*;
+    let len = src.len();
+    let ptr = src.as_ptr();
+    let vq = vdupq_n_u8(b'"');
+    let vbs = vdupq_n_u8(b'\\');
+    let vsp = vdupq_n_u8(0x20);
+    let mut at = start;
+
+    loop {
+        if at + 16 <= len {
+            let v = unsafe { vld1q_u8(ptr.add(at)) };
+            let m = vorrq_u8(vorrq_u8(vceqq_u8(v, vq), vceqq_u8(v, vbs)), vcltq_u8(v, vsp));
+            if vmaxvq_u8(m) != 0 {
+                let pos = at + unsafe { neon_first_match(m) };
+                if unsafe { *ptr.add(pos) } < 0x20 {
+                    return None;
+                }
+                at = pos;
+            } else {
+                at += 16;
+                let mut hit = false;
+                while at + 64 <= len {
+                    let (v0, v1, v2, v3) =
+                        unsafe { (vld1q_u8(ptr.add(at)), vld1q_u8(ptr.add(at + 16)), vld1q_u8(ptr.add(at + 32)), vld1q_u8(ptr.add(at + 48))) };
+                    let m0 = vorrq_u8(vorrq_u8(vceqq_u8(v0, vq), vceqq_u8(v0, vbs)), vcltq_u8(v0, vsp));
+                    let m1 = vorrq_u8(vorrq_u8(vceqq_u8(v1, vq), vceqq_u8(v1, vbs)), vcltq_u8(v1, vsp));
+                    let m2 = vorrq_u8(vorrq_u8(vceqq_u8(v2, vq), vceqq_u8(v2, vbs)), vcltq_u8(v2, vsp));
+                    let m3 = vorrq_u8(vorrq_u8(vceqq_u8(v3, vq), vceqq_u8(v3, vbs)), vcltq_u8(v3, vsp));
+                    if vmaxvq_u8(vorrq_u8(vorrq_u8(m0, m1), vorrq_u8(m2, m3))) != 0 {
+                        let off = if vmaxvq_u8(m0) != 0 {
+                            unsafe { neon_first_match(m0) }
+                        } else if vmaxvq_u8(m1) != 0 {
+                            16 + unsafe { neon_first_match(m1) }
+                        } else if vmaxvq_u8(m2) != 0 {
+                            32 + unsafe { neon_first_match(m2) }
+                        } else {
+                            48 + unsafe { neon_first_match(m3) }
+                        };
+                        let pos = at + off;
+                        if unsafe { *ptr.add(pos) } < 0x20 {
+                            return None;
+                        }
+                        at = pos;
+                        hit = true;
+                        break;
+                    }
+                    at += 64;
+                }
+                if !hit {
+                    while at + 16 <= len {
+                        let v = unsafe { vld1q_u8(ptr.add(at)) };
+                        let m = vorrq_u8(vorrq_u8(vceqq_u8(v, vq), vceqq_u8(v, vbs)), vcltq_u8(v, vsp));
+                        if vmaxvq_u8(m) != 0 {
+                            let pos = at + unsafe { neon_first_match(m) };
+                            if unsafe { *ptr.add(pos) } < 0x20 {
+                                return None;
+                            }
+                            at = pos;
+                            hit = true;
+                            break;
+                        }
+                        at += 16;
+                    }
+                }
+                if !hit {
+                    at += string_stop_swar(&src[at..])?;
+                }
+            }
+        } else {
+            at += string_stop_swar(&src[at..])?;
+        }
+
+        if src[at] == b'"' {
+            return Some(at + 1);
+        }
+        match *src.get(at + 1)? {
+            b'"' | b'\\' | b'/' | b'b' | b'f' | b'n' | b'r' | b't' => at += 2,
+            b'u' => {
+                let (n, _) = hex4(src, at + 2)?;
+                match n {
+                    0xDC00..=0xDFFF => return None,
+                    0xD800..=0xDBFF => {
+                        if src.get(at + 6) != Some(&b'\\') || src.get(at + 7) != Some(&b'u') {
+                            return None;
+                        }
+                        let (low, _) = hex4(src, at + 8)?;
+                        if !(0xDC00..=0xDFFF).contains(&low) {
+                            return None;
+                        }
+                        at += 12;
+                    }
+                    _ => at += 6,
+                }
+            }
+            _ => return None,
+        }
+    }
+}
+
+#[cfg(not(all(target_arch = "aarch64", target_feature = "neon")))]
+#[inline]
+fn skip_string_bytes_generic(src: &[u8], start: usize) -> Option<usize> {
+    let mut at = start;
+    loop {
+        at += string_stop(&src[at..])?;
+        if src[at] == b'"' {
+            return Some(at + 1);
+        }
+        match *src.get(at + 1)? {
+            b'"' | b'\\' | b'/' | b'b' | b'f' | b'n' | b'r' | b't' => at += 2,
+            b'u' => {
+                let (n, _) = hex4(src, at + 2)?;
+                match n {
+                    0xDC00..=0xDFFF => return None,
+                    0xD800..=0xDBFF => {
+                        if src.get(at + 6) != Some(&b'\\') || src.get(at + 7) != Some(&b'u') {
+                            return None;
+                        }
+                        let (low, _) = hex4(src, at + 8)?;
+                        if !(0xDC00..=0xDFFF).contains(&low) {
+                            return None;
+                        }
+                        at += 12;
+                    }
+                    _ => at += 6,
+                }
+            }
+            _ => return None,
+        }
+    }
+}
+
+/// Skips any valid JSON value starting at `at` (no leading whitespace expected) without allocating
+/// or building DOM nodes. Returns the byte index right after the value, or `None` if invalid.
+pub fn skip_value(src: &[u8], at: usize) -> Option<usize> {
+    skip_value_depth(src, at, 0)
+}
+
+#[inline]
+pub fn skip_ws(src: &[u8], mut at: usize) -> usize {
+    while let Some(b' ' | b'\n' | b'\t' | b'\r') = src.get(at) {
+        at += 1;
+    }
+    at
+}
+
+fn skip_value_depth(src: &[u8], at: usize, depth: u8) -> Option<usize> {
+    match *src.get(at)? {
+        b'"' => skip_string_bytes(src, at + 1),
+        b'{' => {
+            if depth >= MAX_DEPTH {
+                return None;
+            }
+            let mut i = skip_ws(src, at + 1);
+            if src.get(i) == Some(&b'}') {
+                return Some(i + 1);
+            }
+            loop {
+                if src.get(i) != Some(&b'"') {
+                    return None;
+                }
+                i = skip_string_bytes(src, i + 1)?;
+                i = skip_ws(src, i);
+                if src.get(i) != Some(&b':') {
+                    return None;
+                }
+                i = skip_ws(src, i + 1);
+                i = skip_value_depth(src, i, depth + 1)?;
+                i = skip_ws(src, i);
+                let next = *src.get(i)?;
+                i += 1;
+                match next {
+                    b',' => i = skip_ws(src, i),
+                    b'}' => return Some(i),
+                    _ => return None,
+                }
+            }
+        }
+        b'[' => {
+            if depth >= MAX_DEPTH {
+                return None;
+            }
+            let mut i = skip_ws(src, at + 1);
+            if src.get(i) == Some(&b']') {
+                return Some(i + 1);
+            }
+            loop {
+                i = skip_value_depth(src, i, depth + 1)?;
+                i = skip_ws(src, i);
+                let next = *src.get(i)?;
+                i += 1;
+                match next {
+                    b',' => i = skip_ws(src, i),
+                    b']' => return Some(i),
+                    _ => return None,
+                }
+            }
+        }
+        b't' => src[at..].starts_with(b"true").then_some(at + 4),
+        b'f' => src[at..].starts_with(b"false").then_some(at + 5),
+        b'n' => src[at..].starts_with(b"null").then_some(at + 4),
+        b'-' | b'0'..=b'9' => skip_number(src, at),
+        _ => None,
+    }
+}
+
+/// Validates and skips a JSON number starting at `at`.
+#[inline]
+pub fn skip_number(src: &[u8], mut at: usize) -> Option<usize> {
+    if src.get(at) == Some(&b'-') {
+        at += 1;
+    }
+    match *src.get(at)? {
+        b'0' => at += 1,
+        b'1'..=b'9' => {
+            at += 1;
+            while src.get(at).is_some_and(u8::is_ascii_digit) {
+                at += 1;
+            }
+        }
+        _ => return None,
+    }
+    if src.get(at) == Some(&b'.') {
+        at += 1;
+        if !src.get(at).is_some_and(u8::is_ascii_digit) {
+            return None;
+        }
+        at += 1;
+        while src.get(at).is_some_and(u8::is_ascii_digit) {
+            at += 1;
+        }
+    }
+    if matches!(src.get(at), Some(b'e' | b'E')) {
+        at += 1;
+        if matches!(src.get(at), Some(b'+' | b'-')) {
+            at += 1;
+        }
+        if !src.get(at).is_some_and(u8::is_ascii_digit) {
+            return None;
+        }
+        at += 1;
+        while src.get(at).is_some_and(u8::is_ascii_digit) {
+            at += 1;
+        }
+    }
+    Some(at)
+}
 
 /// Whether one key sorts before another, as strings compare. Keys are short and differ early,
 /// so this compares their first bytes in place.
@@ -697,6 +1684,70 @@ impl CanonicalHash {
         self.flush();
         crate::hex(&self.sha.finalize())
     }
+
+    /// The raw 32-byte SHA-256 digest.
+    pub fn finish_bytes(mut self) -> [u8; 32] {
+        self.flush();
+        self.sha.finalize().into()
+    }
+}
+
+const HEX_LUT: [u8; 256] = {
+    let mut t = [0xFFu8; 256];
+    let mut i = 0;
+    while i < 10 {
+        t[(b'0' as usize) + i] = i as u8;
+        i += 1;
+    }
+    let mut j = 0;
+    while j < 6 {
+        t[(b'a' as usize) + j] = (10 + j) as u8;
+        t[(b'A' as usize) + j] = (10 + j) as u8;
+        j += 1;
+    }
+    t
+};
+
+/// Parses a 64-character hex string into 32 raw digest bytes.
+#[inline]
+pub fn parse_hex32(s: &[u8]) -> Option<[u8; 32]> {
+    if s.len() != 64 {
+        return None;
+    }
+    let mut out = [0u8; 32];
+    let mut bad = 0u8;
+    for i in 0..32 {
+        let hi = HEX_LUT[usize::from(s[i * 2])];
+        let lo = HEX_LUT[usize::from(s[i * 2 + 1])];
+        bad |= hi | lo;
+        out[i] = (hi << 4) | lo;
+    }
+    (bad < 16).then_some(out)
+}
+
+/// Parses a single JSON value starting at byte offset `at` (no leading whitespace expected)
+/// into `arena`, returning the value and the byte offset immediately after it.
+pub fn parse_value_at<'a>(arena: &'a Arena, text: &'a str, at: usize, sort_keys: bool) -> Option<(Json<'a>, usize)> {
+    let bump = &arena.0;
+    let mut reader =
+        Reader { src: text.as_bytes(), at, arena: bump, depth: 0, sort_keys, trusted_utf8: true, values: BumpVec::new_in(bump), fields: BumpVec::new_in(bump) };
+    let v = reader.value()?;
+    Some((v, reader.at))
+}
+
+/// Computes the canonical SHA-256 digest of a raw JSON value slice in a single linear pass using
+/// `arena` (which is NOT reset by this call).
+pub fn canonical_hash_slice(arena: &Arena, text: &str) -> Option<[u8; 32]> {
+    let v = parse(arena, text)?;
+    let mut hash = CanonicalHash::new();
+    hash.value(v);
+    Some(hash.finish_bytes())
+}
+
+/// Computes the canonical SHA-256 digest directly from a valid UTF-8 JSON value slice.
+pub fn canonical_hash_raw(text: &str) -> Option<[u8; 32]> {
+    let arena = Arena::new();
+    canonical_hash_slice(&arena, text)
 }
 
 /// SHA-256 of the canonical form of a value, in lowercase hex digits.
@@ -786,6 +1837,29 @@ fn write_canonical<S: Sink>(v: Json<'_>, without: Option<&str>, out: &mut S) {
             }
             out.put("}");
         }
+        Node::UnsortedObject(fields) => {
+            let mut sorted: Vec<(&str, Json<'_>)> = fields.to_vec();
+            sorted.sort_by(|a, b| key_cmp(a.0, b.0));
+            let mut len = 0;
+            for i in 0..sorted.len() {
+                if i + 1 == sorted.len() || sorted[i].0 != sorted[i + 1].0 {
+                    sorted[len] = sorted[i];
+                    len += 1;
+                }
+            }
+            out.put("{");
+            let mut first = true;
+            for (key, value) in sorted[..len].iter().filter(|(k, _)| without != Some(*k)) {
+                if !first {
+                    out.put(",");
+                }
+                first = false;
+                write_string(key, out);
+                out.put(":");
+                write_canonical(*value, without, out);
+            }
+            out.put("}");
+        }
     }
 }
 
@@ -831,7 +1905,17 @@ mod tests {
     /// What the reader itself makes of a text, without `serde_json`'s last word.
     fn own<'a>(arena: &'a Arena, text: &'a str) -> Option<Json<'a>> {
         let bump = &arena.0;
-        Reader { text, src: text.as_bytes(), at: 0, arena: bump, depth: 0, values: BumpVec::new_in(bump), fields: BumpVec::new_in(bump) }.document()
+        Reader {
+            src: text.as_bytes(),
+            at: 0,
+            arena: bump,
+            depth: 0,
+            sort_keys: true,
+            trusted_utf8: true,
+            values: BumpVec::new_in(bump),
+            fields: BumpVec::new_in(bump),
+        }
+        .document()
     }
 
     /// Checks one text against `serde_json`: the same refusal, or the same value in every form.
@@ -1200,5 +2284,89 @@ mod tests {
         arena.reset();
         assert!(arena.0.allocated_bytes() <= KEEP);
         assert_eq!(parse(&arena, "[1]").map(canonical_string).as_deref(), Some("[1]"));
+    }
+
+    #[test]
+    fn fast_rfc3339_matches_chrono() {
+        for s in [
+            "1970-01-01T00:00:00Z",
+            "1970-01-01T00:00:00.000Z",
+            "2000-02-29T23:59:59.999Z",
+            "2024-02-29T12:34:56.1Z",
+            "2024-02-29T12:34:56.12Z",
+            "2024-02-29T12:34:56.123456Z",
+            "2024-02-29T12:34:56.123456789Z",
+            "2026-10-01T10:00:05.250Z",
+            "2026-12-31T23:59:59Z",
+            "2026-03-01T00:00:00+02:00",
+            "2026-02-29T00:00:00Z",
+            "1900-02-29T00:00:00Z",
+            "1969-12-31T23:59:59.999Z",
+            "2026-13-01T00:00:00Z",
+            "not-a-date",
+            "",
+        ] {
+            let expected = chrono::DateTime::parse_from_rfc3339(s).ok().map(|t| t.timestamp_millis());
+            assert_eq!(parse_rfc3339_ms(s), expected, "{s}");
+        }
+    }
+
+    #[test]
+    fn simd_string_stop_matches_swar_across_lengths_and_bytes() {
+        for len in 0..160 {
+            let mut buf = vec![b'a'; len];
+            assert_eq!(string_stop(&buf), string_stop_swar(&buf), "no stop len={len}");
+            for pos in [0, 1, 7, 8, 15, 16, 31, 32, 63, 64, 65, 127, 128, len.saturating_sub(1)] {
+                if pos >= len {
+                    continue;
+                }
+                for stop in [b'"', b'\\', 0x00, 0x0a, 0x1f] {
+                    buf[pos] = stop;
+                    assert_eq!(string_stop(&buf), string_stop_swar(&buf), "len={len} pos={pos} stop={stop:#x}");
+                    buf[pos] = b'a';
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn unsorted_skip_and_raw_hash_match_parse() {
+        let mut rng = Rng(0x517C_C1B7_2722_0A95);
+        let mut text = String::new();
+        let mut arena = Arena::new();
+        for _ in 0..5_000 {
+            text.clear();
+            random_value(&mut rng, 0, &mut text);
+            arena.reset();
+            let sorted = parse(&arena, &text).unwrap();
+            let unsorted = parse_unsorted(&arena, &text).unwrap();
+            assert_eq!(canonical_string(unsorted), canonical_string(sorted), "{text}");
+            assert_eq!(unsorted.get("a").map(canonical_string), sorted.get("a").map(canonical_string), "{text}");
+            let start = skip_ws(text.as_bytes(), 0);
+            let end = skip_value(text.as_bytes(), start).unwrap();
+            assert_eq!(skip_ws(text.as_bytes(), end), text.len(), "skip {text}");
+            let raw_h = canonical_hash_raw(&text).unwrap();
+            assert_eq!(crate::hex(&raw_h), canonical_hash(sorted), "raw hash {text}");
+            assert_eq!(parse_hex32(canonical_hash(sorted).as_bytes()), Some(raw_h));
+            let from_bytes = parse_bytes(&arena, text.as_bytes()).unwrap();
+            assert_eq!(canonical_string(from_bytes), canonical_string(sorted), "parse_bytes {text}");
+        }
+    }
+
+    #[test]
+    fn parse_bytes_replaces_invalid_utf8_inside_strings() {
+        let mut raw = b"{\"plain\":\"ok".to_vec();
+        raw.extend_from_slice(&[0xff, 0xfe]);
+        raw.extend_from_slice(b"\",\"esc\":\"a\\n");
+        raw.push(0x80);
+        raw.extend_from_slice(b"b\"}");
+        let lossy = String::from_utf8_lossy(&raw).into_owned();
+        let arena = Arena::new();
+        let a = parse_bytes(&arena, &raw).unwrap();
+        let b = parse(&arena, &lossy).unwrap();
+        assert_eq!(canonical_string(a), canonical_string(b));
+        assert_eq!(str_at(a, "plain"), str_at(b, "plain"));
+        assert_eq!(str_at(a, "esc"), str_at(b, "esc"));
+        assert_eq!(len_at(a, "esc"), len_at(b, "esc"));
     }
 }

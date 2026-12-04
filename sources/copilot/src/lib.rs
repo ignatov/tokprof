@@ -12,13 +12,14 @@ use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
-use serde_json::Value;
 use tokprof_core::labels::display_path;
+use tokprof_core::model::Session;
 use tokprof_core::source::{
     Activity, AgentId, AgentInfo, Capabilities, Claim, Decoder, Detail, Harness, Head, Locator, LogSource, OwnCost, PublicNames, ReadOn, Records, SessionRef,
     Touched,
 };
-use tokprof_logio::{file_times, parse_ts_ms, str_at};
+use tokprof_logio::file_times;
+use tokprof_logio::json::{self, Arena, Json, str_at, ts_ms};
 
 use decoder::Parser;
 pub use decoder::{USD_PER_CREDIT, model_name};
@@ -194,11 +195,19 @@ impl LogSource for Copilot {
         Box::new(Parser::new(self.agent.clone(), s.session_id.clone(), self.home.clone(), title(s.path())))
     }
 
+    fn read_whole(&self, s: &SessionRef) -> Result<Session> {
+        let mut p = Parser::new(self.agent.clone(), s.session_id.clone(), self.home.clone(), title(s.path()));
+        tokprof_logio::for_each_raw_line(s.path(), |raw| p.feed_raw(raw))?;
+        Ok(Box::new(p).finish())
+    }
+
     fn activity(&self, s: &SessionRef) -> Result<Activity> {
         let mut a = Activity::default();
-        tokprof_logio::for_each_line(s.path(), |line| {
-            if let Ok(v) = serde_json::from_str::<Value>(line) {
-                activity_line(&mut a, &v);
+        let mut arena = Arena::new();
+        tokprof_logio::for_each_raw_line(s.path(), |raw| {
+            arena.reset();
+            if let Some(v) = json::parse_unsorted_bytes(&arena, raw) {
+                activity_line(&mut a, v);
             }
         })?;
         Ok(a)
@@ -206,12 +215,12 @@ impl LogSource for Copilot {
 }
 
 /// What a line of the main conversation tells about where the work stopped.
-fn activity_line(a: &mut Activity, v: &Value) {
+fn activity_line(a: &mut Activity, v: Json<'_>) {
     let (Some(kind), Some(d)) = (str_at(v, "type"), v.get("data")) else { return };
     if v.get("agentId").is_some() {
         return;
     }
-    let ts = parse_ts_ms(v.get("timestamp"));
+    let ts = ts_ms(v.get("timestamp"));
     let text = |k: &str| str_at(d, k).map(str::trim).filter(|s| !s.is_empty());
     match kind {
         "session.start" | "session.context_changed" => {
@@ -296,25 +305,27 @@ struct FirstLine {
 
 fn first_line(path: &Path) -> FirstLine {
     let mut line = String::new();
-    let read = tokprof_logio::open(path).is_ok_and(|mut r| r.read_line(&mut line).is_ok());
-    let Some(v) = read.then(|| serde_json::from_str::<Value>(&line).ok()).flatten() else { return FirstLine::default() };
+    let read = tokprof_logio::open_small(path).is_ok_and(|mut r| r.read_line(&mut line).is_ok());
+    let arena = Arena::new();
+    let Some(v) = read.then(|| json::parse_unsorted(&arena, &line)).flatten() else { return FirstLine::default() };
     let d = v.get("data");
-    let text = |v: Option<&Value>, k: &str| v.and_then(|v| str_at(v, k)).filter(|s| !s.is_empty()).map(str::to_string);
-    if str_at(&v, "type") != Some("session.start") {
-        return FirstLine { ms: parse_ts_ms(v.get("timestamp")), ..FirstLine::default() };
+    let text = |v: Option<Json<'_>>, k: &str| v.and_then(|v| str_at(v, k)).filter(|s| !s.is_empty()).map(str::to_string);
+    if str_at(v, "type") != Some("session.start") {
+        return FirstLine { ms: ts_ms(v.get("timestamp")), ..FirstLine::default() };
     }
     FirstLine {
         starts: d.and_then(|d| str_at(d, "producer")) == Some("copilot-agent"),
         id: text(d, "sessionId"),
         cwd: text(d.and_then(|d| d.get("context")), "cwd"),
-        ms: parse_ts_ms(v.get("timestamp")),
+        ms: ts_ms(v.get("timestamp")),
     }
 }
 
 /// The `timestamp` of a line.
 fn timestamp(line: &str) -> Option<i64> {
-    let v: Value = serde_json::from_str(line).ok()?;
-    parse_ts_ms(v.get("timestamp"))
+    let arena = Arena::new();
+    let v = json::parse_unsorted(&arena, line)?;
+    ts_ms(v.get("timestamp"))
 }
 
 /// The session's name: the `name` of the `workspace.yaml` beside its log, a file of plain

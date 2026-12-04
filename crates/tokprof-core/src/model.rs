@@ -393,8 +393,14 @@ pub struct Chain {
 
 /// The short form of a session id that lists and profiles show: as many characters as the
 /// agent's ids need to tell sessions apart.
+#[inline]
 pub fn short_id<'a>(agent: &AgentId, id: &'a str) -> &'a str {
-    let end = id.char_indices().nth(agent.info().short_id_len).map_or(id.len(), |(i, _)| i);
+    let n = agent.info().short_id_len;
+    let b = id.as_bytes();
+    if n <= b.len() && b[..n].iter().all(u8::is_ascii) {
+        return &id[..n];
+    }
+    let end = id.char_indices().nth(n).map_or(id.len(), |(i, _)| i);
     &id[..end]
 }
 

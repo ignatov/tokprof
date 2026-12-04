@@ -290,17 +290,20 @@ pub fn command_class(cmd: &str) -> CallClass {
     if read_only(&split) {
         return CallClass::Reading;
     }
-    let Some((path, program, args)) = split.parts.iter().find_map(|p| first_program(p)) else { return CallClass::System };
-    let in_place = (program == "sed" && sed_in_place(&args))
-        || (program == "perl" && args.iter().any(|a| a.starts_with("-i") || (a.starts_with("-p") && a.contains('i'))));
+    let Some((path, program, mut args)) = split.parts.iter().find_map(|p| first_program_iter(p)) else { return CallClass::System };
+    let in_place = match program {
+        "sed" => sed_in_place_iter(&mut args),
+        "perl" => args.any(|a| a.starts_with("-i") || (a.starts_with("-p") && a.contains('i'))),
+        _ => false,
+    };
     let prints = READ_ONLY_PROGRAMS.contains(&program) || matches!(program, "tee" | "sed" | "perl");
     // The parts are looked through for `tee` last, and only when the answer hangs on it.
-    let tee = || split.parts.iter().any(|p| first_program(p).is_some_and(|(_, prog, _)| prog == "tee"));
+    let tee = || split.parts.iter().any(|p| first_program_iter(p).is_some_and(|(_, prog, _)| prog == "tee"));
     if prints && (split.writes || split.heredoc || in_place || tee()) {
         return CallClass::Editing;
     }
     match program {
-        "bun" if args.first().is_some_and(|a| *a == "-e") => CallClass::Scripts,
+        "bun" if args.next() == Some("-e") => CallClass::Scripts,
         "bun" => CallClass::Building,
         "git" | "gh" => CallClass::VersionControl,
         p if BUILD_PROGRAMS.contains(&p) => CallClass::Building,
@@ -310,34 +313,54 @@ pub fn command_class(cmd: &str) -> CallClass {
     }
 }
 
-/// The program a part starts with, after keywords, assignments and wrappers: whether it was
-/// given by a path, its name without path or `.cmd`/`.exe` suffix, and its arguments.
-fn first_program(part: &str) -> Option<(bool, &str, Vec<&str>)> {
-    let mut words: Vec<&str> = part.split_whitespace().collect();
-    // Where the program stands among the words.
-    let mut at = 0;
+/// Zero-allocation iterator version of `first_program`: avoids collecting thousands of tokens into
+/// a `Vec<&str>` on large inline scripts.
+fn first_program_iter(part: &str) -> Option<(bool, &str, std::iter::Peekable<std::str::SplitWhitespace<'_>>)> {
+    let mut words = part.split_whitespace().peekable();
     loop {
-        let &w = words.get(at)?;
-        let assignment = w.split_once('=').is_some_and(|(name, _)| !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'));
+        let w = *words.peek()?;
+        let assignment = w.split_once('=').is_some_and(|(name, _)| !name.is_empty() && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_'));
         if KEYWORDS.contains(&w) || assignment || matches!(w, "time" | "env" | "nice") {
-            at += 1;
+            words.next();
         } else if w == "timeout" {
-            at = words.len().min(at + 2);
-        } else if w.starts_with('-') && words.len() - at > 1 {
-            // An option of a wrapper, such as `env -i` or `nice -n`.
-            at += 1;
+            words.next();
+            words.next();
+        } else if w.starts_with('-') {
+            let cur = words.next()?;
+            if words.peek().is_none() {
+                // Only option left — it IS the first word.
+                if matches!(cur, "cd" | "for" | "done" | "fi" | "{" | "}" | "(" | ")") {
+                    return None;
+                }
+                let name = cur.rsplit('/').next().unwrap_or(cur);
+                let name = name.strip_suffix(".cmd").or_else(|| name.strip_suffix(".exe")).unwrap_or(name);
+                return Some((cur.contains('/'), name, words));
+            }
         } else {
             break;
         }
     }
-    let first = words[at];
+    let first = words.next()?;
     if matches!(first, "cd" | "for" | "done" | "fi" | "{" | "}" | "(" | ")") {
         return None;
     }
     let name = first.rsplit('/').next().unwrap_or(first);
     let name = name.strip_suffix(".cmd").or_else(|| name.strip_suffix(".exe")).unwrap_or(name);
-    words.drain(..=at);
     Some((first.contains('/'), name, words))
+}
+
+fn sed_in_place_iter<'a>(args: &mut impl Iterator<Item = &'a str>) -> bool {
+    args.any(|a| {
+        a.starts_with("--in-place") || (a.starts_with('-') && !a.starts_with("--") && a[1..].bytes().take_while(u8::is_ascii_alphabetic).any(|c| c == b'i'))
+    })
+}
+
+/// The program a part starts with, after keywords, assignments and wrappers: whether it was
+/// given by a path, its name without path or `.cmd`/`.exe` suffix, and its arguments.
+#[allow(dead_code)]
+fn first_program(part: &str) -> Option<(bool, &str, Vec<&str>)> {
+    let (path, name, args) = first_program_iter(part)?;
+    Some((path, name, args.collect()))
 }
 
 /// What a shell command does to version control, in any of its parts: a commit, a push, a pull
@@ -364,26 +387,32 @@ pub fn vcs_actions(cmd: &str) -> VcsActions {
     let mut a = VcsActions::default();
     // The words that tell an action are whole pieces of the command, so a command that holds
     // none of them does none of the actions, and is not split.
-    if !["commit", "push", "create"].iter().any(|word| cmd.contains(word)) {
+    if !cmd.contains("commit") && !cmd.contains("push") && !cmd.contains("create") {
         return a;
     }
     // A here-string's word is data too, and `split` reads `<<` as the start of a heredoc.
-    let cmd = without_heredoc_bodies(cmd).replace("<<<", " ");
-    for part in &split(&cmd).parts {
-        let Some((_, program, args)) = first_program(part) else { continue };
+    let owned: Option<String> = cmd.contains("<<").then(|| without_heredoc_bodies(cmd).replace("<<<", " "));
+    let text = owned.as_deref().unwrap_or(cmd);
+    for part in &split(text).parts {
+        let Some((_, program, mut args)) = first_program_iter(part) else { continue };
         match program {
             "git" => {
-                let mut i = 0;
-                while args.get(i).is_some_and(|w| w.starts_with('-')) {
-                    i += if GIT_VALUE_OPTIONS.contains(&args[i]) { 2 } else { 1 };
+                while let Some(&w) = args.peek() {
+                    if !w.starts_with('-') {
+                        break;
+                    }
+                    args.next();
+                    if GIT_VALUE_OPTIONS.contains(&w) {
+                        args.next();
+                    }
                 }
-                match args.get(i).copied() {
+                match args.next() {
                     Some("commit") => a.commit = true,
                     Some("push") => a.push = true,
                     _ => {}
                 }
             }
-            "gh" if args.first() == Some(&"pr") && args.get(1) == Some(&"create") => a.pull_request = true,
+            "gh" if args.next() == Some("pr") && args.next() == Some("create") => a.pull_request = true,
             _ => {}
         }
     }
@@ -451,13 +480,6 @@ fn heredoc_at(cmd: &str) -> Option<usize> {
     None
 }
 
-/// `-i`, `-i.bak`, `-ni` or `--in-place` make `sed` edit the file.
-fn sed_in_place<S: AsRef<str>>(args: &[S]) -> bool {
-    args.iter().map(AsRef::as_ref).any(|a: &str| {
-        a.starts_with("--in-place") || (a.starts_with('-') && !a.starts_with("--") && a[1..].chars().take_while(char::is_ascii_alphabetic).any(|c| c == 'i'))
-    })
-}
-
 /// A command split at `&&`, `||`, `;`, `|`, `&` and line breaks outside quotes, with what the
 /// split saw on the way.
 struct Split<'a> {
@@ -493,13 +515,19 @@ fn split(cmd: &str) -> Split<'_> {
     let (mut single, mut double) = (false, false);
     let (mut start, mut i) = (0, 0);
     while i < b.len() {
-        let c = b[i];
-        let next = b.get(i + 1).copied();
         if single {
-            single = c != b'\'';
-            i += 1;
+            // Fast SIMD scan to the closing single quote (skips multi-KB inline scripts in one pass).
+            match memchr::memchr(b'\'', &b[i..]) {
+                Some(rel) => {
+                    single = false;
+                    i += rel + 1;
+                }
+                None => break,
+            }
             continue;
         }
+        let c = b[i];
+        let next = b.get(i + 1).copied();
         match c {
             b'\\' => {
                 // The character after it is taken as it is.
@@ -546,40 +574,44 @@ fn split(cmd: &str) -> Split<'_> {
 }
 
 fn read_only_part(part: &str) -> bool {
-    let mut words: Vec<&str> = part.split_whitespace().collect();
-    while let Some(w) = words.first() {
-        let assignment = w.split_once('=').is_some_and(|(name, _)| !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'));
-        if KEYWORDS.contains(w) || assignment {
-            words.remove(0);
+    let mut words = part.split_whitespace().peekable();
+    while let Some(&w) = words.peek() {
+        let assignment = w.split_once('=').is_some_and(|(name, _)| !name.is_empty() && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_'));
+        if KEYWORDS.contains(&w) || assignment {
+            words.next();
         } else {
             break;
         }
     }
-    let Some(&first) = words.first() else { return true };
+    let Some(first) = words.next() else { return true };
     if matches!(first, "done" | "fi" | "cd" | "{" | "}" | "(" | ")") {
         return true;
     }
     if first == "for" {
-        return words.get(2) == Some(&"in") || words.len() <= 2;
+        let _var = words.next();
+        return match words.next() {
+            Some("in") | None => true,
+            Some(_) => false,
+        };
     }
     let program = first.rsplit('/').next().unwrap_or(first);
     let program = program.strip_suffix(".cmd").or_else(|| program.strip_suffix(".exe")).unwrap_or(program);
-    let args = &words[1..];
     match program {
-        "git" => git_reads(args),
-        "sed" => !sed_in_place(args),
-        "find" => !args.iter().any(|a| matches!(*a, "-delete" | "-exec" | "-execdir" | "-ok" | "-okdir" | "-fprint" | "-fprint0" | "-fprintf" | "-fls")),
+        "git" => git_reads_iter(&mut words),
+        "sed" => !sed_in_place_iter(&mut words),
+        "find" => !words.any(|a| matches!(a, "-delete" | "-exec" | "-execdir" | "-ok" | "-okdir" | "-fprint" | "-fprint0" | "-fprintf" | "-fls")),
         p => READ_ONLY_PROGRAMS.contains(&p),
     }
 }
 
 /// `git [-C <dir>] [-c <k=v>] [--no-pager] <subcommand>` with a subcommand that only reads.
-fn git_reads(args: &[&str]) -> bool {
-    let mut i = 0;
-    while i < args.len() {
-        match args[i] {
-            "-C" | "-c" => i += 2,
-            a if a.starts_with('-') => i += 1,
+fn git_reads_iter<'a>(args: &mut impl Iterator<Item = &'a str>) -> bool {
+    while let Some(a) = args.next() {
+        match a {
+            "-C" | "-c" => {
+                args.next();
+            }
+            a if a.starts_with('-') => {}
             sub => return READ_ONLY_GIT.contains(&sub),
         }
     }

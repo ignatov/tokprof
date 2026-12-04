@@ -4,23 +4,21 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use serde_json::Value;
 use tokprof_core::api::ApiId;
 use tokprof_core::labels::display_path;
 use tokprof_core::model::{Chain, ChainKind, Compaction, CompactionTrigger, Request, Session, Usage};
 use tokprof_core::source::{AgentId, Decoder};
-use tokprof_logio::{parse_ts_ms, str_at, u64_at};
+use tokprof_logio::json::{self, Arena, Json, str_at, ts_ms, u64_at};
 
 /// The entries a fork copied from the log it came from, by `entry_key`: they count in that log.
 pub(crate) type Copied = Arc<HashSet<String>>;
 
 /// What tells one entry from another across logs: its `id` and its `timestamp`, which `/fork`,
 /// `/clone` and `--fork` keep when they copy it (pi 0.84.2).
-pub(crate) fn entry_key(v: &Value) -> Option<String> {
+pub(crate) fn entry_key(v: Json<'_>) -> Option<String> {
     Some(format!("{}@{}", str_at(v, "id")?, str_at(v, "timestamp").unwrap_or_default()))
 }
 
-#[derive(Clone)]
 pub(crate) struct Parser {
     session: Session,
     home: PathBuf,
@@ -33,21 +31,61 @@ pub(crate) struct Parser {
     compacted: bool,
     /// The sum of `usage.cost.total`, when a request carried one.
     cost: Option<f64>,
+    arena: Arena,
+}
+
+impl Clone for Parser {
+    fn clone(&self) -> Self {
+        Parser {
+            session: self.session.clone(),
+            home: self.home.clone(),
+            copied: self.copied.clone(),
+            requests: self.requests.clone(),
+            response_model: self.response_model.clone(),
+            changed_model: self.changed_model.clone(),
+            compacted: self.compacted,
+            cost: self.cost,
+            arena: Arena::new(),
+        }
+    }
 }
 
 impl Parser {
     pub(crate) fn new(agent: AgentId, id: String, home: PathBuf, copied: Copied) -> Parser {
-        Parser { session: Session::new(agent, id), home, copied, requests: Vec::new(), response_model: None, changed_model: None, compacted: false, cost: None }
+        Parser {
+            session: Session::new(agent, id),
+            home,
+            copied,
+            requests: Vec::new(),
+            response_model: None,
+            changed_model: None,
+            compacted: false,
+            cost: None,
+            arena: Arena::new(),
+        }
     }
 
+    #[cfg(test)]
     fn line(&mut self, line: &str) {
-        let Ok(v) = serde_json::from_str::<Value>(line) else { return };
-        let kind = str_at(&v, "type").unwrap_or_default();
+        self.feed_raw(line.as_bytes());
+    }
+
+    pub(crate) fn feed_raw(&mut self, raw: &[u8]) {
+        let mut arena = std::mem::take(&mut self.arena);
+        if let Some(v) = json::parse_unsorted_bytes(&arena, raw) {
+            self.record(v);
+        }
+        arena.reset();
+        self.arena = arena;
+    }
+
+    fn record(&mut self, v: Json<'_>) {
+        let kind = str_at(v, "type").unwrap_or_default();
         if kind == "session" {
-            if let Some(id) = str_at(&v, "id").filter(|id| !id.is_empty()) {
+            if let Some(id) = str_at(v, "id").filter(|id| !id.is_empty()) {
                 self.session.id = id.to_string();
             }
-            if let Some(cwd) = str_at(&v, "cwd").filter(|_| self.session.cwd.is_none()) {
+            if let Some(cwd) = str_at(v, "cwd").filter(|_| self.session.cwd.is_none()) {
                 self.session.project = display_path(cwd, None, &self.home);
                 self.session.cwd = Some(cwd.to_string());
             }
@@ -55,12 +93,12 @@ impl Parser {
         }
         // A fork's copy of an entry of the log it came from counts there; its model still
         // tells what a later compaction ran on.
-        let copy = entry_key(&v).is_some_and(|k| self.copied.contains(&k));
-        let ts = parse_ts_ms(v.get("timestamp"));
+        let copy = !self.copied.is_empty() && entry_key(v).is_some_and(|k| self.copied.contains(&k));
+        let ts = ts_ms(v.get("timestamp"));
         match kind {
-            "model_change" => self.changed_model = str_at(&v, "modelId").map(str::to_string),
+            "model_change" => self.changed_model = str_at(v, "modelId").map(str::to_string),
             "message" => {
-                let Some(m) = v.get("message").filter(|m| str_at(m, "role") == Some("assistant")) else { return };
+                let Some(m) = v.get("message").filter(|m| str_at(*m, "role") == Some("assistant")) else { return };
                 if let Some(model) = str_at(m, "model") {
                     self.response_model = Some(model.to_string());
                 }
@@ -71,7 +109,7 @@ impl Parser {
                 let model = self.response_model.clone().unwrap_or_else(|| "unknown".to_string());
                 let ended = ts.unwrap_or(0);
                 // The entry is written when the response ended; `durationMs` is how long it ran.
-                let sent = m.get("durationMs").and_then(Value::as_i64).map_or(ended, |d| ended - d.max(0));
+                let sent = m.get("durationMs").and_then(|v| v.as_i64()).map_or(ended, |d| ended - d.max(0));
                 let api = api_of(str_at(m, "api"), str_at(m, "provider"));
                 self.request(usage, ended, sent, model, api, false);
             }
@@ -93,12 +131,12 @@ impl Parser {
 
     /// One request, when its usage is not all zero: a response stopped before its first token
     /// is none.
-    fn request(&mut self, usage: &Value, ended: i64, sent: i64, model: String, api: ApiId, compaction_call: bool) {
+    fn request(&mut self, usage: Json<'_>, ended: i64, sent: i64, model: String, api: ApiId, compaction_call: bool) {
         let (input, output, read, written) = (u64_at(usage, "input"), u64_at(usage, "output"), u64_at(usage, "cacheRead"), u64_at(usage, "cacheWrite"));
         if input + output + read + written == 0 {
             return;
         }
-        if let Some(total) = usage.get("cost").and_then(|c| c.get("total")).and_then(Value::as_f64) {
+        if let Some(total) = usage.get("cost").and_then(|c| c.get("total")).and_then(|v| v.as_f64()) {
             *self.cost.get_or_insert(0.0) += total;
         }
         let long = u64_at(usage, "cacheWrite1h").min(written);
@@ -146,7 +184,7 @@ fn api_of(api: Option<&str>, provider: Option<&str>) -> ApiId {
 
 impl Decoder for Parser {
     fn feed(&mut self, record: &str) {
-        self.line(record);
+        self.feed_raw(record.as_bytes());
     }
 
     fn snapshot(&self) -> Session {
@@ -161,7 +199,7 @@ impl Decoder for Parser {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
+    use serde_json::{Value, json};
 
     const HEADER: &str =
         r#"{"type":"session","version":3,"id":"01a1a000-0000-7000-8000-000000000001","timestamp":"2026-11-01T10:00:00.000Z","cwd":"/h/src/app"}"#;
@@ -257,7 +295,9 @@ mod tests {
     #[test]
     fn a_fork_leaves_out_what_it_copied() {
         let copied = reply("a", "u", "10:00:01", "claude-sonnet-4-5", usage(1, 1, 0, 0));
-        let key = entry_key(&copied).unwrap();
+        let arena = Arena::new();
+        let s = copied.to_string();
+        let key = entry_key(json::parse(&arena, &s).unwrap()).unwrap();
         let compaction = json!({"type": "compaction", "id": "c", "parentId": "a", "timestamp": "2026-11-01T10:05:00Z", "usage": usage(5, 5, 0, 0)});
         let s = decode(&[copied, compaction], &[&key]);
         let r = &s.chains[0].requests;

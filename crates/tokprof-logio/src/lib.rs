@@ -1,6 +1,9 @@
 //! Reading agent logs, without knowing any agent: files that may be zstd- or gzip-compressed, their lines,
 //! and the JSON helpers every log format needs.
 
+use std::borrow::Cow;
+use std::cell::RefCell;
+use std::ffi::OsStr;
 use std::fs::{File, Metadata};
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::ops::ControlFlow;
@@ -24,8 +27,29 @@ pub fn open(path: &Path) -> Result<Box<dyn BufRead>> {
     }
 }
 
+/// Like [`open`], but with a small buffer (8 KiB) for callers that only read the first few lines
+/// of a file, so a compressed log does not decompress a megabyte for one header line.
+pub fn open_small(path: &Path) -> Result<Box<dyn BufRead>> {
+    const SMALL: usize = 8 * 1024;
+    if is_compressed(path) {
+        let reader: Box<dyn Read> = if is_gzip(path) {
+            Box::new(flate2::read::MultiGzDecoder::new(BufReader::with_capacity(SMALL, open_file(path)?)))
+        } else {
+            let zstd = zstd::stream::read::Decoder::with_buffer(BufReader::with_capacity(SMALL, open_file(path)?))
+                .map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?;
+            Box::new(zstd)
+        };
+        Ok(Box::new(BufReader::with_capacity(SMALL, reader)))
+    } else {
+        Ok(Box::new(BufReader::with_capacity(SMALL, open_file(path)?)))
+    }
+}
+
 /// How much is read from a log at once.
 const CHUNK: usize = 1 << 20;
+
+/// Compressed input read buffer size (larger than std's 8 KiB default to cut `read` syscalls).
+const COMPRESSED_IN_BUF: usize = 256 * 1024;
 
 /// How many chunks of a compressed log are decompressed ahead of the lines handed over.
 const AHEAD: usize = 4;
@@ -46,26 +70,101 @@ fn open_file(path: &Path) -> Result<File> {
 /// after the other.
 fn open_compressed(path: &Path) -> Result<Box<dyn Read + Send>> {
     if is_gzip(path) {
-        return Ok(Box::new(flate2::read::MultiGzDecoder::new(BufReader::new(open_file(path)?))));
+        return Ok(Box::new(flate2::read::MultiGzDecoder::new(BufReader::with_capacity(COMPRESSED_IN_BUF, open_file(path)?))));
     }
-    let zstd = zstd::stream::read::Decoder::new(open_file(path)?).map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?;
+    let zstd = zstd::stream::read::Decoder::with_buffer(BufReader::with_capacity(COMPRESSED_IN_BUF, open_file(path)?))
+        .map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?;
     Ok(Box::new(zstd))
+}
+
+thread_local! {
+    /// Per-thread reusable read and cross-chunk line buffers for plain log files, avoiding
+    /// 1 MiB `malloc`/`free` + page zeroing on every file opened.
+    static LINE_BUFS: RefCell<(Vec<u8>, Vec<u8>)> = const { RefCell::new((Vec::new(), Vec::new())) };
+}
+
+/// Minimum compressed file size to spawn a dedicated ahead-of-time decompression thread. Smaller
+/// compressed files decode inline on the caller's worker thread, avoiding thread oversubscription
+/// and involuntary context switches during parallel scans across hundreds of `.zst` logs.
+const AHEAD_MIN_BYTES: u64 = 16 * 1024 * 1024;
+
+/// Calls `f` for every raw line of a JSONL file (with its trailing `\n`, except a final line
+/// without one), before UTF-8 validation. Callers can filter out unwanted lines on bytes alone
+/// and convert only kept lines via [`from_utf8_or_lossy`].
+pub fn for_each_raw_line(path: &Path, f: impl FnMut(&[u8])) -> Result<()> {
+    if is_compressed(path) {
+        let spawn_ahead = std::fs::metadata(path).is_ok_and(|m| m.len() >= AHEAD_MIN_BYTES);
+        if spawn_ahead { read_compressed_raw(path, Ahead::spawn(open_compressed(path)?), f) } else { read_stream_raw(open_compressed(path)?, f) }
+    } else {
+        read_stream_raw(open_file(path)?, f)
+    }
+}
+
+fn read_stream_raw(mut reader: impl Read, mut f: impl FnMut(&[u8])) -> Result<()> {
+    LINE_BUFS.with(|cell| -> Result<()> {
+        let mut bufs = cell.borrow_mut();
+        let (buf, held) = &mut *bufs;
+        if buf.len() < CHUNK {
+            buf.resize(CHUNK, 0);
+        }
+        held.clear();
+        let res = (|| -> std::io::Result<()> {
+            loop {
+                let n = match reader.read(buf) {
+                    Ok(0) => {
+                        if !held.is_empty() {
+                            f(held);
+                        }
+                        return Ok(());
+                    }
+                    Ok(n) => n,
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(e) => return Err(e),
+                };
+                let chunk = &buf[..n];
+                let mut at = 0;
+                for newline in memchr::memchr_iter(b'\n', chunk) {
+                    let line = &chunk[at..=newline];
+                    if held.is_empty() {
+                        f(line);
+                    } else {
+                        held.extend_from_slice(line);
+                        f(held);
+                        held.clear();
+                    }
+                    at = newline + 1;
+                }
+                held.extend_from_slice(&chunk[at..]);
+            }
+        })();
+        if held.capacity() > CHUNK {
+            *held = Vec::new();
+        } else {
+            held.clear();
+        }
+        Ok(res?)
+    })
 }
 
 /// Calls `f` for every line of a JSONL file, tolerating invalid UTF-8. A compressed file is
 /// decompressed on a thread of its own, a few chunks ahead, so that its lines are handled while
 /// the next ones are decompressed; the lines and any error are the same as `open` gives.
-pub fn for_each_line(path: &Path, f: impl FnMut(&str)) -> Result<()> {
-    if is_compressed(path) { read_compressed(path, Ahead::spawn(open_compressed(path)?), f) } else { lines(open(path)?, f) }
+pub fn for_each_line(path: &Path, mut f: impl FnMut(&str)) -> Result<()> {
+    for_each_raw_line(path, |line| hand_text(line, &mut f))
 }
 
 /// The lines of a compressed log from the thread that decompresses it ahead, or, when the system
 /// refused that thread (a low limit on processes, say), read on this thread as `open` reads it.
-fn read_compressed(path: &Path, ahead: std::io::Result<Ahead>, f: impl FnMut(&str)) -> Result<()> {
+fn read_compressed_raw(path: &Path, ahead: std::io::Result<Ahead>, f: impl FnMut(&[u8])) -> Result<()> {
     match ahead {
-        Ok(ahead) => lines(ahead, f),
-        Err(_) => lines(open(path)?, f),
+        Ok(ahead) => Ok(raw_lines(ahead, f)?),
+        Err(_) => Ok(raw_lines(open(path)?, f)?),
     }
+}
+
+#[cfg(test)]
+fn read_compressed(path: &Path, ahead: std::io::Result<Ahead>, mut f: impl FnMut(&str)) -> Result<()> {
+    read_compressed_raw(path, ahead, |line| hand_text(line, &mut f))
 }
 
 /// The prefix of the names of the threads the log readers start to help the thread that reads:
@@ -162,6 +261,7 @@ fn stopped(panic: &(dyn std::any::Any + Send)) -> std::io::Error {
     })
 }
 
+#[cfg(test)]
 fn lines(reader: impl BufRead, mut f: impl FnMut(&str)) -> Result<()> {
     Ok(raw_lines(reader, |line| hand_text(line, &mut f))?)
 }
@@ -204,10 +304,21 @@ fn raw_lines(mut reader: impl BufRead, mut f: impl FnMut(&[u8])) -> std::io::Res
     }
 }
 
+/// Converts a raw line slice to UTF-8 using SIMD validation, falling back to lossy replacement
+/// only when invalid UTF-8 bytes are present.
+#[inline]
+pub fn from_utf8_or_lossy(line: &[u8]) -> Cow<'_, str> {
+    match simdutf8::basic::from_utf8(line) {
+        Ok(s) => Cow::Borrowed(s),
+        Err(_) => String::from_utf8_lossy(line),
+    }
+}
+
 /// Hands a line over as text, with what is not UTF-8 in it replaced. Whether it is UTF-8 is
 /// checked with the SIMD instructions of the processor, and as the standard library does without
 /// them.
-fn hand_text(line: &[u8], f: &mut impl FnMut(&str)) {
+#[inline]
+pub fn hand_text(line: &[u8], f: &mut impl FnMut(&str)) {
     match simdutf8::basic::from_utf8(line) {
         Ok(s) => f(s),
         Err(_) => f(&String::from_utf8_lossy(line)),
@@ -328,20 +439,44 @@ impl Needle {
     }
 
     /// Whether the line holds the text.
+    #[inline]
     pub fn is_in(&self, line: &str) -> bool {
         self.0.find(line.as_bytes()).is_some()
     }
 
+    /// Whether raw bytes hold the text.
+    #[inline]
+    pub fn is_in_bytes(&self, line: &[u8]) -> bool {
+        self.0.find(line).is_some()
+    }
+
+    /// First match index in raw bytes, if any.
+    #[inline]
+    pub fn find_bytes(&self, line: &[u8]) -> Option<usize> {
+        self.0.find(line)
+    }
+
     /// Whether the line holds the text right before one of `ends`.
+    #[inline]
     pub fn is_before(&self, line: &str, ends: &[&str]) -> bool {
         let rest = |at: usize| &line.as_bytes()[at + self.0.needle().len()..];
         self.0.find_iter(line.as_bytes()).any(|at| ends.iter().any(|end| rest(at).starts_with(end.as_bytes())))
+    }
+
+    /// Whether raw bytes hold the text right before one of `ends`.
+    #[inline]
+    pub fn is_before_bytes(&self, line: &[u8], ends: &[&[u8]]) -> bool {
+        let nlen = self.0.needle().len();
+        self.0.find_iter(line).any(|at| {
+            let rest = &line[at + nlen..];
+            ends.iter().any(|end| rest.starts_with(end))
+        })
     }
 }
 
 pub fn parse_ts_ms(v: Option<&Value>) -> Option<i64> {
     match v? {
-        Value::String(s) => chrono::DateTime::parse_from_rfc3339(s).ok().map(|t| t.timestamp_millis()),
+        Value::String(s) => json::parse_rfc3339_ms(s),
         Value::Number(n) => n.as_i64().map(|t| if t < 100_000_000_000 { t * 1000 } else { t }),
         _ => None,
     }
@@ -422,14 +557,32 @@ pub fn json_len(v: &Value) -> u64 {
 /// Calls `f` for every file under `dir`, at any depth, with its metadata. A directory that cannot
 /// be read adds nothing.
 pub fn walk(dir: &Path, f: &mut dyn FnMut(&Path, &Metadata)) {
+    walk_matching(dir, &|_| true, f);
+}
+
+/// Like [`walk`], but checks `want(file_name)` before calling `metadata()` on files, avoiding
+/// `fstatat` syscalls on directories and non-matching files where the OS reports `d_type` in
+/// directory entries. Symlinks fall back to `metadata()` to preserve symlink-following semantics.
+pub fn walk_matching(dir: &Path, want: &dyn Fn(&OsStr) -> bool, f: &mut dyn FnMut(&Path, &Metadata)) {
     let Ok(entries) = std::fs::read_dir(dir) else { return };
     for entry in entries.flatten() {
-        let Ok(meta) = entry.metadata() else { continue };
-        let path = entry.path();
-        if meta.is_dir() {
-            walk(&path, f);
-        } else if meta.is_file() {
-            f(&path, &meta);
+        let Ok(ft) = entry.file_type() else { continue };
+        if ft.is_dir() {
+            walk_matching(&entry.path(), want, f);
+        } else if ft.is_file() {
+            if want(&entry.file_name())
+                && let Ok(meta) = entry.metadata()
+            {
+                f(&entry.path(), &meta);
+            }
+        } else if ft.is_symlink() {
+            let Ok(meta) = entry.metadata() else { continue };
+            let path = entry.path();
+            if meta.is_dir() {
+                walk_matching(&path, want, f);
+            } else if meta.is_file() && want(&entry.file_name()) {
+                f(&path, &meta);
+            }
         }
     }
 }

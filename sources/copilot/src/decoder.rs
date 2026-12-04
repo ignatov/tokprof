@@ -13,6 +13,7 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 
+#[cfg(test)]
 use serde_json::Value;
 use tokprof_core::api::ApiId;
 use tokprof_core::labels::{command_head, display_path, exit_line, first_line, message_label};
@@ -22,7 +23,9 @@ use tokprof_core::model::{
 };
 use tokprof_core::source::{AgentId, Decoder};
 use tokprof_core::trigger::{CallClass, Pending, Trigger, VcsActions, command_class, vcs_actions};
-use tokprof_logio::{json_len, parse_ts_ms, str_at, u64_at};
+use tokprof_logio::json::{self, Arena, Json, json_len, str_at, ts_ms, u64_at};
+#[cfg(test)]
+use tokprof_logio::parse_ts_ms;
 
 /// Dollars at list price per credit.
 pub const USD_PER_CREDIT: f64 = 0.01;
@@ -49,11 +52,36 @@ pub fn model_name(id: &str) -> String {
     if id.starts_with("claude-") { id.replace('.', "-") } else { id.to_string() }
 }
 
-/// The `type` of a line that starts with it, read without parsing the line.
+#[cfg(test)]
 fn leading_type(line: &str) -> Option<&str> {
-    let rest = line.trim_start().strip_prefix("{\"type\":\"")?;
-    rest.split('"').next()
+    leading_type_bytes(line.as_bytes()).and_then(|b| std::str::from_utf8(b).ok())
 }
+
+#[cfg(test)]
+fn parse_line(line: &str) -> Option<Line> {
+    let arena = Arena::new();
+    parse_raw_line(&arena, line.as_bytes())
+}
+
+/// The `type` of a line that starts with it, read directly from raw bytes before UTF-8 validation.
+fn leading_type_bytes(raw: &[u8]) -> Option<&[u8]> {
+    let i = json::skip_ws(raw, 0);
+    let rest = raw.get(i..)?.strip_prefix(b"{\"type\":\"")?;
+    let end = rest.iter().position(|&b| b == b'"')?;
+    Some(&rest[..end])
+}
+
+const READ_BYTES: &[&[u8]] = &[
+    b"session.start",
+    b"session.usage_record",
+    b"session.compaction_complete",
+    b"assistant.turn_start",
+    b"assistant.message",
+    b"tool.execution_start",
+    b"tool.execution_complete",
+    b"user.message",
+    b"subagent.started",
+];
 
 /// What a usage record or a compaction's `compactionTokensUsed` gives.
 #[derive(Clone, Debug)]
@@ -68,9 +96,9 @@ pub(crate) struct UsageRec {
     api: ApiId,
 }
 
-fn usage_rec(u: &Value, ms: i64) -> UsageRec {
+fn usage_rec(u: Json<'_>, ms: i64) -> UsageRec {
     let (input, read, written, output) = (u64_at(u, "inputTokens"), u64_at(u, "cacheReadTokens"), u64_at(u, "cacheWriteTokens"), u64_at(u, "outputTokens"));
-    let ttl = u.get("cacheTtlSeconds").and_then(Value::as_f64).or_else(|| parse_ts_ms(u.get("cacheExpiresAt")).map(|expires| (expires - ms) as f64 / 1000.0));
+    let ttl = u.get("cacheTtlSeconds").and_then(|v| v.as_f64()).or_else(|| ts_ms(u.get("cacheExpiresAt")).map(|expires| (expires - ms) as f64 / 1000.0));
     let long = ttl.is_some_and(|s| s > LONG_TTL_S);
     let model = str_at(u, "model").filter(|m| !m.is_empty()).map(model_name);
     let api = match str_at(u, "apiEndpoint") {
@@ -96,8 +124,8 @@ fn usage_rec(u: &Value, ms: i64) -> UsageRec {
             output,
             reasoning: u64_at(u, "reasoningTokens").min(output),
         },
-        duration_ms: u.get("duration").and_then(Value::as_f64).map_or(0, |d| d.max(0.0) as i64),
-        credits: u.get("copilotUsage").and_then(|c| c.get("totalNanoAiu")).and_then(Value::as_f64).map(|n| n / 1e9),
+        duration_ms: u.get("duration").and_then(|v| v.as_f64()).map_or(0, |d| d.max(0.0) as i64),
+        credits: u.get("copilotUsage").and_then(|c| c.get("totalNanoAiu")).and_then(|v| v.as_f64()).map(|n| n / 1e9),
         api,
     }
 }
@@ -117,10 +145,10 @@ pub(crate) struct Call {
     first_string: Option<String>,
 }
 
-fn call(v: &Value) -> Option<Call> {
+fn call(v: Json<'_>) -> Option<Call> {
     let name = str_at(v, "name")?.to_string();
-    let args = v.get("arguments").unwrap_or(&Value::Null);
-    let arg = |k: &str| args.get(k).and_then(Value::as_str).filter(|s| !s.trim().is_empty());
+    let args = v.get("arguments").unwrap_or(Json::NULL);
+    let arg = |k: &str| args.get(k).and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty());
     let command = arg("command");
     let (target, input, class) = match name.as_str() {
         "bash" => (command.map(command_head), command.and_then(input_head), command.map_or(CallClass::System, command_class)),
@@ -133,7 +161,7 @@ fn call(v: &Value) -> Option<Call> {
         "skill" => (None, arg("skill").and_then(input_head), CallClass::OtherTools),
         _ => (None, None, CallClass::OtherTools),
     };
-    let first_string = args.as_object().and_then(|o| o.values().find_map(|v| v.as_str().filter(|s| !s.trim().is_empty()).and_then(input_head)));
+    let first_string = args.as_object().and_then(|o| o.iter().find_map(|(_, v)| v.as_str().filter(|s| !s.trim().is_empty()).and_then(input_head)));
     let vcs = if name == "bash" { command.map(vcs_actions).unwrap_or_default() } else { VcsActions::default() };
     Some(Call { id: str_at(v, "toolCallId")?.to_string(), args_chars: json_len(args), name, target, input, class, vcs, first_string })
 }
@@ -213,21 +241,41 @@ pub(crate) enum Line {
     },
 }
 
+#[inline]
 fn chars(s: &str) -> u64 {
-    s.chars().count() as u64
+    if s.is_ascii() { s.len() as u64 } else { s.chars().count() as u64 }
+}
+
+/// Counts Unicode scalar values of a JSON string node without decoding escapes when the raw
+/// string is pure ASCII (escaped or unescaped) and contains no `\u` escapes.
+#[inline]
+fn json_str_chars(v: Json<'_>) -> u64 {
+    if let (Some(raw), Some(len)) = (v.raw_str(), v.str_len())
+        && raw.is_ascii()
+        && (!v.is_escaped() || !raw.contains("\\u"))
+    {
+        return len as u64;
+    }
+    v.as_str().map_or(0, chars)
 }
 
 /// The line, when it is one the decoder reads.
-pub(crate) fn parse_line(line: &str) -> Option<Line> {
-    if leading_type(line).is_some_and(|t| !READ.contains(&t)) {
+pub(crate) fn parse_raw_line(arena: &Arena, raw: &[u8]) -> Option<Line> {
+    let lead = leading_type_bytes(raw);
+    if lead.is_some_and(|t| !READ_BYTES.contains(&t)) {
         return None;
     }
-    let Ok(v @ Value::Object(_)) = serde_json::from_str::<Value>(line) else { return None };
-    let kind = str_at(&v, "type").filter(|t| READ.contains(t))?;
+    // `assistant.message` inspects `arguments` keys in sorted order for `first_string`.
+    let need_sorted = lead.is_none() || lead == Some(b"assistant.message");
+    let v = if need_sorted { json::parse_bytes(arena, raw)? } else { json::parse_unsorted_bytes(arena, raw)? };
+    if !v.is_object() {
+        return None;
+    }
+    let kind = str_at(v, "type").filter(|t| READ.contains(t))?;
     let d = v.get("data")?;
-    let owned = |v: &Value, k: &str| str_at(v, k).filter(|s| !s.is_empty()).map(str::to_string);
-    let agent = owned(&v, "agentId");
-    let ts = parse_ts_ms(v.get("timestamp"));
+    let owned = |v: Json<'_>, k: &str| str_at(v, k).filter(|s| !s.is_empty()).map(str::to_string);
+    let agent = owned(v, "agentId");
+    let ts = ts_ms(v.get("timestamp"));
     Some(match kind {
         "session.start" => Line::Start { id: owned(d, "sessionId"), cwd: d.get("context").and_then(|c| owned(c, "cwd")), version: owned(d, "copilotVersion") },
         "session.usage_record" => Line::Usage { agent, rec: usage_rec(d.get("usage")?, ts?) },
@@ -235,9 +283,9 @@ pub(crate) fn parse_line(line: &str) -> Option<Line> {
             let ms = ts?;
             Line::Compacted {
                 ms,
-                success: d.get("success").and_then(Value::as_bool) == Some(true),
+                success: d.get("success").and_then(|v| v.as_bool()) == Some(true),
                 call: d.get("compactionTokensUsed").filter(|u| u.is_object()).map(|u| usage_rec(u, ms)),
-                summary: str_at(d, "summaryContent").map_or(0, chars),
+                summary: d.get("summaryContent").map_or(0, json_str_chars),
             }
         }
         "assistant.turn_start" => Line::TurnStart { agent, ms: ts? },
@@ -246,9 +294,9 @@ pub(crate) fn parse_line(line: &str) -> Option<Line> {
             ms: ts?,
             api_call: owned(d, "apiCallId"),
             model: owned(d, "model").map(|m| model_name(&m)),
-            text: str_at(d, "content").map_or(0, chars),
-            thinking: str_at(d, "reasoningText").map_or(0, chars),
-            calls: d.get("toolRequests").and_then(Value::as_array).map(|c| c.iter().filter_map(call).collect()).unwrap_or_default(),
+            text: d.get("content").map_or(0, json_str_chars),
+            thinking: d.get("reasoningText").map_or(0, json_str_chars),
+            calls: d.get("toolRequests").and_then(|v| v.as_array()).map(|c| c.iter().copied().filter_map(call).collect()).unwrap_or_default(),
         },
         "tool.execution_start" => Line::ToolStart {
             ms: ts?,
@@ -257,16 +305,18 @@ pub(crate) fn parse_line(line: &str) -> Option<Line> {
         },
         "tool.execution_complete" => {
             let content = d.get("result").and_then(|r| r.get("content"));
-            let text = content.and_then(Value::as_str).unwrap_or_default();
-            let failed = d.get("success").and_then(Value::as_bool) == Some(false);
+            let failed = d.get("success").and_then(|v| v.as_bool()) == Some(false);
             let err = d.get("error");
-            let exit = d.get("shellExecution").and_then(|s| s.get("exitCode")).and_then(Value::as_i64).filter(|&c| c != 0);
+            let exit = d.get("shellExecution").and_then(|s| s.get("exitCode")).and_then(|v| v.as_i64()).filter(|&c| c != 0);
             let (outcome, error) = match (failed, err.and_then(|e| str_at(e, "code"))) {
                 (true, Some("rejected")) => (Outcome::Refused, None),
                 (true, Some("denied")) => (Outcome::Denied, None),
-                (true, _) => (Outcome::Failed, err.and_then(|e| str_at(e, "message")).and_then(first_line).or_else(|| first_line(text))),
+                (true, _) => (
+                    Outcome::Failed,
+                    err.and_then(|e| str_at(e, "message")).and_then(first_line).or_else(|| first_line(content.and_then(|c| c.as_str()).unwrap_or_default())),
+                ),
                 (false, _) => match exit {
-                    Some(code) => (Outcome::Failed, Some(exit_line(code, text))),
+                    Some(code) => (Outcome::Failed, Some(exit_line(code, content.and_then(|c| c.as_str()).unwrap_or_default()))),
                     None => (Outcome::Worked, None),
                 },
             };
@@ -274,7 +324,7 @@ pub(crate) fn parse_line(line: &str) -> Option<Line> {
             Line::ToolEnd {
                 ms: ts?,
                 call: owned(d, "toolCallId")?,
-                chars: content.map_or(0, |c| c.as_str().map_or_else(|| json_len(c), chars)),
+                chars: content.map_or(0, |c| if c.str_len().is_some() { json_str_chars(c) } else { json_len(c) }),
                 outcome,
                 error,
                 background: prop("executionMode") == Some("async") || prop("detached") == Some("true"),
@@ -287,7 +337,7 @@ pub(crate) fn parse_line(line: &str) -> Option<Line> {
                 ms: ts?,
                 source: owned(d, "source"),
                 // What the model read as the message, when the log tells.
-                chars: chars(str_at(d, "transformedContent").unwrap_or(content)),
+                chars: d.get("transformedContent").filter(|v| v.str_len().is_some()).map_or_else(|| chars(content), json_str_chars),
                 label: message_label(content),
                 steering: str_at(d, "delivery") == Some("steering"),
             }
@@ -305,19 +355,26 @@ pub struct Parser {
     /// The `name` of the `workspace.yaml` beside the log.
     title: Option<String>,
     lines: Vec<Line>,
+    arena: Arena,
 }
 
 impl Parser {
     pub fn new(agent: AgentId, id: String, home: PathBuf, title: Option<String>) -> Parser {
-        Parser { agent, id, home, title, lines: Vec::new() }
+        Parser { agent, id, home, title, lines: Vec::new(), arena: Arena::new() }
+    }
+
+    pub(crate) fn feed_raw(&mut self, raw: &[u8]) {
+        self.arena.reset();
+        if let Some(line) = parse_raw_line(&self.arena, raw) {
+            self.lines.push(line);
+        }
+        self.arena.reset();
     }
 }
 
 impl Decoder for Parser {
     fn feed(&mut self, record: &str) {
-        if let Some(line) = parse_line(record) {
-            self.lines.push(line);
-        }
+        self.feed_raw(record.as_bytes());
     }
 
     fn snapshot(&self) -> Session {
@@ -961,7 +1018,11 @@ mod tests {
         let kinds =
             [Execute, ExecuteOutput, Execute, Read, Edit, Write, Search, Search, Fetch, Subagent, Subagent, Subagent, Manage, Manage, Manage, Other, Other];
         assert_eq!(names.map(tool_class), kinds);
-        let head = |name: &str, arguments: Value| call(&requested("t", name, arguments)).unwrap().input;
+        let head = |name: &str, arguments: Value| {
+            let arena = Arena::new();
+            let s = requested("t", name, arguments).to_string();
+            call(json::parse(&arena, &s).unwrap()).unwrap().input
+        };
         assert_eq!(head("bash", json!({"command": "cargo test\necho done"})).as_deref(), Some("cargo test"));
         assert_eq!(head("view", json!({"path": "/a/b.rs"})).as_deref(), Some("/a/b.rs"));
         assert_eq!(head("grep", json!({"pattern": "fn parse", "path": "src"})).as_deref(), Some("fn parse"));

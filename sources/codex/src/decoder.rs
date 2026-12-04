@@ -15,10 +15,11 @@
 //!   not counted.
 //! - Subagent threads name their parent in `session_meta.parent_thread_id`.
 
-use std::collections::HashMap;
+use std::collections::HashMap as StdHashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
 
+use foldhash::{HashMap, HashMapExt};
 #[cfg(test)]
 use serde_json::Value;
 use tokprof_core::api::ApiId;
@@ -38,6 +39,31 @@ use crate::tools::{self, tool_target};
 
 /// What marks the lines that repeat a response item for the UI, which are not read.
 static ITEM_COMPLETED: LazyLock<Needle> = LazyLock::new(|| Needle::new("\"item_completed\""));
+
+/// Byte needles for fast pre-filtering and JS `exec` scanning without heap allocations.
+struct CodexMarks {
+    kind: Needle,
+    token_count: Needle,
+    compact: Needle,
+    task_complete: Needle,
+    turn_aborted: Needle,
+    tools_dot: Needle,
+    cmd_colon: Needle,
+    qcmd_colon: Needle,
+}
+
+static CODEX_MARKS: LazyLock<CodexMarks> = LazyLock::new(|| CodexMarks {
+    kind: Needle::new("\"type\":\""),
+    token_count: Needle::new("\"token_count\""),
+    compact: Needle::new("compact"),
+    task_complete: Needle::new("\"task_complete\""),
+    turn_aborted: Needle::new("\"turn_aborted\""),
+    tools_dot: Needle::new("tools."),
+    cmd_colon: Needle::new("cmd:"),
+    qcmd_colon: Needle::new("\"cmd\":"),
+});
+
+const CODEX_KINDS: &[&[u8]] = &[b"session_meta\"", b"turn_context\"", b"compacted\"", b"response_item\"", b"token_usage_record\""];
 
 /// Size an image is counted as, in characters (roughly 1,400 tokens); low detail is 85 tokens.
 const IMAGE_CHARS: u64 = 5_000;
@@ -65,7 +91,7 @@ pub(crate) type RootOf = Arc<dyn Fn(&str) -> String + Send + Sync>;
 
 /// The names Codex shows for threads, by thread id, as `session_index.jsonl` holds them now: a
 /// thread renamed after its rollout was read shows its new name in the next snapshot.
-pub(crate) type Names = Arc<dyn Fn() -> Arc<HashMap<String, String>> + Send + Sync>;
+pub(crate) type Names = Arc<dyn Fn() -> Arc<StdHashMap<String, String>> + Send + Sync>;
 
 /// Reads a Codex rollout, one line at a time.
 #[derive(Clone)]
@@ -163,17 +189,246 @@ impl Parser {
         }
     }
 
+    #[cfg(test)]
     fn line(&mut self, line: &str) {
-        // Completed-item events repeat the response items for the UI.
-        if ITEM_COMPLETED.is_in(line) {
+        self.feed_raw(line.as_bytes());
+    }
+
+    /// Processes a raw Codex JSONL line directly from bytes: skips `item_completed` and
+    /// uninteresting `event_msg` lines before UTF-8 validation, streams multi-MB `compacted`
+    /// `replacement_history` arrays one item at a time so the arena stays small, and uses
+    /// unsorted JSON parsing on all other lines.
+    pub(crate) fn feed_raw(&mut self, raw: &[u8]) {
+        // Completed-item events repeat the response items for the UI (~1.2 GB of Codex rollouts).
+        if ITEM_COMPLETED.is_in_bytes(raw) {
             return;
         }
+        let marks = &*CODEX_MARKS;
+        let mut need_sorted = false;
+        if let Some(at) = marks.kind.find_bytes(raw) {
+            let rest = &raw[at + 8..];
+            if rest.starts_with(b"compacted\"") {
+                if self.try_compacted_raw(raw) {
+                    return;
+                }
+            } else if rest.starts_with(b"session_meta\"") {
+                // `session_meta.source.subagent` reads object fields in sorted key order (1 line/file).
+                need_sorted = true;
+            } else if rest.starts_with(b"event_msg\"") {
+                if !marks.token_count.is_in_bytes(rest)
+                    && !marks.compact.is_in_bytes(rest)
+                    && !marks.task_complete.is_in_bytes(rest)
+                    && !marks.turn_aborted.is_in_bytes(rest)
+                    && !marks.kind.is_before_bytes(rest, CODEX_KINDS)
+                {
+                    return;
+                }
+            } else if !rest.starts_with(b"response_item\"")
+                && !rest.starts_with(b"token_usage_record\"")
+                && !rest.starts_with(b"turn_context\"")
+                && !marks.kind.is_before_bytes(rest, CODEX_KINDS)
+                && !marks.token_count.is_in_bytes(raw)
+                && !marks.compact.is_in_bytes(raw)
+                && !marks.task_complete.is_in_bytes(raw)
+                && !marks.turn_aborted.is_in_bytes(raw)
+            {
+                // Also allow `"type": "session_meta"` with spaces via fallback only if `"type"` has whitespace.
+                if !raw.windows(7).any(|w| w == b"\"type\":") {
+                    return;
+                }
+            }
+        }
         let mut arena = std::mem::take(&mut self.arena);
-        if let Some(v) = json::parse(&arena, line) {
+        let parsed = if need_sorted { json::parse_bytes(&arena, raw) } else { json::parse_unsorted_bytes(&arena, raw) };
+        if let Some(v) = parsed {
             self.record(v, &arena);
         }
         arena.reset();
         self.arena = arena;
+    }
+
+    /// Streams a `compacted` line (typically 4–8 MiB with hundreds of `replacement_history`
+    /// items) one item at a time after validating the JSON framing up front, keeping the arena
+    /// tiny instead of allocating and freeing multi-MB bump chunks.
+    fn try_compacted_raw(&mut self, raw: &[u8]) -> bool {
+        let mut i = json::skip_ws(raw, 0);
+        if raw.get(i) != Some(&b'{') {
+            return false;
+        }
+        i = json::skip_ws(raw, i + 1);
+        if raw.get(i) == Some(&b'}') {
+            return false;
+        }
+        let mut is_compacted = false;
+        let mut ts: i64 = 0;
+        let mut payload_at: Option<usize> = None;
+        let mut seen_payload = false;
+
+        // Pass 1: validate top-level framing and locate `payload` via NEON `skip_value` (0 alloc).
+        loop {
+            if raw.get(i) != Some(&b'"') {
+                return false;
+            }
+            let k_start = i + 1;
+            let Some((k_end, _, k_esc, _)) = json::scan_string_bytes(raw, k_start) else { return false };
+            if k_esc {
+                return false;
+            }
+            let key = &raw[k_start..k_end - 1];
+            i = json::skip_ws(raw, k_end);
+            if raw.get(i) != Some(&b':') {
+                return false;
+            }
+            i = json::skip_ws(raw, i + 1);
+            match key {
+                b"type" => {
+                    let Some((end, s)) = read_plain_ascii_str(raw, i) else { return false };
+                    is_compacted = s == "compacted";
+                    if !is_compacted {
+                        return false;
+                    }
+                    i = end;
+                }
+                b"timestamp" => {
+                    if let Some((end, s)) = read_plain_ascii_str(raw, i) {
+                        ts = json::parse_rfc3339_ms(s).unwrap_or(0);
+                        i = end;
+                    } else {
+                        let tmp = Arena::new();
+                        let Some((v, end)) = json::parse_value_bytes_at(&tmp, raw, i, false) else { return false };
+                        ts = ts_ms(Some(v)).unwrap_or(0);
+                        i = end;
+                    }
+                }
+                b"payload" => {
+                    if seen_payload {
+                        return false;
+                    }
+                    seen_payload = true;
+                    payload_at = Some(i);
+                    let Some(end) = json::skip_value(raw, i) else { return false };
+                    i = end;
+                }
+                _ => {
+                    let Some(end) = json::skip_value(raw, i) else { return false };
+                    i = end;
+                }
+            }
+            i = json::skip_ws(raw, i);
+            match raw.get(i) {
+                Some(b',') => i = json::skip_ws(raw, i + 1),
+                Some(b'}') => {
+                    i += 1;
+                    break;
+                }
+                _ => return false,
+            }
+        }
+        if json::skip_ws(raw, i) != raw.len() || !is_compacted {
+            return false;
+        }
+
+        // Locate `replacement_history` array and `compaction_response_id` inside `payload`
+        // (already validated by `skip_value` above).
+        let mut history_start: Option<usize> = None;
+        let mut compaction_resp_id: Option<String> = None;
+        if let Some(pat) = payload_at
+            && raw.get(pat) == Some(&b'{')
+        {
+            let mut j = json::skip_ws(raw, pat + 1);
+            if raw.get(j) != Some(&b'}') {
+                loop {
+                    if raw.get(j) != Some(&b'"') {
+                        return false;
+                    }
+                    let k_start = j + 1;
+                    let Some((k_end, _, k_esc, _)) = json::scan_string_bytes(raw, k_start) else { return false };
+                    if k_esc {
+                        return false;
+                    }
+                    let key = &raw[k_start..k_end - 1];
+                    j = json::skip_ws(raw, k_end);
+                    if raw.get(j) != Some(&b':') {
+                        return false;
+                    }
+                    j = json::skip_ws(raw, j + 1);
+                    match key {
+                        b"replacement_history" => {
+                            if raw.get(j) == Some(&b'[') {
+                                history_start = Some(j);
+                            } else {
+                                history_start = None;
+                            }
+                            let Some(end) = json::skip_value(raw, j) else { return false };
+                            j = end;
+                        }
+                        b"compaction_response_id" => {
+                            if let Some((end, s)) = read_plain_ascii_str(raw, j) {
+                                compaction_resp_id = Some(s.to_string());
+                                j = end;
+                            } else {
+                                let tmp = Arena::new();
+                                let Some((v, end)) = json::parse_value_bytes_at(&tmp, raw, j, false) else { return false };
+                                compaction_resp_id = v.as_str().map(str::to_string);
+                                j = end;
+                            }
+                        }
+                        _ => {
+                            let Some(end) = json::skip_value(raw, j) else { return false };
+                            j = end;
+                        }
+                    }
+                    j = json::skip_ws(raw, j);
+                    match raw.get(j) {
+                        Some(b',') => j = json::skip_ws(raw, j + 1),
+                        Some(b'}') => break,
+                        _ => return false,
+                    }
+                }
+            }
+        }
+
+        // Whole JSON line validated cleanly; now stream each `replacement_history` item through a
+        // freshly reset arena so memory stays bounded to one item.
+        self.history.clear();
+        self.trailing_outputs = 0;
+        if let Some(arr_at) = history_start {
+            let mut j = json::skip_ws(raw, arr_at + 1);
+            if raw.get(j) != Some(&b']') {
+                let mut arena = std::mem::take(&mut self.arena);
+                loop {
+                    arena.reset();
+                    let Some((item, end)) = json::parse_value_bytes_at(&arena, raw, j, false) else {
+                        arena.reset();
+                        self.arena = arena;
+                        return false;
+                    };
+                    self.push_item(item, None, &arena);
+                    j = json::skip_ws(raw, end);
+                    match raw.get(j) {
+                        Some(b',') => j = json::skip_ws(raw, j + 1),
+                        Some(b']') => break,
+                        _ => {
+                            arena.reset();
+                            self.arena = arena;
+                            return false;
+                        }
+                    }
+                }
+                arena.reset();
+                self.arena = arena;
+            }
+        }
+        self.trailing_outputs = 0;
+        for s in &mut self.streams {
+            s.compacted = true;
+            s.prompt_len = None;
+        }
+        self.session.compactions.push(Compaction { ts_ms: ts, kind: CompactionTrigger::Unknown });
+        if let Some(&Some(at)) = compaction_resp_id.as_deref().and_then(|id| self.responses.get(id)) {
+            self.streams[0].requests[at].compaction_call = true;
+        }
+        true
     }
 
     /// Takes a line that was read: its value, and the arena the value lives in.
@@ -441,14 +696,16 @@ impl Parser {
                 let name = name.as_deref().unwrap_or(logged);
                 // The arguments of a function call, which the log holds as the text of a JSON value.
                 let mut parsed = Json::NULL;
+                let mut exec_cmd_head: Option<String> = None;
                 let (tool, target, chars, vcs) = if ty == "custom_tool_call" {
                     let input = str_at(item, "input").unwrap_or_default();
-                    self.item_calls = code_calls(name, input);
-                    let (tool, target) = code_target(name, input, cwd, &self.home);
-                    (tool, target, input.len() as u64, code_vcs(name, input))
+                    let analyzed = analyze_exec_code(name, input, cwd, &self.home);
+                    self.item_calls = analyzed.calls;
+                    exec_cmd_head = analyzed.first_cmd;
+                    (analyzed.tool, analyzed.target, input.len() as u64, analyzed.vcs)
                 } else {
                     let args = str_at(item, "arguments").unwrap_or_default();
-                    parsed = json::parse(arena, args).unwrap_or(Json::NULL);
+                    parsed = json::parse_unsorted(arena, args).unwrap_or(Json::NULL);
                     self.item_calls = vec![call_class(name, parsed)];
                     let vcs = shell_command(name, parsed).map(|c| vcs_actions(&c)).unwrap_or_default();
                     (name.to_string(), call_target(name, parsed, cwd, &self.home), args.len() as u64, vcs)
@@ -459,12 +716,17 @@ impl Parser {
                 if let Some(id) = str_at(item, "call_id") {
                     self.tools_by_call.insert(id.to_string(), (tool.clone(), target.clone()));
                 }
-                let input = if ty == "custom_tool_call" {
-                    code_input(&tool, str_at(item, "input").unwrap_or_default(), target.as_deref(), cwd, &self.home)
+                let input_head = if ty == "custom_tool_call" {
+                    match tool.as_str() {
+                        "apply_patch" => target.clone().or_else(|| patched_file(str_at(item, "input").unwrap_or_default(), cwd, &self.home)),
+                        "spawn_agent" => target.clone(),
+                        "exec_command" => exec_cmd_head.as_deref().and_then(tokprof_core::model::input_head),
+                        _ => None,
+                    }
                 } else {
                     call_input(name, parsed, target.as_deref())
                 };
-                self.item_call = Some((tool.clone(), input));
+                self.item_call = Some((tool.clone(), input_head));
                 (vec![block(BlockKind::ToolUse, logged.len() as u64 + chars, Some(tool), target)], true)
             }
             "function_call_output" | "custom_tool_call_output" => {
@@ -689,15 +951,132 @@ fn call_input(name: &str, args: Json<'_>, target: Option<&str>) -> Option<String
     }
 }
 
-/// The input head of a custom tool call: for an `exec` call with one inner tool, that tool's, as
-/// `code_target` names it, or the file a direct `apply_patch` call patched.
-fn code_input(tool: &str, code: &str, target: Option<&str>, cwd: Option<&str>, home: &Path) -> Option<String> {
-    match tool {
-        "apply_patch" => target.map(str::to_string).or_else(|| patched_file(code, cwd, home)),
-        "spawn_agent" => target.map(str::to_string),
-        "exec_command" => js_string(code, "cmd").as_deref().and_then(tokprof_core::model::input_head),
-        _ => None,
+/// Single-pass analysis of a custom tool call (`apply_patch` or `exec` JavaScript), computing
+/// inner tool calls, tool/target, VCS actions and first `cmd` in one scan over `tools.` without
+/// repeated substring searches or `format!` allocations.
+struct AnalyzedExec {
+    calls: Vec<CallClass>,
+    tool: String,
+    target: Option<String>,
+    vcs: VcsActions,
+    first_cmd: Option<String>,
+}
+
+fn analyze_exec_code(name: &str, code: &str, cwd: Option<&str>, home: &Path) -> AnalyzedExec {
+    let bytes = code.as_bytes();
+    let marks = &*CODEX_MARKS;
+    // Collect `tools.` offsets using SIMD `Needle`.
+    let mut starts: Vec<usize> = Vec::new();
+    let mut off = 0;
+    while let Some(rel) = marks.tools_dot.find_bytes(&bytes[off..]) {
+        let pos = off + rel;
+        starts.push(pos);
+        off = pos + 6;
     }
+
+    let mut inner: Vec<&str> = Vec::new();
+    let mut calls: Vec<CallClass> = Vec::new();
+    let mut vcs = VcsActions::default();
+    let is_apply_patch = name == "apply_patch";
+
+    for (idx, &at) in starts.iter().enumerate() {
+        let seg_end = starts.get(idx + 1).copied().unwrap_or(code.len());
+        let segment = &code[at..seg_end];
+        let ident_bytes = &segment.as_bytes()[6..];
+        let ident_len = ident_bytes.iter().take_while(|b| b.is_ascii_alphanumeric() || **b == b'_').count();
+        if ident_len == 0 {
+            continue;
+        }
+        let ident = &segment[6..6 + ident_len];
+        if !inner.contains(&ident) {
+            inner.push(ident);
+        }
+        if !is_apply_patch {
+            match ident {
+                "exec_command" => {
+                    let cmd = js_cmd_string(segment);
+                    if let Some(c) = cmd {
+                        calls.push(command_class(&c));
+                        let a = vcs_actions(&c);
+                        vcs.commit |= a.commit;
+                        vcs.push |= a.push;
+                        vcs.pull_request |= a.pull_request;
+                    } else {
+                        calls.push(CallClass::System);
+                    }
+                }
+                "apply_patch" => calls.push(CallClass::Editing),
+                "spawn_agent" => calls.push(CallClass::Subagents),
+                _ => calls.push(CallClass::OtherTools),
+            }
+        }
+    }
+
+    if is_apply_patch {
+        calls.push(CallClass::Editing);
+    } else if calls.is_empty() {
+        calls.push(CallClass::OtherTools);
+    }
+
+    let mut first_cmd = None;
+    let (tool, target) = match inner.as_slice() {
+        [] => (name.to_string(), None),
+        [one] => {
+            let target = match *one {
+                "exec_command" => {
+                    first_cmd = js_cmd_string(code);
+                    first_cmd.as_deref().map(command_head)
+                }
+                "apply_patch" => patched_file(code, cwd, home),
+                t => crate::tools::tool_target(t, Json::NULL, cwd, home),
+            };
+            ((*one).to_string(), target)
+        }
+        many => (name.to_string(), Some(many.join(", "))),
+    };
+
+    AnalyzedExec { calls, tool, target, vcs, first_cmd }
+}
+
+/// Reads an unescaped ASCII JSON string starting at `at` (expecting `"`), returning `(end, str)`.
+#[inline]
+fn read_plain_ascii_str(raw: &[u8], at: usize) -> Option<(usize, &str)> {
+    if raw.get(at) != Some(&b'"') {
+        return None;
+    }
+    let start = at + 1;
+    let (end, _, escaped, _) = json::scan_string_bytes(raw, start)?;
+    if escaped {
+        return None;
+    }
+    let slice = &raw[start..end - 1];
+    if !slice.is_ascii() {
+        return None;
+    }
+    Some((end, unsafe { std::str::from_utf8_unchecked(slice) }))
+}
+
+/// Zero-allocation fast path for `js_string(code, "cmd")` using prebuilt SIMD needles.
+fn js_cmd_string(code: &str) -> Option<String> {
+    let marks = &*CODEX_MARKS;
+    let bytes = code.as_bytes();
+    let at = marks.cmd_colon.find_bytes(bytes).or_else(|| marks.qcmd_colon.find_bytes(bytes))?;
+    let rest = code[at..].split_once(':')?.1.trim_start();
+    let quote = rest.chars().next().filter(|c| matches!(c, '"' | '\'' | '`'))?;
+    let mut out = String::new();
+    let mut escaped = false;
+    for c in rest[1..].chars() {
+        match (escaped, c) {
+            (true, c) => {
+                out.push(if c == 'n' { ' ' } else { c });
+                escaped = false;
+            }
+            (false, '\\') => escaped = true,
+            (false, c) if c == quote => return Some(out),
+            (false, c) => out.push(c),
+        }
+    }
+    None
 }
 
 /// The name of a call of an MCP server's tool that the item names by its server's `namespace`
@@ -710,25 +1089,19 @@ fn mcp_name(item: Json<'_>) -> Option<String> {
 
 /// Codex's `exec` tool takes JavaScript that calls the real tools (`tools.exec_command(...)`);
 /// a single inner tool becomes the tool, with its command or patched file as the target.
+#[cfg(test)]
 fn code_target(name: &str, code: &str, cwd: Option<&str>, home: &Path) -> (String, Option<String>) {
-    let mut inner: Vec<String> = Vec::new();
-    for (at, _) in code.match_indices("tools.") {
-        let ident: String = code[at + 6..].chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
-        if !ident.is_empty() && !inner.contains(&ident) {
-            inner.push(ident);
-        }
-    }
-    match inner.as_slice() {
-        [] => (name.to_string(), None),
-        [one] => {
-            let target = match one.as_str() {
-                "exec_command" => js_string(code, "cmd").map(|c| command_head(&c)),
-                "apply_patch" => patched_file(code, cwd, home),
-                t => crate::tools::tool_target(t, Json::NULL, cwd, home),
-            };
-            (one.clone(), target)
-        }
-        many => (name.to_string(), Some(many.join(", "))),
+    let a = analyze_exec_code(name, code, cwd, home);
+    (a.tool, a.target)
+}
+
+#[cfg(test)]
+fn code_input(tool: &str, code: &str, target: Option<&str>, cwd: Option<&str>, home: &Path) -> Option<String> {
+    match tool {
+        "apply_patch" => target.map(str::to_string).or_else(|| patched_file(code, cwd, home)),
+        "spawn_agent" => target.map(str::to_string),
+        "exec_command" => js_cmd_string(code).as_deref().and_then(tokprof_core::model::input_head),
+        _ => None,
     }
 }
 
@@ -751,26 +1124,6 @@ fn shell_command(name: &str, args: Json<'_>) -> Option<String> {
     }
 }
 
-/// What the commands of a custom tool did to version control: the `exec` tool's inner
-/// `tools.exec_command(...)` calls, each with its `cmd`.
-fn code_vcs(name: &str, code: &str) -> VcsActions {
-    if name == "apply_patch" {
-        return VcsActions::default();
-    }
-    let starts: Vec<usize> = code.match_indices("tools.exec_command").map(|(at, _)| at).collect();
-    let mut all = VcsActions::default();
-    for (i, &at) in starts.iter().enumerate() {
-        let segment = &code[at..starts.get(i + 1).copied().unwrap_or(code.len())];
-        if let Some(cmd) = js_string(segment, "cmd") {
-            let a = vcs_actions(&cmd);
-            all.commit |= a.commit;
-            all.push |= a.push;
-            all.pull_request |= a.pull_request;
-        }
-    }
-    all
-}
-
 /// What a Codex function call did, for the trigger and activity of the request after it.
 fn call_class(name: &str, args: Json<'_>) -> CallClass {
     match name {
@@ -779,53 +1132,6 @@ fn call_class(name: &str, args: Json<'_>) -> CallClass {
         "spawn_agent" => CallClass::Subagents,
         _ => CallClass::OtherTools,
     }
-}
-
-/// What the calls of a custom tool did. The `exec` tool's JavaScript is read by its inner
-/// `tools.<name>(...)` calls, one class each; a command that is not a plain string literal is
-/// a file and system command.
-fn code_calls(name: &str, code: &str) -> Vec<CallClass> {
-    if name == "apply_patch" {
-        return vec![CallClass::Editing];
-    }
-    let starts: Vec<usize> = code.match_indices("tools.").map(|(at, _)| at).collect();
-    let mut kinds = Vec::new();
-    for (i, &at) in starts.iter().enumerate() {
-        let segment = &code[at..starts.get(i + 1).copied().unwrap_or(code.len())];
-        let ident: String = segment[6..].chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
-        kinds.push(match ident.as_str() {
-            "" => continue,
-            "exec_command" => js_string(segment, "cmd").map_or(CallClass::System, |c| command_class(&c)),
-            "apply_patch" => CallClass::Editing,
-            "spawn_agent" => CallClass::Subagents,
-            _ => CallClass::OtherTools,
-        });
-    }
-    if kinds.is_empty() {
-        kinds.push(CallClass::OtherTools);
-    }
-    kinds
-}
-
-/// The string value of `field:` in JavaScript source, with any quote style.
-fn js_string(code: &str, field: &str) -> Option<String> {
-    let at = code.find(&format!("{field}:")).or_else(|| code.find(&format!("\"{field}\":")))?;
-    let rest = code[at..].split_once(':')?.1.trim_start();
-    let quote = rest.chars().next().filter(|c| matches!(c, '"' | '\'' | '`'))?;
-    let mut out = String::new();
-    let mut escaped = false;
-    for c in rest[1..].chars() {
-        match (escaped, c) {
-            (true, c) => {
-                out.push(if c == 'n' { ' ' } else { c });
-                escaped = false;
-            }
-            (false, '\\') => escaped = true,
-            (false, c) if c == quote => return Some(out),
-            (false, c) => out.push(c),
-        }
-    }
-    None
 }
 
 fn patched_file(patch: &str, cwd: Option<&str>, home: &Path) -> Option<String> {
@@ -838,7 +1144,7 @@ fn patched_file(patch: &str, cwd: Option<&str>, home: &Path) -> Option<String> {
 
 impl Decoder for Parser {
     fn feed(&mut self, record: &str) {
-        self.line(record);
+        self.feed_raw(record.as_bytes());
     }
 
     fn snapshot(&self) -> Session {

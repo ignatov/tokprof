@@ -141,10 +141,23 @@ impl SetupSpend {
     pub fn add(&mut self, f: &Fact) {
         let v = Values { tokens: f.tokens, usd: f.usd.unwrap_or(0.0), avoidable: f.avoidable_usd };
         self.priced |= f.usd.is_some();
-        self.spend.entry(f.agent.clone()).or_default().add(v);
+        if let Some(entry) = self.spend.get_mut(f.agent) {
+            entry.add(v);
+        } else {
+            self.spend.insert(f.agent.clone(), v);
+        }
         let Some(source) = setup_source(f.kind, f.class, f.target) else { return };
         let subagents = if f.chain_kind == ChainKind::Subagent { v } else { Values::default() };
-        self.by_source.entry((f.agent.clone(), source.to_string())).or_default().add(SetupCost { all: v, subagents });
+        let cost = SetupCost { all: v, subagents };
+        if self.by_source.len() <= 24 {
+            for ((a, s), dst) in &mut self.by_source {
+                if a == f.agent && s == source {
+                    dst.add(cost);
+                    return;
+                }
+            }
+        }
+        self.by_source.entry((f.agent.clone(), source.to_string())).or_default().add(cost);
     }
 
     pub fn merge(&mut self, o: SetupSpend) {

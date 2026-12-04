@@ -92,9 +92,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 
 /// Reads a log whole, as a reader that keeps nothing does.
 pub(crate) fn read_whole(source: &dyn LogSource, s: &SessionRef) -> Result<Session> {
-    let mut decoder = source.decoder(s);
-    source.open(s)?.for_each(&mut |record| decoder.feed(record))?;
-    Ok(decoder.finish())
+    source.read_whole(s)
 }
 
 impl Kept {

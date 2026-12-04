@@ -11,6 +11,9 @@ publish.workspace = true
 tokprof-core.workspace = true
 tokprof-logio.workspace = true
 anyhow.workspace = true
+foldhash.workspace = true
+memchr.workspace = true
+rayon.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]

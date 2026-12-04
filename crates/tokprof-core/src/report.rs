@@ -317,10 +317,36 @@ pub struct WhatIf {
 #[derive(Default)]
 pub struct ModelSpend {
     pub models: BTreeMap<(AgentId, String), ModelTotals>,
-    sessions: HashMap<(AgentId, String), SessionTotals>,
+    /// Keyed by short session id (so `fact()` looks up by `&str` without allocating a `String`
+    /// or cloning `AgentId`), with one entry per agent sharing that short id (almost always 1).
+    sessions: HashMap<String, Vec<(AgentId, SessionTotals)>>,
 }
 
 impl ModelSpend {
+    fn model_mut(&mut self, agent: &AgentId, model: &str) -> &mut ModelTotals {
+        if self.models.len() <= 24 {
+            // Avoid allocating `model.to_string()` and cloning `AgentId` on every fact/request.
+            let found = self.models.iter_mut().find(|((a, m), _)| a == agent && m == model).map(|(_, v)| v as *mut ModelTotals);
+            if let Some(ptr) = found {
+                // SAFETY: `ptr` borrows `self.models` exclusively and we return immediately.
+                return unsafe { &mut *ptr };
+            }
+        }
+        self.models.entry((agent.clone(), model.to_string())).or_default()
+    }
+
+    fn session_mut(&mut self, agent: &AgentId, short_id: &str) -> &mut SessionTotals {
+        if !self.sessions.contains_key(short_id) {
+            self.sessions.insert(short_id.to_string(), Vec::new());
+        }
+        let entries = self.sessions.get_mut(short_id).expect("inserted above");
+        if let Some(pos) = entries.iter().position(|(a, _)| a == agent) {
+            return &mut entries[pos].1;
+        }
+        entries.push((agent.clone(), SessionTotals::default()));
+        &mut entries.last_mut().expect("pushed above").1
+    }
+
     /// The models, most expensive first, as the summary's table lists them; the rows without
     /// usage last.
     pub fn by_cost(&self) -> Vec<(&(AgentId, String), &ModelTotals)> {
@@ -346,13 +372,19 @@ impl ModelSpend {
                 a.add(b);
             }
         }
-        for (k, v) in o.sessions {
-            let s = self.sessions.entry(k).or_default();
-            s.ours += v.ours;
-            s.reported = max_opt(s.reported, v.reported);
-            s.no_usage |= v.no_usage;
-            s.span = union(s.span, v.span);
-            s.clients.extend(v.clients);
+        for (short_id, entries) in o.sessions {
+            let dst_entries = self.sessions.entry(short_id).or_default();
+            for (agent, v) in entries {
+                if let Some((_, s)) = dst_entries.iter_mut().find(|(a, _)| *a == agent) {
+                    s.ours += v.ours;
+                    s.reported = max_opt(s.reported, v.reported);
+                    s.no_usage |= v.no_usage;
+                    s.span = union(s.span, v.span);
+                    s.clients.extend(v.clients);
+                } else {
+                    dst_entries.push((agent, v));
+                }
+            }
         }
     }
 }
@@ -360,7 +392,7 @@ impl ModelSpend {
 impl Sink for ModelSpend {
     fn session(&mut self, s: &Session) {
         // Keyed by the short id that facts carry; subagent files share their parent's id.
-        let e = self.sessions.entry((s.agent.clone(), s.short_id().to_string())).or_default();
+        let e = self.session_mut(&s.agent, s.short_id());
         e.reported = max_opt(e.reported, s.reported_usd);
         e.no_usage |= s.chains.iter().flat_map(|c| &c.requests).any(|r| r.no_usage);
         let times = s.chains.iter().flat_map(|c| &c.requests).map(|r| r.ts_ms);
@@ -376,7 +408,7 @@ impl Sink for ModelSpend {
     }
 
     fn request(&mut self, r: &RequestRecord) {
-        let m = self.models.entry((r.agent.clone(), r.model.to_string())).or_default();
+        let m = self.model_mut(r.agent, r.model);
         m.requests += 1;
         m.with_prompt += r.composition as u64;
         m.without_usage += u64::from(r.no_usage);
@@ -387,10 +419,16 @@ impl Sink for ModelSpend {
 
     fn fact(&mut self, f: &Fact) {
         let values = Values { tokens: f.tokens, usd: f.usd.unwrap_or(0.0), avoidable: f.avoidable_usd };
-        let m = self.models.entry((f.agent.clone(), f.model.to_string())).or_default();
-        m.by_component[Component::ALL.iter().position(|c| *c == f.component).unwrap_or(0)].add(values);
+        let comp = match f.component {
+            Component::Read => 0,
+            Component::Write => 1,
+            Component::Rewrite => 2,
+            Component::Uncached => 3,
+            Component::Output => 4,
+        };
+        self.model_mut(f.agent, f.model).by_component[comp].add(values);
         if let Some(usd) = f.usd {
-            self.sessions.entry((f.agent.clone(), f.session.to_string())).or_default().ours += usd;
+            self.session_mut(f.agent, f.session).ours += usd;
         }
     }
 }
@@ -539,8 +577,16 @@ impl Sink for ClientSpend {
     }
 
     fn request(&mut self, r: &RequestRecord) {
-        let row = self.rows.entry((r.agent.clone(), r.client.to_string())).or_default();
-        row.spend.add(Spend { requests: 1, tokens: (r.usage.prompt() + r.usage.output) as f64, usd: r.price.map_or(0.0, |p| p.cost(&r.usage)) });
+        let spend = Spend { requests: 1, tokens: (r.usage.prompt() + r.usage.output) as f64, usd: r.price.map_or(0.0, |p| p.cost(&r.usage)) };
+        let row = if self.rows.len() <= 16
+            && let Some(ptr) = self.rows.iter_mut().find(|((a, c), _)| a == r.agent && c == r.client).map(|(_, v)| v as *mut ClientTotals)
+        {
+            // SAFETY: `ptr` borrows `self.rows` exclusively for this statement.
+            unsafe { &mut *ptr }
+        } else {
+            self.rows.entry((r.agent.clone(), r.client.to_string())).or_default()
+        };
+        row.spend.add(spend);
         if !row.sessions.contains(&self.session) {
             row.sessions.insert(self.session.clone());
         }
@@ -656,7 +702,7 @@ impl ModelSpend {
         let in_time = |s: &SessionTotals| !windowed || s.span.is_some_and(|(first, last)| window.accepts(first) && window.accepts(last));
         let inside = |s: &SessionTotals| in_time(s) && s.clients.iter().all(|c| window.keeps_client(c));
         let mut by_agent: BTreeMap<(&AgentId, bool), (f64, f64, usize)> = BTreeMap::new();
-        for ((agent, _), s) in self.sessions.iter().filter(|(_, s)| inside(s)) {
+        for (agent, s) in self.sessions.values().flat_map(|v| v.iter()).filter(|(_, s)| inside(s)) {
             if let Some(r) = s.reported {
                 let e = by_agent.entry((agent, s.no_usage)).or_default();
                 *e = (e.0 + s.ours, e.1 + r, e.2 + 1);

@@ -368,6 +368,10 @@ pub struct ToolTable {
     pending_servers: Vec<String>,
     /// The windows of the chain being walked.
     windows: Windows,
+    /// Reusable lookup keys for `self.rows` (plain and shell) so `fact()`, `block_entered()` and
+    /// `tool_share()` do zero `String` allocations on existing rows.
+    scratch_plain: ToolKey,
+    scratch_shell: ToolKey,
 }
 
 /// What to sort the tool rows by.
@@ -498,6 +502,45 @@ impl ToolTable {
         }
         r
     }
+
+    /// Zero-allocation lookup for an existing row in `self.rows`, falling back to allocating the
+    /// key only on the first occurrence of a `(tool, cmd)` pair.
+    fn row_ref(&mut self, tool: &str, target: Option<&str>, class: Class) -> &mut ToolRow {
+        let shell = matches!(class, Class::Tool(ToolClass::Execute | ToolClass::ExecuteOutput));
+        let cmd = if shell { target } else { None };
+        let scratch = match cmd {
+            Some(c) => {
+                self.scratch_shell.0.clear();
+                self.scratch_shell.0.push_str(tool);
+                match &mut self.scratch_shell.1 {
+                    Some(s) => {
+                        s.clear();
+                        s.push_str(c);
+                    }
+                    None => self.scratch_shell.1 = Some(c.to_string()),
+                }
+                &self.scratch_shell
+            }
+            None => {
+                self.scratch_plain.0.clear();
+                self.scratch_plain.0.push_str(tool);
+                &self.scratch_plain
+            }
+        };
+        if !self.rows.contains_key(scratch) {
+            self.rows.insert((tool.to_string(), cmd.map(str::to_string)), ToolRow::default());
+        }
+        let r = self.rows.get_mut(scratch).expect("inserted above");
+        if r.class == Class::None {
+            r.class = class;
+        }
+        if r.mcp.is_none()
+            && let Some(server) = target.and_then(|t| t.strip_prefix("mcp:"))
+        {
+            r.mcp = Some(server.to_string());
+        }
+        r
+    }
 }
 
 impl Sink for ToolTable {
@@ -551,16 +594,19 @@ impl Sink for ToolTable {
     fn fact(&mut self, f: &Fact) {
         let v = Values { tokens: f.tokens, usd: f.usd.unwrap_or(0.0), avoidable: f.avoidable_usd };
         self.spend.add(v);
-        let tool_block = matches!(f.kind, BlockKind::ToolUse | BlockKind::ToolResult);
-        match key_of(f.tool, f.target, f.class).filter(|_| tool_block) {
-            Some(k) => self.row(k, f.class, f.target).rent.add(v),
+        if !matches!(f.kind, BlockKind::ToolUse | BlockKind::ToolResult) {
+            self.other_rent.add(v);
+            return;
+        }
+        match f.tool {
+            Some(tool) => self.row_ref(tool, f.target, f.class).rent.add(v),
             None => self.other_rent.add(v),
         }
     }
 
     fn block_entered(&mut self, b: &BlockEntry) {
-        let Some(k) = key_of(b.tool, b.target, b.class) else { return };
-        let r = self.row(k, b.class, b.target);
+        let Some(tool) = b.tool else { return };
+        let r = self.row_ref(tool, b.target, b.class);
         if !b.sized {
             return;
         }
@@ -579,10 +625,10 @@ impl Sink for ToolTable {
 
     fn tool_share(&mut self, s: &ToolShare) {
         let v = Values { tokens: s.tokens, usd: s.usd, avoidable: 0.0 };
-        match key_of(s.tool, s.target, s.class) {
-            Some(k) => {
+        match s.tool {
+            Some(tool) => {
                 let ts = self.windows.latest.map_or(0, |l| l.1);
-                let r = self.row(k.clone(), s.class, s.target);
+                let r = self.row_ref(tool, s.target, s.class);
                 r.trips.add(v);
                 if let Some(alone) = s.call {
                     r.calls += 1;
@@ -600,7 +646,16 @@ impl Sink for ToolTable {
                     }
                 }
                 if s.call.is_some() {
-                    self.call_ended(k, s.class, s.outcome);
+                    match s.outcome {
+                        Outcome::Refused => self.refused += 1,
+                        Outcome::Denied => self.denied += 1,
+                        Outcome::Worked if self.windows.open.is_empty() => {}
+                        _ => {
+                            if let Some(k) = key_of(s.tool, s.target, s.class) {
+                                self.call_ended(k, s.class, s.outcome);
+                            }
+                        }
+                    }
                 }
             }
             None => self.other_trips.add(v),

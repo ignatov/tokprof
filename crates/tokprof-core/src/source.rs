@@ -41,8 +41,9 @@ impl AgentId {
 }
 
 impl PartialEq for AgentId {
+    #[inline]
     fn eq(&self, other: &AgentId) -> bool {
-        self.name() == other.name()
+        Arc::ptr_eq(&self.0, &other.0) || self.name() == other.name()
     }
 }
 
@@ -454,5 +455,13 @@ pub trait LogSource: Send + Sync {
     fn open(&self, s: &SessionRef) -> Result<Box<dyn Records>>;
     /// A decoder for the log, with what it needs from outside the log already read.
     fn decoder(&self, s: &SessionRef) -> Box<dyn Decoder>;
+    /// Reads the log whole into a [`Session`]. Sources may override this with a faster whole-log
+    /// path (e.g. byte-level prefiltering or parallel chunk decoding) that produces the exact same
+    /// session as `open` + `decoder` (`testkit::conform` checks it).
+    fn read_whole(&self, s: &SessionRef) -> Result<Session> {
+        let mut decoder = self.decoder(s);
+        self.open(s)?.for_each(&mut |record| decoder.feed(record))?;
+        Ok(decoder.finish())
+    }
     fn activity(&self, s: &SessionRef) -> Result<Activity>;
 }

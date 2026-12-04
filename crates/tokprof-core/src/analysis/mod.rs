@@ -10,6 +10,8 @@
 
 pub mod cache;
 
+use std::borrow::Cow;
+
 use foldhash::{HashMap, HashMapExt};
 
 use crate::api::ApiId;
@@ -283,8 +285,12 @@ impl Sink for Vec<MissEvent> {
 }
 
 /// A request's origin as written; a request without one is a prompt.
-fn origin_name(req: &Request) -> String {
-    req.origin.as_ref().map_or_else(|| "prompt".to_string(), ToString::to_string)
+#[inline]
+fn origin_name(req: &Request) -> Cow<'_, str> {
+    match &req.origin {
+        Some(o) => Cow::Owned(o.to_string()),
+        None => Cow::Borrowed("prompt"),
+    }
 }
 
 pub fn analyze(s: &Session, pricing: &Pricing, filter: &Filter, sink: &mut dyn Sink) {
@@ -297,8 +303,15 @@ pub fn analyze(s: &Session, pricing: &Pricing, filter: &Filter, sink: &mut dyn S
     }
     let msg_chars = message_chars(s);
     let task = s.task_label();
-    for chain in &s.chains {
-        let mut w = Walker::new(s, chain, &task, &msg_chars, pricing, filter);
+    let n_blocks = s.blocks.len();
+    let mut scratch = SessionScratch {
+        block_turn: vec![None; n_blocks],
+        block_ts: vec![None; n_blocks],
+        block_seen: vec![false; n_blocks],
+        slot_of_block: vec![NO_SLOT; n_blocks],
+    };
+    for (chain_index, chain) in s.chains.iter().enumerate() {
+        let mut w = Walker::new(s, chain, chain_index, &task, &msg_chars, pricing, filter, &mut scratch);
         for req in &chain.requests {
             w.step(req, sink);
         }
@@ -499,8 +512,18 @@ enum Slot {
 }
 
 const ADVISOR: usize = 1;
+const NO_SLOT: u32 = u32::MAX;
 
-struct Walker<'a> {
+/// Per-session reusable scratch arrays shared across all chains of a session and cleared only on
+/// the blocks touched by each chain, avoiding `O(chains * s.blocks.len())` allocations and zeroes.
+struct SessionScratch {
+    block_turn: Vec<Option<u32>>,
+    block_ts: Vec<Option<i64>>,
+    block_seen: Vec<bool>,
+    slot_of_block: Vec<u32>,
+}
+
+struct Walker<'a, 'b> {
     s: &'a Session,
     chain: &'a Chain,
     /// The chain's place in the session.
@@ -512,10 +535,11 @@ struct Walker<'a> {
     list: Vec<usize>,
     shape: Option<usize>,
     prev: Option<Prev>,
-    block_turn: Vec<Option<u32>>,
-    block_ts: Vec<Option<i64>>,
-    /// Whether a block has been in a prompt yet, for its size and the trips it triggers.
-    block_seen: Vec<bool>,
+    scratch: &'b mut SessionScratch,
+    /// Distinct block indices touched by this chain; maps compact slot `0..active_blocks.len()`
+    /// back to `s.blocks[b]`, keeping `input` rows proportional to this chain instead of the
+    /// whole session.
+    active_blocks: Vec<usize>,
     /// Blocks the latest request held for the first time, with their tokens there.
     entered: Vec<(usize, f64)>,
     /// Whether the log showed the latest request's prompt.
@@ -524,7 +548,7 @@ struct Walker<'a> {
     models: Vec<String>,
     /// Origin and trigger of the requests, which every share of a request carries.
     origins: Vec<(String, Trigger, &'static str)>,
-    /// (label, model, origin) -> per block [read, read $, write, write $, uncached, uncached $].
+    /// (label, model, origin) -> per active slot [read, read $, write, write $, uncached, uncached $].
     input: HashMap<(usize, usize, usize), Vec<[f64; 6]>>,
     unknown_input: HashMap<(usize, usize, usize), [f64; 6]>,
     rewrite: HashMap<(usize, usize, usize, Slot, Cause), [f64; 3]>,
@@ -533,12 +557,22 @@ struct Walker<'a> {
     spans: Vec<(Slot, f64)>,
 }
 
-impl<'a> Walker<'a> {
-    fn new(s: &'a Session, chain: &'a Chain, task: &'a str, msg_chars: &'a [u64], pricing: &'a Pricing, filter: &'a Filter) -> Self {
+impl<'a, 'b> Walker<'a, 'b> {
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        s: &'a Session,
+        chain: &'a Chain,
+        chain_index: usize,
+        task: &'a str,
+        msg_chars: &'a [u64],
+        pricing: &'a Pricing,
+        filter: &'a Filter,
+        scratch: &'b mut SessionScratch,
+    ) -> Self {
         Walker {
             s,
             chain,
-            chain_index: s.chains.iter().position(|c| std::ptr::eq(c, chain)).unwrap_or(0),
+            chain_index,
             task,
             msg_chars,
             pricing,
@@ -546,9 +580,8 @@ impl<'a> Walker<'a> {
             list: Vec::new(),
             shape: None,
             prev: None,
-            block_turn: vec![None; s.blocks.len()],
-            block_ts: vec![None; s.blocks.len()],
-            block_seen: vec![false; s.blocks.len()],
+            scratch,
+            active_blocks: Vec::new(),
             entered: Vec::new(),
             known: false,
             first_ts: None,
@@ -573,11 +606,11 @@ impl<'a> Walker<'a> {
         }
     }
 
-    fn origin_idx(&mut self, origin: String, trigger: Trigger, activity: &'static str) -> usize {
-        match self.origins.iter().position(|(o, t, a)| *o == origin && *t == trigger && *a == activity) {
+    fn origin_idx(&mut self, origin: &str, trigger: Trigger, activity: &'static str) -> usize {
+        match self.origins.iter().position(|(o, t, a)| o == origin && *t == trigger && *a == activity) {
             Some(i) => i,
             None => {
-                self.origins.push((origin, trigger, activity));
+                self.origins.push((origin.to_string(), trigger, activity));
                 self.origins.len() - 1
             }
         }
@@ -766,7 +799,8 @@ impl<'a> Walker<'a> {
         self.first_ts.get_or_insert(req.ts_ms);
         let label = if req.advisor { ADVISOR } else { 0 };
         let model = self.model_idx(&req.model);
-        let origin = self.origin_idx(origin_name(req), req.trigger(), req.activity());
+        let origin_str = origin_name(req);
+        let origin = self.origin_idx(&origin_str, req.trigger(), req.activity());
         self.priced.insert(model, price.is_some());
         let usage = req.usage;
         let t = usage.prompt() as f64;
@@ -777,24 +811,41 @@ impl<'a> Walker<'a> {
         let mut entered = std::mem::take(&mut self.entered);
         entered.clear();
         if req.prompt.is_some() {
-            let (block_turn, block_ts, block_seen) = (&mut self.block_turn, &mut self.block_ts, &mut self.block_seen);
+            let active_blocks = &mut self.active_blocks;
+            let scratch = &mut *self.scratch;
             turn = layout(s, self.msg_chars, self.shape, &self.list, &mut spans, |b, t| {
-                block_turn[b].get_or_insert(t);
-                block_ts[b].get_or_insert(req.ts_ms);
-                if !block_seen[b] {
-                    block_seen[b] = true;
+                if scratch.slot_of_block[b] == NO_SLOT {
+                    scratch.slot_of_block[b] = active_blocks.len() as u32;
+                    active_blocks.push(b);
+                }
+                scratch.block_turn[b].get_or_insert(t);
+                scratch.block_ts[b].get_or_insert(req.ts_ms);
+                if !scratch.block_seen[b] {
+                    scratch.block_seen[b] = true;
                     entered.push((b, 0.0));
                 }
             });
         }
-        let total_chars: f64 = spans.iter().map(|(_, c)| c).sum();
+        let mut total_chars = 0.0;
+        for &(slot, c) in &spans {
+            total_chars += c;
+            if let Slot::Block(b) = slot
+                && self.scratch.slot_of_block[b] == NO_SLOT
+            {
+                self.scratch.slot_of_block[b] = self.active_blocks.len() as u32;
+                self.active_blocks.push(b);
+            }
+        }
         self.known = total_chars > 0.0;
-        if total_chars <= 0.0 {
+        let denom = if total_chars <= 0.0 {
             spans.clear();
             spans.push((Slot::UnknownContext, 1.0));
             entered.clear();
-        }
-        let scale = t / spans.iter().map(|(_, c)| c).sum::<f64>();
+            1.0
+        } else {
+            total_chars
+        };
+        let scale = t / denom;
         for e in &mut entered {
             e.1 = s.blocks[e.0].chars as f64 * scale;
         }
@@ -817,33 +868,96 @@ impl<'a> Walker<'a> {
 
         let mut premium = 0.0;
         let mut pos = 0.0;
-        let blocks_len = s.blocks.len();
-        for &(slot, chars) in &spans {
-            let (a, z) = (pos, pos + chars * scale);
-            pos = z;
-            let read = ov(a, z, 0.0, r);
-            let w_re = ov(a, z, r, (r + w).min(r + rw));
-            let u_re = ov(a, z, r + w, (r + rw).max(r + w));
-            let write = ov(a, z, r, r + w) - w_re;
-            let uncached = ov(a, z, r + w, t) - u_re;
-            let vals = [read, read * pr, write, write * pw, uncached, uncached * pu];
-            match slot {
-                Slot::Block(b) => {
-                    let row = &mut self.input.entry((label, model, origin)).or_insert_with(|| vec![[0.0; 6]; blocks_len])[b];
-                    row.iter_mut().zip(vals).for_each(|(x, v)| *x += v);
+        let rw_hi = r + w;
+        let active_len = self.active_blocks.len();
+        let has_blocks = spans.iter().any(|(slot, _)| matches!(slot, Slot::Block(_)));
+        let mut input_rows = has_blocks.then(|| {
+            let v = self.input.entry((label, model, origin)).or_default();
+            if v.len() < active_len {
+                v.resize(active_len, [0.0; 6]);
+            }
+            v
+        });
+        let slot_of = &self.scratch.slot_of_block;
+        let mut unk_acc = [0.0f64; 6];
+        let mut has_unk = false;
+        if let Some(cause) = cause.filter(|_| rw > 0.0) {
+            let w_re_hi = rw_hi.min(r + rw);
+            let u_re_hi = (r + rw).max(rw_hi);
+            for &(slot, chars) in &spans {
+                let a = pos;
+                let z = pos + chars * scale;
+                pos = z;
+                let read = ov(a, z, 0.0, r);
+                let w_re = ov(a, z, r, w_re_hi);
+                let u_re = ov(a, z, rw_hi, u_re_hi);
+                let write = ov(a, z, r, rw_hi) - w_re;
+                let uncached = ov(a, z, rw_hi, t) - u_re;
+                match slot {
+                    Slot::Block(b) => {
+                        let idx = slot_of[b] as usize;
+                        let row = &mut input_rows.as_deref_mut().expect("has_blocks")[idx];
+                        row[0] += read;
+                        row[1] += read * pr;
+                        row[2] += write;
+                        row[3] += write * pw;
+                        row[4] += uncached;
+                        row[5] += uncached * pu;
+                    }
+                    _ => {
+                        has_unk = true;
+                        unk_acc[0] += read;
+                        unk_acc[1] += read * pr;
+                        unk_acc[2] += write;
+                        unk_acc[3] += write * pw;
+                        unk_acc[4] += uncached;
+                        unk_acc[5] += uncached * pu;
+                    }
                 }
-                _ => {
-                    let row = self.unknown_input.entry((label, model, origin)).or_insert([0.0; 6]);
-                    row.iter_mut().zip(vals).for_each(|(x, v)| *x += v);
+                if w_re + u_re > 0.0 {
+                    let avoidable = w_re * (pw - pr) + u_re * (pu - pr);
+                    premium += avoidable;
+                    let row = self.rewrite.entry((label, model, origin, slot, cause)).or_insert([0.0; 3]);
+                    row[0] += w_re + u_re;
+                    row[1] += w_re * pw + u_re * pu;
+                    row[2] += avoidable;
                 }
             }
-            if let (Some(cause), true) = (cause, w_re + u_re > 0.0) {
-                let avoidable = w_re * (pw - pr) + u_re * (pu - pr);
-                premium += avoidable;
-                let row = self.rewrite.entry((label, model, origin, slot, cause)).or_insert([0.0; 3]);
-                row[0] += w_re + u_re;
-                row[1] += w_re * pw + u_re * pu;
-                row[2] += avoidable;
+        } else {
+            for &(slot, chars) in &spans {
+                let a = pos;
+                let z = pos + chars * scale;
+                pos = z;
+                let read = ov(a, z, 0.0, r);
+                let write = ov(a, z, r, rw_hi);
+                let uncached = ov(a, z, rw_hi, t);
+                match slot {
+                    Slot::Block(b) => {
+                        let idx = slot_of[b] as usize;
+                        let row = &mut input_rows.as_deref_mut().expect("has_blocks")[idx];
+                        row[0] += read;
+                        row[1] += read * pr;
+                        row[2] += write;
+                        row[3] += write * pw;
+                        row[4] += uncached;
+                        row[5] += uncached * pu;
+                    }
+                    _ => {
+                        has_unk = true;
+                        unk_acc[0] += read;
+                        unk_acc[1] += read * pr;
+                        unk_acc[2] += write;
+                        unk_acc[3] += write * pw;
+                        unk_acc[4] += uncached;
+                        unk_acc[5] += uncached * pu;
+                    }
+                }
+            }
+        }
+        if has_unk {
+            let row = self.unknown_input.entry((label, model, origin)).or_insert([0.0; 6]);
+            for i in 0..6 {
+                row[i] += unk_acc[i];
             }
         }
         self.spans = spans;
@@ -853,8 +967,12 @@ impl<'a> Walker<'a> {
         if usage.output > 0 {
             let produced: Vec<usize> = req.produced.map(|m| s.messages[m].blocks.clone().collect()).unwrap_or_default();
             for &b in &produced {
-                self.block_turn[b].get_or_insert(turn);
-                self.block_ts[b].get_or_insert(req.ts_ms);
+                if self.scratch.slot_of_block[b] == NO_SLOT {
+                    self.scratch.slot_of_block[b] = self.active_blocks.len() as u32;
+                    self.active_blocks.push(b);
+                }
+                self.scratch.block_turn[b].get_or_insert(turn);
+                self.scratch.block_ts[b].get_or_insert(req.ts_ms);
             }
             let thinking: Vec<usize> = produced.iter().copied().filter(|&b| s.blocks[b].kind == BlockKind::Thinking).collect();
             let visible: Vec<usize> = produced.iter().copied().filter(|&b| s.blocks[b].kind != BlockKind::Thinking).collect();
@@ -889,64 +1007,90 @@ impl<'a> Walker<'a> {
 
     fn flush(self, sink: &mut dyn Sink) {
         let s = self.s;
+        let short = s.short_id();
+        let first = self.first_ts.unwrap_or(0);
         let chain_name = |label: usize| if label == ADVISOR { "advisor" } else { self.chain.name.as_str() };
         let task = self.task;
-        let fact =
-            |(label, model, origin): (usize, usize, usize), slot: Slot, component: Component, tokens: f64, usd: f64, cause: Option<Cause>, avoidable: f64| {
-                let first = self.first_ts.unwrap_or(0);
-                let (kind, tool, target, turn, ts_ms, class) = match slot {
-                    Slot::Block(b) => {
-                        let blk = &s.blocks[b];
-                        (blk.kind, blk.tool.as_deref(), blk.target.as_deref(), self.block_turn[b], self.block_ts[b].unwrap_or(first), blk.class)
-                    }
-                    Slot::UnknownContext => (BlockKind::Unknown, None, None, None, first, Class::None),
-                    Slot::Response => (BlockKind::Text, None, None, None, first, Class::None),
-                    Slot::HiddenThinking => (BlockKind::Thinking, None, None, None, first, Class::None),
-                };
-                Fact {
-                    agent: &s.agent,
-                    project: &s.project,
-                    session: s.short_id(),
-                    chain: chain_name(label),
-                    chain_kind: if label == ADVISOR { ChainKind::Advisor } else { self.chain.kind },
-                    origin: &self.origins[origin].0,
-                    trigger: self.origins[origin].1,
-                    activity: self.origins[origin].2,
-                    task,
-                    model: &self.models[model],
-                    turn,
-                    component,
-                    cause,
-                    kind,
-                    tool,
-                    target,
-                    class,
-                    tokens,
-                    usd: self.priced.get(&model).copied().unwrap_or(false).then_some(usd),
-                    avoidable_usd: avoidable,
-                    ts_ms,
+        let make_fact = |(label, model, origin): (usize, usize, usize),
+                         is_priced: bool,
+                         slot: Slot,
+                         component: Component,
+                         tokens: f64,
+                         usd: f64,
+                         cause: Option<Cause>,
+                         avoidable: f64| {
+            let (kind, tool, target, turn, ts_ms, class) = match slot {
+                Slot::Block(b) => {
+                    let blk = &s.blocks[b];
+                    (blk.kind, blk.tool.as_deref(), blk.target.as_deref(), self.scratch.block_turn[b], self.scratch.block_ts[b].unwrap_or(first), blk.class)
                 }
+                Slot::UnknownContext => (BlockKind::Unknown, None, None, None, first, Class::None),
+                Slot::Response => (BlockKind::Text, None, None, None, first, Class::None),
+                Slot::HiddenThinking => (BlockKind::Thinking, None, None, None, first, Class::None),
             };
-        let emit_input = |sink: &mut dyn Sink, key: (usize, usize, usize), slot: Slot, row: &[f64; 6]| {
-            for (i, component) in [Component::Read, Component::Write, Component::Uncached].into_iter().enumerate() {
-                if row[2 * i] > 0.0 {
-                    sink.fact(&fact(key, slot, component, row[2 * i], row[2 * i + 1], None, 0.0));
-                }
+            Fact {
+                agent: &s.agent,
+                project: &s.project,
+                session: short,
+                chain: chain_name(label),
+                chain_kind: if label == ADVISOR { ChainKind::Advisor } else { self.chain.kind },
+                origin: &self.origins[origin].0,
+                trigger: self.origins[origin].1,
+                activity: self.origins[origin].2,
+                task,
+                model: &self.models[model],
+                turn,
+                component,
+                cause,
+                kind,
+                tool,
+                target,
+                class,
+                tokens,
+                usd: is_priced.then_some(usd),
+                avoidable_usd: avoidable,
+                ts_ms,
+            }
+        };
+        let emit_input = |sink: &mut dyn Sink, key: (usize, usize, usize), is_priced: bool, slot: Slot, row: &[f64; 6]| {
+            if row[0] > 0.0 {
+                sink.fact(&make_fact(key, is_priced, slot, Component::Read, row[0], row[1], None, 0.0));
+            }
+            if row[2] > 0.0 {
+                sink.fact(&make_fact(key, is_priced, slot, Component::Write, row[2], row[3], None, 0.0));
+            }
+            if row[4] > 0.0 {
+                sink.fact(&make_fact(key, is_priced, slot, Component::Uncached, row[4], row[5], None, 0.0));
             }
         };
         for (&key, rows) in &self.input {
-            for (b, row) in rows.iter().enumerate() {
-                emit_input(sink, key, Slot::Block(b), row);
+            let is_priced = self.priced.get(&key.1).copied().unwrap_or(false);
+            for (slot_idx, row) in rows.iter().enumerate() {
+                if row[0] == 0.0 && row[2] == 0.0 && row[4] == 0.0 {
+                    continue;
+                }
+                let b = self.active_blocks[slot_idx];
+                emit_input(sink, key, is_priced, Slot::Block(b), row);
             }
         }
         for (&key, row) in &self.unknown_input {
-            emit_input(sink, key, Slot::UnknownContext, row);
+            let is_priced = self.priced.get(&key.1).copied().unwrap_or(false);
+            emit_input(sink, key, is_priced, Slot::UnknownContext, row);
         }
         for (&(label, model, origin, slot, cause), row) in &self.rewrite {
-            sink.fact(&fact((label, model, origin), slot, Component::Rewrite, row[0], row[1], Some(cause), row[2]));
+            let is_priced = self.priced.get(&model).copied().unwrap_or(false);
+            sink.fact(&make_fact((label, model, origin), is_priced, slot, Component::Rewrite, row[0], row[1], Some(cause), row[2]));
         }
         for (&(label, model, origin, slot), row) in &self.output {
-            sink.fact(&fact((label, model, origin), slot, Component::Output, row[0], row[1], None, 0.0));
+            let is_priced = self.priced.get(&model).copied().unwrap_or(false);
+            sink.fact(&make_fact((label, model, origin), is_priced, slot, Component::Output, row[0], row[1], None, 0.0));
+        }
+        // Reset only the blocks this chain touched so the next chain reuses the buffers in O(active).
+        for &b in &self.active_blocks {
+            self.scratch.block_turn[b] = None;
+            self.scratch.block_ts[b] = None;
+            self.scratch.block_seen[b] = false;
+            self.scratch.slot_of_block[b] = NO_SLOT;
         }
     }
 }

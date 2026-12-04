@@ -12,11 +12,15 @@
 //! by hashing transcript `user` messages and `assistant` messages merged by message id. Older
 //! transcripts have no request records; their requests keep `prompt: None`.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::BTreeSet;
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
 
+use anyhow::Result;
+use foldhash::{HashMap, HashMapExt, HashSet, HashSetExt};
+#[cfg(unix)]
+use rayon::prelude::*;
 #[cfg(test)]
 use serde_json::{Value, json};
 use tokprof_core::api::ApiId;
@@ -60,7 +64,34 @@ struct Marks {
 
 /// The values of `type` of the lines read: `assistant`, `user`, the request-audit lines, which
 /// start with `api-request`, `cost-state`, `ai-title` and `custom-title`.
-const KINDS: &[&str] = &["assistant\"", "user\"", "api-request", "cost-state\"", "ai-title\"", "custom-title\""];
+const KINDS_BYTES: &[&[u8]] = &[b"assistant\"", b"user\"", b"api-request", b"cost-state\"", b"ai-title\"", b"custom-title\""];
+
+/// Compact hash key for message and shape digests: 32 raw bytes on the stack for all 64-char hex
+/// SHA-256 digests (zero heap allocation, zero hex formatting), falling back to an owned string
+/// for synthetic test keys.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum MsgHash {
+    Sha([u8; 32]),
+    Other(String),
+}
+
+impl MsgHash {
+    #[inline]
+    fn from_str(s: &str) -> MsgHash {
+        match json::parse_hex32(s.as_bytes()) {
+            Some(bytes) => MsgHash::Sha(bytes),
+            None => MsgHash::Other(s.to_string()),
+        }
+    }
+
+    #[inline]
+    fn from_bytes(b: &[u8]) -> MsgHash {
+        match json::parse_hex32(b) {
+            Some(bytes) => MsgHash::Sha(bytes),
+            None => MsgHash::Other(tokprof_logio::from_utf8_or_lossy(b).into_owned()),
+        }
+    }
+}
 
 static MARKS: LazyLock<Marks> = LazyLock::new(|| Marks {
     kind: Needle::new("\"type\":\""),
@@ -93,8 +124,8 @@ struct ApiRequest {
     ts_ms: i64,
     version: Option<String>,
     keep: usize,
-    tail: Vec<String>,
-    shape: Option<String>,
+    tail: Vec<MsgHash>,
+    shape: Option<MsgHash>,
     params: Params,
     /// An `api_error` line followed the attempt, with the error's text: Claude Code sends the
     /// request again.
@@ -169,14 +200,19 @@ struct Response {
 struct Partial {
     /// Its `message.id`.
     id: String,
-    /// Its lines with content so far, as the transcript has them: the merged message is read
-    /// from them when no message has its hash yet.
-    lines: Vec<String>,
+    /// The message index of the first non-empty line, so single-line responses avoid cloning
+    /// blocks; multi-line responses materialize `blocks` and append subsequent lines directly
+    /// without keeping raw JSON lines or re-parsing them.
+    first_msg: Option<usize>,
+    /// Extracted blocks once more than one non-empty line has been seen.
+    blocks: Vec<Block>,
+    /// `(relative_block_idx, call_id)` for blocks in the merged message.
+    block_calls: Vec<(usize, String)>,
     /// The hash of the merged message, up to its content items so far, and how many they are.
     hash: CanonicalHash,
     items: usize,
     /// The hash of the merged message while all its items are of one line: that line's hash.
-    single: Option<String>,
+    single: Option<MsgHash>,
 }
 
 /// Reads a Claude Code transcript, one line at a time.
@@ -201,10 +237,10 @@ pub(crate) struct Parser {
     turn: Option<String>,
     /// The latest title, and whether the user gave it; the user's own wins.
     title: Option<(String, bool)>,
-    msg_by_hash: HashMap<String, usize>,
+    msg_by_hash: HashMap<MsgHash, usize>,
     msg_by_assistant_id: HashMap<String, usize>,
     tools_by_id: HashMap<String, (String, Option<String>)>,
-    shapes_by_hash: HashMap<String, usize>,
+    shapes_by_hash: HashMap<MsgHash, usize>,
     requests: Vec<ApiRequest>,
     responses: Vec<Response>,
     response_by_key: HashMap<String, usize>,
@@ -298,28 +334,285 @@ impl Parser {
         }
     }
 
+    /// Reads a whole transcript file into a [`Session`]. Large files (`>= 32 MiB` on Unix) are
+    /// split on newline boundaries and parsed/hashed across Rayon worker threads via `read_at`
+    /// before deterministic sequential state assembly, producing the exact same `Session` as
+    /// line-by-line decoding.
+    pub(crate) fn read_whole_file(mut self, path: &Path) -> Result<Session> {
+        #[cfg(unix)]
+        {
+            const PARALLEL_THRESHOLD: u64 = 32 * 1024 * 1024;
+            const CHUNK_SIZE: u64 = 2 * 1024 * 1024;
+            if let Ok(meta) = std::fs::metadata(path)
+                && meta.len() >= PARALLEL_THRESHOLD
+                && let Some(session) = self.try_read_whole_parallel(path, meta.len(), CHUNK_SIZE)?
+            {
+                return Ok(session);
+            }
+        }
+        tokprof_logio::for_each_raw_line(path, |raw| self.feed_raw(raw))?;
+        Ok(self.into_session())
+    }
+
+    #[cfg(unix)]
+    fn try_read_whole_parallel(&mut self, path: &Path, file_len: u64, chunk_size: u64) -> Result<Option<Session>> {
+        let file = std::fs::File::open(path)?;
+        let n_chunks = file_len.div_ceil(chunk_size) as usize;
+        if n_chunks <= 1 {
+            return Ok(None);
+        }
+        let ranges: Vec<(u64, u64)> = (0..n_chunks)
+            .map(|k| {
+                let start = (k as u64) * chunk_size;
+                let end = (start + chunk_size).min(file_len);
+                (start, end)
+            })
+            .collect();
+
+        // Parse each chunk in parallel: every worker reads its own byte window via `read_at`,
+        // adjusts to exact newline boundaries so every line belongs to exactly one chunk, runs
+        // zero-DOM skipping and SHA-256 hashing in parallel, and emits compact `ChunkEvent`s.
+        let subagent_file = self.subagent_file;
+        let parsed_chunks: Vec<Option<Vec<ChunkEvent>>> =
+            ranges.into_par_iter().map(|(start, end)| parse_chunk_at(&file, file_len, start, end, subagent_file)).collect();
+
+        // If any chunk observed a concurrent file truncation, fall back cleanly to streaming read.
+        if parsed_chunks.iter().any(Option::is_none) {
+            return Ok(None);
+        }
+
+        for chunk in parsed_chunks.into_iter().flatten() {
+            for ev in chunk {
+                self.apply_chunk_event(ev);
+            }
+        }
+        // Take ownership via `into_session` on a replaced self so caller gets the exact Session.
+        let placeholder = Parser::new(self.session.agent.clone(), String::new(), self.subagent_file, self.home.clone());
+        let finished = std::mem::replace(self, placeholder);
+        Ok(Some(finished.into_session()))
+    }
+
+    #[cfg(unix)]
+    fn apply_chunk_event(&mut self, ev: ChunkEvent) {
+        match ev {
+            ChunkEvent::User(u) => self.apply_pre_user(u),
+            ChunkEvent::Blob(b) => {
+                if !self.entrypoint_seen
+                    && let Some(ep) = b.entrypoint.as_deref().filter(|e| !e.is_empty())
+                {
+                    self.entrypoint_seen = true;
+                    self.session.scripted = ep == "sdk-cli";
+                }
+                if !self.msg_by_hash.contains_key(&b.hash) {
+                    let mut blocks = b.blocks;
+                    let base = self.session.blocks.len();
+                    for (rel, id) in b.block_calls {
+                        if blocks[rel].kind == BlockKind::ToolResult
+                            && let Some((tool, target)) = self.tools_by_id.get(&id)
+                        {
+                            blocks[rel].tool = Some(tool.clone());
+                            blocks[rel].target = target.clone();
+                        }
+                        self.blocks_by_call.entry(id).or_default().push(base + rel);
+                    }
+                    let idx = self.session.push_message(blocks, b.is_prompt);
+                    self.msg_by_hash.insert(b.hash, idx);
+                }
+            }
+            ChunkEvent::ApiRequest { entrypoint, req } => {
+                if !self.entrypoint_seen
+                    && let Some(ep) = entrypoint.as_deref().filter(|e| !e.is_empty())
+                {
+                    self.entrypoint_seen = true;
+                    self.session.scripted = ep == "sdk-cli";
+                }
+                if let Some(req) = req {
+                    self.requests.push(req);
+                }
+            }
+            ChunkEvent::Shape { entrypoint, hash, raw } => {
+                if !self.entrypoint_seen
+                    && let Some(ep) = entrypoint.as_deref().filter(|e| !e.is_empty())
+                {
+                    self.entrypoint_seen = true;
+                    self.session.scripted = ep == "sdk-cli";
+                }
+                if !self.shapes_by_hash.contains_key(&hash) {
+                    self.feed_raw(&raw);
+                }
+            }
+            ChunkEvent::Raw(raw) => self.feed_raw(&raw),
+        }
+    }
+
+    #[cfg(unix)]
+    fn apply_pre_user(&mut self, u: PreUser) {
+        if !self.entrypoint_seen
+            && let Some(ep) = u.entrypoint.as_deref().filter(|e| !e.is_empty())
+        {
+            self.entrypoint_seen = true;
+            self.session.scripted = ep == "sdk-cli";
+        }
+        if let Some(id) = u.session_id.as_deref()
+            && self.session.id != id
+            && self.responses.is_empty()
+            && self.requests.is_empty()
+        {
+            self.session.id = id.to_string();
+        }
+        if self.session.cwd.is_none()
+            && let Some(c) = u.cwd.as_deref()
+        {
+            self.session.cwd = Some(c.to_string());
+            self.session.project = display_path(c, None, &self.home);
+        }
+        let chain_key = |subagent_file: bool| {
+            if subagent_file { (String::new(), false) } else { (u.agent_id.clone().unwrap_or_default(), u.sidechain) }
+        };
+        if let Some(ts) = u.ts {
+            let chain = chain_key(self.subagent_file);
+            self.api_errors.remove(&chain);
+            self.last_input.insert(chain, ts);
+        }
+        let Some(msg) = u.msg else { return };
+        for (id, end) in msg.call_ends {
+            self.call_ends.insert(id, end);
+        }
+        for id in &msg.tool_result_ids {
+            let Some(&at) = self.call_by_id.get(id.as_str()) else { continue };
+            let tool = self.tools_by_id.get(id.as_str()).map(|(t, _)| t.as_str()).unwrap_or_default();
+            let call = &mut self.calls[at];
+            if call.done {
+                continue;
+            }
+            call.done = true;
+            call.end_ms = u.ts;
+            call.background = (u.background_task && tool == "Bash") || (u.async_agent && matches!(tool, "Agent" | "Task"));
+        }
+        if !self.msg_by_hash.contains_key(&msg.hash) {
+            let mut blocks = msg.blocks;
+            let base = self.session.blocks.len();
+            for (rel, id) in msg.block_calls {
+                if blocks[rel].kind == BlockKind::ToolResult
+                    && let Some((tool, target)) = self.tools_by_id.get(&id)
+                {
+                    blocks[rel].tool = Some(tool.clone());
+                    blocks[rel].target = target.clone();
+                }
+                self.blocks_by_call.entry(id).or_default().push(base + rel);
+            }
+            let idx = self.session.push_message(blocks, msg.is_prompt);
+            self.msg_by_hash.insert(msg.hash, idx);
+        }
+        let prompt = msg.prompt_text.as_deref();
+        let event = prompt.and_then(user_event);
+        if let Some(event) = event {
+            let chain = chain_key(self.subagent_file);
+            self.pending.entry(chain).or_default().event(event);
+        }
+        if !u.meta
+            && !u.sidechain
+            && !self.subagent_file
+            && let Some(origin) = prompt.and_then(|t| self.turn_origin(t))
+        {
+            self.turn = Some(origin);
+        }
+        let main = !u.meta && !self.subagent_file && !u.sidechain && u.agent_id.as_deref().is_none_or(str::is_empty);
+        if main
+            && event == Some(Trigger::Prompt)
+            && let Some(text) = prompt
+        {
+            let ts_ms = u.ts.unwrap_or(0);
+            let label = typed_label(text);
+            if self.session.typed.last().is_none_or(|m| m.ts_ms != ts_ms || m.label != label) {
+                self.session.typed.push(TypedMessage { ts_ms, label });
+            }
+        }
+        if main {
+            let kind = prompt.and_then(user_handoff);
+            let mut answered = false;
+            if !self.questions.is_empty() {
+                for id in &msg.tool_result_ids {
+                    answered |= self.questions.remove(id.as_str());
+                }
+            }
+            if let Some(kind) = kind.or(answered.then_some(HandoffKind::Answer))
+                && let Some(ts_ms) = u.ts
+            {
+                self.session.push_handoff(ts_ms, kind);
+            }
+        }
+    }
+
+    #[cfg(test)]
     fn line(&mut self, line: &str) {
-        let marks = &*MARKS;
-        let interesting = marks.kind.is_before(line, KINDS)
-            || marks.compact_boundary.is_in(line)
-            // An idle notice only follows a boundary, so other lines need no extra search.
-            || (self.after_boundary && marks.idle_notices.iter().any(|n| n.is_in(line)))
-            || marks.queued_command.is_in(line)
-            || marks.deferred_tools.is_in(line)
-            || marks.api_error.is_in(line);
-        if !interesting {
-            return;
+        self.feed_raw(line.as_bytes());
+    }
+
+    /// Processes a raw JSONL line directly from bytes, filtering irrelevant lines before UTF-8
+    /// validation and using zero-DOM selective paths for `user`, `api-request-blob`,
+    /// `api-request-shape`, `api-request`, and `assistant`.
+    pub(crate) fn feed_raw(&mut self, raw: &[u8]) {
+        let hint = classify_raw(raw, self.after_boundary);
+        match hint {
+            LineHint::Skip => return,
+            LineHint::Blob => {
+                let mut arena = std::mem::take(&mut self.arena);
+                let handled = self.try_blob_raw(raw, &arena);
+                arena.reset();
+                self.arena = arena;
+                if handled {
+                    return;
+                }
+            }
+            LineHint::User => {
+                let mut arena = std::mem::take(&mut self.arena);
+                let handled = self.try_user_raw(raw, &arena);
+                arena.reset();
+                self.arena = arena;
+                if handled {
+                    return;
+                }
+            }
+            LineHint::Shape => {
+                let mut arena = std::mem::take(&mut self.arena);
+                let handled = self.try_shape_raw(raw, &arena);
+                arena.reset();
+                self.arena = arena;
+                if handled {
+                    return;
+                }
+            }
+            LineHint::ApiRequest => {
+                let mut arena = std::mem::take(&mut self.arena);
+                let handled = self.try_api_request_raw(raw, &arena);
+                arena.reset();
+                self.arena = arena;
+                if handled {
+                    return;
+                }
+            }
+            LineHint::Assistant => {
+                let mut arena = std::mem::take(&mut self.arena);
+                let handled = self.try_assistant_raw(raw, &arena);
+                arena.reset();
+                self.arena = arena;
+                if handled {
+                    return;
+                }
+            }
+            LineHint::Full => {}
         }
         let mut arena = std::mem::take(&mut self.arena);
-        if let Some(v) = json::parse(&arena, line) {
-            self.record(v, line, &arena);
+        if let Some(v) = json::parse_bytes(&arena, raw) {
+            self.record(v);
         }
         arena.reset();
         self.arena = arena;
     }
 
-    /// Takes a line that was read: its value, its text, and the arena the value lives in.
-    fn record(&mut self, v: Json<'_>, line: &str, arena: &Arena) {
+    /// Takes a line that was read.
+    fn record(&mut self, v: Json<'_>) {
         if !self.entrypoint_seen
             && let Some(entrypoint) = str_at(v, "entrypoint").filter(|e| !e.is_empty())
         {
@@ -332,23 +625,25 @@ impl Parser {
             Some("attachment") => self.attachment(v),
             Some("assistant") => {
                 self.after_boundary = false;
-                self.assistant(v, line, arena)
+                self.assistant(v)
             }
             Some("api-request") => self.api_request(v),
             Some("api-request-blob") => {
-                if let (Some(hash), Some(msg)) = (str_at(v, "hash"), v.get("message"))
-                    && !self.msg_by_hash.contains_key(hash)
-                {
-                    let idx = self.add_message_of(msg, false);
-                    self.msg_by_hash.insert(hash.to_string(), idx);
+                if let (Some(hash), Some(msg)) = (str_at(v, "hash"), v.get("message")) {
+                    let key = MsgHash::from_str(hash);
+                    if !self.msg_by_hash.contains_key(&key) {
+                        let idx = self.add_message_of(msg, false);
+                        self.msg_by_hash.insert(key, idx);
+                    }
                 }
             }
             Some("api-request-shape") => {
-                if let (Some(hash), Some(shape)) = (str_at(v, "shapeHash"), v.get("shape"))
-                    && !self.shapes_by_hash.contains_key(hash)
-                {
-                    let idx = self.add_shape(shape);
-                    self.shapes_by_hash.insert(hash.to_string(), idx);
+                if let (Some(hash), Some(shape)) = (str_at(v, "shapeHash"), v.get("shape")) {
+                    let key = MsgHash::from_str(hash);
+                    if !self.shapes_by_hash.contains_key(&key) {
+                        let idx = self.add_shape(shape);
+                        self.shapes_by_hash.insert(key, idx);
+                    }
                 }
             }
             Some("system") if str_at(v, "subtype") == Some("compact_boundary") => {
@@ -407,50 +702,905 @@ impl Parser {
 
     fn user(&mut self, v: Json<'_>) {
         self.note_meta(v);
-        if let Some(ts) = ts_ms(v.get("timestamp")) {
-            let chain = self.chain_key(v);
+        let ts = ts_ms(v.get("timestamp"));
+        let agent_id = str_at(v, "agentId");
+        let sidechain = flag(v, "isSidechain");
+        let meta = flag(v, "isMeta");
+        let rejected = v.get("permissionDecision").and_then(|d| str_at(d, "decision")) == Some("reject");
+        let result = v.get("toolUseResult").filter(|r| r.is_object());
+        let background_task = result.and_then(|r| str_at(r, "backgroundTaskId")).is_some_and(|t| !t.is_empty());
+        let async_agent = result.is_some_and(|r| r.get("isAsync").and_then(|b| b.as_bool()) == Some(true) && str_at(r, "status") == Some("async_launched"));
+        self.apply_user_fields(ts, agent_id, sidechain, meta, rejected, background_task, async_agent, v.get("message"));
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn apply_user_fields(
+        &mut self,
+        ts: Option<i64>,
+        agent_id: Option<&str>,
+        sidechain: bool,
+        meta: bool,
+        rejected: bool,
+        background_task: bool,
+        async_agent: bool,
+        msg: Option<Json<'_>>,
+    ) {
+        let chain_key = |subagent_file: bool| {
+            if subagent_file { (String::new(), false) } else { (agent_id.unwrap_or_default().to_string(), sidechain) }
+        };
+        if let Some(ts) = ts {
+            let chain = chain_key(self.subagent_file);
             self.api_errors.remove(&chain);
             self.last_input.insert(chain, ts);
         }
-        let Some(msg) = v.get("message") else { return };
-        self.note_call_ends(v, msg);
-        self.note_results(v, msg);
-        let meta = flag(v, "isMeta");
-        let hash = json::canonical_hash(msg);
+        let Some(msg) = msg else { return };
+        self.note_call_ends_with(rejected, msg);
+        self.note_results_with(ts, background_task, async_agent, msg);
+        let mut h = CanonicalHash::new();
+        h.value(msg);
+        let hash = MsgHash::Sha(h.finish_bytes());
         if !self.msg_by_hash.contains_key(&hash) {
             let idx = self.add_message_of(msg, meta);
             self.msg_by_hash.insert(hash, idx);
         }
-        let sidechain = flag(v, "isSidechain");
-        if !meta && let Some(event) = prompt_text(msg).and_then(user_event) {
-            let chain = self.chain_key(v);
+        let prompt = if !meta { prompt_text(msg) } else { None };
+        let event = prompt.and_then(user_event);
+        if let Some(event) = event {
+            let chain = chain_key(self.subagent_file);
             self.pending.entry(chain).or_default().event(event);
         }
         if !meta
             && !sidechain
             && !self.subagent_file
-            && let Some(origin) = prompt_text(msg).and_then(|t| self.turn_origin(t))
+            && let Some(origin) = prompt.and_then(|t| self.turn_origin(t))
         {
             self.turn = Some(origin);
         }
-        let main = !meta && self.main_line(v);
-        if main && let Some(text) = prompt_text(msg).filter(|t| user_event(t) == Some(Trigger::Prompt)) {
-            let ts_ms = ts_ms(v.get("timestamp")).unwrap_or(0);
+        let main = !meta && !self.subagent_file && !sidechain && agent_id.is_none_or(str::is_empty);
+        if main
+            && event == Some(Trigger::Prompt)
+            && let Some(text) = prompt
+        {
+            let ts_ms = ts.unwrap_or(0);
             let label = typed_label(text);
             if self.session.typed.last().is_none_or(|m| m.ts_ms != ts_ms || m.label != label) {
                 self.session.typed.push(TypedMessage { ts_ms, label });
             }
         }
         if main {
-            self.note_user_handoffs(v, msg);
+            self.note_user_handoffs_with(ts, prompt, msg);
         }
+    }
+
+    /// Selective zero-DOM top-level reader for `user` lines: skips `toolUseResult` body (~35% of
+    /// Claude log bytes) and unrelated metadata via NEON `skip_value`, parsing only `"message"`.
+    /// Returns `true` if handled completely (or rejected cleanly), `false` to fall back to full
+    /// `json::parse_bytes`.
+    fn try_user_raw(&mut self, raw: &[u8], arena: &Arena) -> bool {
+        let mut i = json::skip_ws(raw, 0);
+        if raw.get(i) != Some(&b'{') {
+            return false;
+        }
+        i = json::skip_ws(raw, i + 1);
+        if raw.get(i) == Some(&b'}') {
+            return false;
+        }
+        let mut is_user = false;
+        let mut entrypoint: Option<&str> = None;
+        let mut session_id: Option<&str> = None;
+        let mut cwd: Option<&str> = None;
+        let mut ts: Option<i64> = None;
+        let mut agent_id: Option<&str> = None;
+        let mut is_sidechain = false;
+        let mut is_meta = false;
+        let mut rejected = false;
+        let mut background_task = false;
+        let mut async_agent = false;
+        let mut msg: Option<Json<'_>> = None;
+
+        let need_entrypoint = !self.entrypoint_seen;
+        let need_session_id = self.responses.is_empty() && self.requests.is_empty();
+        let need_cwd = self.session.cwd.is_none();
+
+        loop {
+            if raw.get(i) != Some(&b'"') {
+                return false;
+            }
+            let k_start = i + 1;
+            let Some((k_end, _, k_esc, _)) = json::scan_string_bytes(raw, k_start) else { return false };
+            if k_esc {
+                return false;
+            }
+            let key = &raw[k_start..k_end - 1];
+            i = json::skip_ws(raw, k_end);
+            if raw.get(i) != Some(&b':') {
+                return false;
+            }
+            i = json::skip_ws(raw, i + 1);
+            match key {
+                b"type" => {
+                    let Some((end, s)) = read_plain_ascii_str(raw, i) else { return false };
+                    is_user = s == "user";
+                    if !is_user {
+                        return false;
+                    }
+                    i = end;
+                }
+                b"entrypoint" if need_entrypoint => {
+                    let Some((v, end)) = json::parse_value_bytes_at(arena, raw, i, false) else { return false };
+                    entrypoint = v.as_str();
+                    i = end;
+                }
+                b"sessionId" if need_session_id => {
+                    let Some((v, end)) = json::parse_value_bytes_at(arena, raw, i, false) else { return false };
+                    session_id = v.as_str();
+                    i = end;
+                }
+                b"cwd" if need_cwd => {
+                    let Some((v, end)) = json::parse_value_bytes_at(arena, raw, i, false) else { return false };
+                    cwd = v.as_str();
+                    i = end;
+                }
+                b"timestamp" => {
+                    if let Some((end, s)) = read_plain_ascii_str(raw, i) {
+                        ts = json::parse_rfc3339_ms(s);
+                        i = end;
+                    } else {
+                        let Some((v, end)) = json::parse_value_bytes_at(arena, raw, i, false) else { return false };
+                        ts = ts_ms(Some(v));
+                        i = end;
+                    }
+                }
+                b"agentId" if !self.subagent_file => {
+                    let Some((v, end)) = json::parse_value_bytes_at(arena, raw, i, false) else { return false };
+                    agent_id = v.as_str();
+                    i = end;
+                }
+                b"isSidechain" => {
+                    let Some((b, end)) = read_bool_or_skip(raw, i) else { return false };
+                    is_sidechain = b;
+                    i = end;
+                }
+                b"isMeta" => {
+                    let Some((b, end)) = read_bool_or_skip(raw, i) else { return false };
+                    is_meta = b;
+                    i = end;
+                }
+                b"permissionDecision" => {
+                    let Some((v, end)) = json::parse_value_bytes_at(arena, raw, i, false) else { return false };
+                    rejected = str_at(v, "decision") == Some("reject");
+                    i = end;
+                }
+                b"toolUseResult" => {
+                    let Some((bg, asyn, end)) = scan_tool_use_result_raw(raw, i) else { return false };
+                    background_task = bg;
+                    async_agent = asyn;
+                    i = end;
+                }
+                b"message" => {
+                    let Some((v, end)) = json::parse_value_bytes_at(arena, raw, i, true) else { return false };
+                    msg = Some(v);
+                    i = end;
+                }
+                _ => {
+                    let Some(end) = json::skip_value(raw, i) else { return false };
+                    i = end;
+                }
+            }
+            i = json::skip_ws(raw, i);
+            match raw.get(i) {
+                Some(b',') => i = json::skip_ws(raw, i + 1),
+                Some(b'}') => {
+                    i += 1;
+                    break;
+                }
+                _ => return false,
+            }
+        }
+        if json::skip_ws(raw, i) != raw.len() || !is_user {
+            return false;
+        }
+        // Whole JSON line validated cleanly; now commit state mutations.
+        if !self.entrypoint_seen
+            && let Some(ep) = entrypoint.filter(|e| !e.is_empty())
+        {
+            self.entrypoint_seen = true;
+            self.session.scripted = ep == "sdk-cli";
+        }
+        if let Some(id) = session_id
+            && self.session.id != id
+            && self.responses.is_empty()
+            && self.requests.is_empty()
+        {
+            self.session.id = id.to_string();
+        }
+        if self.session.cwd.is_none()
+            && let Some(c) = cwd
+        {
+            self.session.cwd = Some(c.to_string());
+            self.session.project = display_path(c, None, &self.home);
+        }
+        self.apply_user_fields(ts, agent_id, is_sidechain, is_meta, rejected, background_task, async_agent, msg);
+        true
+    }
+
+    /// Selective zero-DOM reader for `api-request-blob` lines (~24% of Claude log bytes, ~93% of
+    /// which are base64 images): skips duplicate hashes and `image.source` payloads via NEON
+    /// `skip_value` without building DOM nodes or validating UTF-8 on base64 data.
+    fn try_blob_raw(&mut self, raw: &[u8], arena: &Arena) -> bool {
+        let mut i = json::skip_ws(raw, 0);
+        if raw.get(i) != Some(&b'{') {
+            return false;
+        }
+        i = json::skip_ws(raw, i + 1);
+        if raw.get(i) == Some(&b'}') {
+            return false;
+        }
+        let mut is_blob = false;
+        let mut entrypoint: Option<&str> = None;
+        let mut hash: Option<MsgHash> = None;
+        let mut parsed_msg: Option<ParsedBlobMsg> = None;
+        let mut msg_span: Option<usize> = None;
+        let mut seen_msg = false;
+        let need_entrypoint = !self.entrypoint_seen;
+
+        loop {
+            if raw.get(i) != Some(&b'"') {
+                return false;
+            }
+            let k_start = i + 1;
+            let Some((k_end, _, k_esc, _)) = json::scan_string_bytes(raw, k_start) else { return false };
+            if k_esc {
+                return false;
+            }
+            let key = &raw[k_start..k_end - 1];
+            i = json::skip_ws(raw, k_end);
+            if raw.get(i) != Some(&b':') {
+                return false;
+            }
+            i = json::skip_ws(raw, i + 1);
+            match key {
+                b"type" => {
+                    let Some((end, s)) = read_plain_ascii_str(raw, i) else { return false };
+                    is_blob = s == "api-request-blob";
+                    if !is_blob {
+                        return false;
+                    }
+                    i = end;
+                }
+                b"entrypoint" if need_entrypoint => {
+                    let Some((v, end)) = json::parse_value_bytes_at(arena, raw, i, false) else { return false };
+                    entrypoint = v.as_str();
+                    i = end;
+                }
+                b"hash" => {
+                    if raw.get(i) != Some(&b'"') {
+                        return false;
+                    }
+                    let h_start = i + 1;
+                    let Some((h_end, _, h_esc, _)) = json::scan_string_bytes(raw, h_start) else { return false };
+                    if h_esc {
+                        return false;
+                    }
+                    hash = Some(MsgHash::from_bytes(&raw[h_start..h_end - 1]));
+                    i = h_end;
+                }
+                b"message" => {
+                    if seen_msg {
+                        // Duplicate `message` key: let full parser handle cleanly.
+                        return false;
+                    }
+                    seen_msg = true;
+                    if let Some(h) = &hash {
+                        if self.msg_by_hash.contains_key(h) {
+                            let Some(end) = json::skip_value(raw, i) else { return false };
+                            i = end;
+                        } else {
+                            let Some((pm, end)) = parse_blob_message_raw(raw, i, arena, &self.tools_by_id) else {
+                                return false;
+                            };
+                            parsed_msg = Some(pm);
+                            i = end;
+                        }
+                    } else {
+                        msg_span = Some(i);
+                        let Some(end) = json::skip_value(raw, i) else { return false };
+                        i = end;
+                    }
+                }
+                _ => {
+                    let Some(end) = json::skip_value(raw, i) else { return false };
+                    i = end;
+                }
+            }
+            i = json::skip_ws(raw, i);
+            match raw.get(i) {
+                Some(b',') => i = json::skip_ws(raw, i + 1),
+                Some(b'}') => {
+                    i += 1;
+                    break;
+                }
+                _ => return false,
+            }
+        }
+        if json::skip_ws(raw, i) != raw.len() || !is_blob {
+            return false;
+        }
+        if parsed_msg.is_none()
+            && let (Some(h), Some(at)) = (&hash, msg_span)
+            && !self.msg_by_hash.contains_key(h)
+        {
+            let Some((pm, _)) = parse_blob_message_raw(raw, at, arena, &self.tools_by_id) else {
+                return false;
+            };
+            parsed_msg = Some(pm);
+        }
+        // Whole JSON line validated cleanly; now commit state mutations.
+        if !self.entrypoint_seen
+            && let Some(ep) = entrypoint.filter(|e| !e.is_empty())
+        {
+            self.entrypoint_seen = true;
+            self.session.scripted = ep == "sdk-cli";
+        }
+        if let (Some(h), Some(pm)) = (hash, parsed_msg)
+            && !self.msg_by_hash.contains_key(&h)
+        {
+            let base = self.session.blocks.len();
+            for (rel, id) in pm.block_calls {
+                self.blocks_by_call.entry(id).or_default().push(base + rel);
+            }
+            let idx = self.session.push_message(pm.blocks, pm.is_prompt);
+            self.msg_by_hash.insert(h, idx);
+        }
+        true
+    }
+
+    /// Selective reader for `api-request-shape` lines (50–150 KiB tool JSON schemas, mostly
+    /// duplicates): skips the entire `shape` object via NEON `skip_value` when `shapeHash` is
+    /// already known.
+    fn try_shape_raw(&mut self, raw: &[u8], arena: &Arena) -> bool {
+        let mut i = json::skip_ws(raw, 0);
+        if raw.get(i) != Some(&b'{') {
+            return false;
+        }
+        i = json::skip_ws(raw, i + 1);
+        if raw.get(i) == Some(&b'}') {
+            return false;
+        }
+        let mut is_shape = false;
+        let mut entrypoint: Option<&str> = None;
+        let mut hash: Option<MsgHash> = None;
+        let mut shape_val: Option<Json<'_>> = None;
+        let mut shape_at: Option<usize> = None;
+        let mut seen_shape = false;
+        let need_entrypoint = !self.entrypoint_seen;
+
+        loop {
+            if raw.get(i) != Some(&b'"') {
+                return false;
+            }
+            let k_start = i + 1;
+            let Some((k_end, _, k_esc, _)) = json::scan_string_bytes(raw, k_start) else { return false };
+            if k_esc {
+                return false;
+            }
+            let key = &raw[k_start..k_end - 1];
+            i = json::skip_ws(raw, k_end);
+            if raw.get(i) != Some(&b':') {
+                return false;
+            }
+            i = json::skip_ws(raw, i + 1);
+            match key {
+                b"type" => {
+                    let Some((end, s)) = read_plain_ascii_str(raw, i) else { return false };
+                    is_shape = s == "api-request-shape";
+                    if !is_shape {
+                        return false;
+                    }
+                    i = end;
+                }
+                b"entrypoint" if need_entrypoint => {
+                    let Some((v, end)) = json::parse_value_bytes_at(arena, raw, i, false) else { return false };
+                    entrypoint = v.as_str();
+                    i = end;
+                }
+                b"shapeHash" => {
+                    if raw.get(i) != Some(&b'"') {
+                        return false;
+                    }
+                    let h_start = i + 1;
+                    let Some((h_end, _, h_esc, _)) = json::scan_string_bytes(raw, h_start) else { return false };
+                    if h_esc {
+                        return false;
+                    }
+                    hash = Some(MsgHash::from_bytes(&raw[h_start..h_end - 1]));
+                    i = h_end;
+                }
+                b"shape" => {
+                    if seen_shape {
+                        return false;
+                    }
+                    seen_shape = true;
+                    if let Some(h) = &hash {
+                        if self.shapes_by_hash.contains_key(h) {
+                            let Some(end) = json::skip_value(raw, i) else { return false };
+                            i = end;
+                        } else {
+                            let Some((v, end)) = json::parse_value_bytes_at(arena, raw, i, true) else { return false };
+                            shape_val = Some(v);
+                            i = end;
+                        }
+                    } else {
+                        shape_at = Some(i);
+                        let Some(end) = json::skip_value(raw, i) else { return false };
+                        i = end;
+                    }
+                }
+                _ => {
+                    let Some(end) = json::skip_value(raw, i) else { return false };
+                    i = end;
+                }
+            }
+            i = json::skip_ws(raw, i);
+            match raw.get(i) {
+                Some(b',') => i = json::skip_ws(raw, i + 1),
+                Some(b'}') => {
+                    i += 1;
+                    break;
+                }
+                _ => return false,
+            }
+        }
+        if json::skip_ws(raw, i) != raw.len() || !is_shape {
+            return false;
+        }
+        if shape_val.is_none()
+            && let (Some(h), Some(at)) = (&hash, shape_at)
+            && !self.shapes_by_hash.contains_key(h)
+        {
+            let Some((v, _)) = json::parse_value_bytes_at(arena, raw, at, true) else { return false };
+            shape_val = Some(v);
+        }
+        if !self.entrypoint_seen
+            && let Some(ep) = entrypoint.filter(|e| !e.is_empty())
+        {
+            self.entrypoint_seen = true;
+            self.session.scripted = ep == "sdk-cli";
+        }
+        if let (Some(h), Some(shape)) = (hash, shape_val)
+            && !self.shapes_by_hash.contains_key(&h)
+        {
+            let idx = self.add_shape(shape);
+            self.shapes_by_hash.insert(h, idx);
+        }
+        true
+    }
+
+    /// Selective reader for `api-request` lines: skips `cacheControl` and `requestDigest`,
+    /// parses `tail` hashes directly from raw bytes into `MsgHash`, and avoids sorting top-level
+    /// object keys.
+    fn try_api_request_raw(&mut self, raw: &[u8], arena: &Arena) -> bool {
+        let mut i = json::skip_ws(raw, 0);
+        if raw.get(i) != Some(&b'{') {
+            return false;
+        }
+        i = json::skip_ws(raw, i + 1);
+        if raw.get(i) == Some(&b'}') {
+            return false;
+        }
+        let mut is_req = false;
+        let mut entrypoint: Option<&str> = None;
+        let mut id: Option<&str> = None;
+        let mut agent_id: Option<&str> = None;
+        let mut query_source: Option<&str> = None;
+        let mut ts: i64 = 0;
+        let mut version: Option<&str> = None;
+        let mut keep: usize = 0;
+        let mut tail: Vec<MsgHash> = Vec::new();
+        let mut shape: Option<MsgHash> = None;
+        let mut params_val: Option<Json<'_>> = None;
+        let need_entrypoint = !self.entrypoint_seen;
+
+        loop {
+            if raw.get(i) != Some(&b'"') {
+                return false;
+            }
+            let k_start = i + 1;
+            let Some((k_end, _, k_esc, _)) = json::scan_string_bytes(raw, k_start) else { return false };
+            if k_esc {
+                return false;
+            }
+            let key = &raw[k_start..k_end - 1];
+            i = json::skip_ws(raw, k_end);
+            if raw.get(i) != Some(&b':') {
+                return false;
+            }
+            i = json::skip_ws(raw, i + 1);
+            match key {
+                b"type" => {
+                    let Some((end, s)) = read_plain_ascii_str(raw, i) else { return false };
+                    is_req = s == "api-request";
+                    if !is_req {
+                        return false;
+                    }
+                    i = end;
+                }
+                b"entrypoint" if need_entrypoint => {
+                    let Some((v, end)) = json::parse_value_bytes_at(arena, raw, i, false) else { return false };
+                    entrypoint = v.as_str();
+                    i = end;
+                }
+                b"id" => {
+                    if let Some((end, s)) = read_plain_ascii_str(raw, i) {
+                        id = Some(s);
+                        i = end;
+                    } else {
+                        let Some((v, end)) = json::parse_value_bytes_at(arena, raw, i, false) else { return false };
+                        id = v.as_str();
+                        i = end;
+                    }
+                }
+                b"agentId" => {
+                    if let Some((end, s)) = read_plain_ascii_str(raw, i) {
+                        agent_id = Some(s);
+                        i = end;
+                    } else {
+                        let Some((v, end)) = json::parse_value_bytes_at(arena, raw, i, false) else { return false };
+                        agent_id = v.as_str();
+                        i = end;
+                    }
+                }
+                b"querySource" => {
+                    if let Some((end, s)) = read_plain_ascii_str(raw, i) {
+                        query_source = Some(s);
+                        i = end;
+                    } else {
+                        let Some((v, end)) = json::parse_value_bytes_at(arena, raw, i, false) else { return false };
+                        query_source = v.as_str();
+                        i = end;
+                    }
+                }
+                b"timestamp" => {
+                    if let Some((end, s)) = read_plain_ascii_str(raw, i) {
+                        ts = json::parse_rfc3339_ms(s).unwrap_or(0);
+                        i = end;
+                    } else {
+                        let Some((v, end)) = json::parse_value_bytes_at(arena, raw, i, false) else { return false };
+                        ts = ts_ms(Some(v)).unwrap_or(0);
+                        i = end;
+                    }
+                }
+                b"version" => {
+                    if let Some((end, s)) = read_plain_ascii_str(raw, i) {
+                        version = Some(s);
+                        i = end;
+                    } else {
+                        let Some((v, end)) = json::parse_value_bytes_at(arena, raw, i, false) else { return false };
+                        version = v.as_str();
+                        i = end;
+                    }
+                }
+                b"keep" => {
+                    if let Some((n, end)) = read_u64_fast(raw, i) {
+                        keep = n as usize;
+                        i = end;
+                    } else {
+                        let Some((v, end)) = json::parse_value_bytes_at(arena, raw, i, false) else { return false };
+                        keep = v.as_u64().unwrap_or(0) as usize;
+                        i = end;
+                    }
+                }
+                b"tail" => {
+                    tail.clear();
+                    if raw.get(i) == Some(&b'[') {
+                        let mut j = json::skip_ws(raw, i + 1);
+                        if raw.get(j) == Some(&b']') {
+                            i = j + 1;
+                        } else {
+                            loop {
+                                if raw.get(j) == Some(&b'"') {
+                                    let h_start = j + 1;
+                                    let Some((h_end, _, h_esc, _)) = json::scan_string_bytes(raw, h_start) else { return false };
+                                    if h_esc {
+                                        return false;
+                                    }
+                                    tail.push(MsgHash::from_bytes(&raw[h_start..h_end - 1]));
+                                    j = h_end;
+                                } else {
+                                    let Some(end) = json::skip_value(raw, j) else { return false };
+                                    j = end;
+                                }
+                                j = json::skip_ws(raw, j);
+                                match raw.get(j) {
+                                    Some(b',') => j = json::skip_ws(raw, j + 1),
+                                    Some(b']') => {
+                                        i = j + 1;
+                                        break;
+                                    }
+                                    _ => return false,
+                                }
+                            }
+                        }
+                    } else {
+                        let Some(end) = json::skip_value(raw, i) else { return false };
+                        i = end;
+                    }
+                }
+                b"shapeHash" => {
+                    if raw.get(i) == Some(&b'"') {
+                        let h_start = i + 1;
+                        let Some((h_end, _, h_esc, _)) = json::scan_string_bytes(raw, h_start) else { return false };
+                        if h_esc {
+                            return false;
+                        }
+                        shape = Some(MsgHash::from_bytes(&raw[h_start..h_end - 1]));
+                        i = h_end;
+                    } else {
+                        shape = None;
+                        let Some(end) = json::skip_value(raw, i) else { return false };
+                        i = end;
+                    }
+                }
+                b"params" => {
+                    // Params is tiny and needs canonical_string on `thinking` / `context_management`.
+                    let Some((v, end)) = json::parse_value_bytes_at(arena, raw, i, false) else { return false };
+                    params_val = Some(v);
+                    i = end;
+                }
+                _ => {
+                    let Some(end) = json::skip_value(raw, i) else { return false };
+                    i = end;
+                }
+            }
+            i = json::skip_ws(raw, i);
+            match raw.get(i) {
+                Some(b',') => i = json::skip_ws(raw, i + 1),
+                Some(b'}') => {
+                    i += 1;
+                    break;
+                }
+                _ => return false,
+            }
+        }
+        if json::skip_ws(raw, i) != raw.len() || !is_req {
+            return false;
+        }
+        if !self.entrypoint_seen
+            && let Some(ep) = entrypoint.filter(|e| !e.is_empty())
+        {
+            self.entrypoint_seen = true;
+            self.session.scripted = ep == "sdk-cli";
+        }
+        let Some(id) = id else { return true };
+        let params = params_val.unwrap_or(Json::NULL);
+        let betas = params.get("betas").and_then(|b| b.as_array()).map(|b| {
+            let mut b: Vec<&str> = b.iter().filter_map(|b| b.as_str()).collect();
+            b.sort_unstable();
+            b.join(",")
+        });
+        self.requests.push(ApiRequest {
+            id: id.to_string(),
+            stream: (agent_id.unwrap_or_default().to_string(), query_source.unwrap_or_default().to_string()),
+            ts_ms: ts,
+            version: version.map(str::to_string),
+            keep,
+            tail,
+            shape,
+            params: Params {
+                effort: params.get("output_config").and_then(|c| str_at(c, "effort")).map(str::to_string),
+                settings: vec![
+                    ("thinking", params.get("thinking").map(canonical_string)),
+                    ("speed", str_at(params, "speed").map(str::to_string)),
+                    ("betas", betas),
+                    ("context management", params.get("context_management").map(canonical_string)),
+                ],
+            },
+            failed: None,
+        });
+        true
+    }
+
+    /// Selective reader for `assistant` lines: skips ~12 unused top-level metadata fields via
+    /// `skip_value` and avoids sorting top-level object keys, parsing `message` directly.
+    fn try_assistant_raw(&mut self, raw: &[u8], arena: &Arena) -> bool {
+        let mut i = json::skip_ws(raw, 0);
+        if raw.get(i) != Some(&b'{') {
+            return false;
+        }
+        i = json::skip_ws(raw, i + 1);
+        if raw.get(i) == Some(&b'}') {
+            return false;
+        }
+        let mut is_assistant = false;
+        let mut entrypoint: Option<&str> = None;
+        let mut session_id: Option<&str> = None;
+        let mut cwd: Option<&str> = None;
+        let mut ts: Option<i64> = None;
+        let mut agent_id: Option<&str> = None;
+        let mut is_sidechain = false;
+        let mut request_ref: Option<&str> = None;
+        let mut request_id: Option<&str> = None;
+        let mut version: Option<&str> = None;
+        let mut attr_skill: Option<&str> = None;
+        let mut attr_mcp: Option<&str> = None;
+        let mut attr_plugin: Option<&str> = None;
+        let mut msg: Option<Json<'_>> = None;
+
+        let need_session_id = self.responses.is_empty() && self.requests.is_empty();
+        let need_cwd = self.session.cwd.is_none();
+
+        loop {
+            if raw.get(i) != Some(&b'"') {
+                return false;
+            }
+            let k_start = i + 1;
+            let Some((k_end, _, k_esc, _)) = json::scan_string_bytes(raw, k_start) else { return false };
+            if k_esc {
+                return false;
+            }
+            let key = &raw[k_start..k_end - 1];
+            i = json::skip_ws(raw, k_end);
+            if raw.get(i) != Some(&b':') {
+                return false;
+            }
+            i = json::skip_ws(raw, i + 1);
+            match key {
+                b"type" => {
+                    let Some((end, s)) = read_plain_ascii_str(raw, i) else { return false };
+                    is_assistant = s == "assistant";
+                    if !is_assistant {
+                        return false;
+                    }
+                    i = end;
+                }
+                b"entrypoint" => {
+                    if let Some((end, s)) = read_plain_ascii_str(raw, i) {
+                        entrypoint = Some(s);
+                        i = end;
+                    } else {
+                        let Some((v, end)) = json::parse_value_bytes_at(arena, raw, i, false) else { return false };
+                        entrypoint = v.as_str();
+                        i = end;
+                    }
+                }
+                b"sessionId" if need_session_id => {
+                    let Some((v, end)) = json::parse_value_bytes_at(arena, raw, i, false) else { return false };
+                    session_id = v.as_str();
+                    i = end;
+                }
+                b"cwd" if need_cwd => {
+                    let Some((v, end)) = json::parse_value_bytes_at(arena, raw, i, false) else { return false };
+                    cwd = v.as_str();
+                    i = end;
+                }
+                b"timestamp" => {
+                    if let Some((end, s)) = read_plain_ascii_str(raw, i) {
+                        ts = json::parse_rfc3339_ms(s);
+                        i = end;
+                    } else {
+                        let Some((v, end)) = json::parse_value_bytes_at(arena, raw, i, false) else { return false };
+                        ts = ts_ms(Some(v));
+                        i = end;
+                    }
+                }
+                b"agentId" => {
+                    if let Some((end, s)) = read_plain_ascii_str(raw, i) {
+                        agent_id = Some(s);
+                        i = end;
+                    } else {
+                        let Some((v, end)) = json::parse_value_bytes_at(arena, raw, i, false) else { return false };
+                        agent_id = v.as_str();
+                        i = end;
+                    }
+                }
+                b"isSidechain" => {
+                    let Some((b, end)) = read_bool_or_skip(raw, i) else { return false };
+                    is_sidechain = b;
+                    i = end;
+                }
+                b"requestRef" => {
+                    if let Some((end, s)) = read_plain_ascii_str(raw, i) {
+                        request_ref = Some(s);
+                        i = end;
+                    } else {
+                        let Some((v, end)) = json::parse_value_bytes_at(arena, raw, i, false) else { return false };
+                        request_ref = v.as_str();
+                        i = end;
+                    }
+                }
+                b"requestId" => {
+                    if let Some((end, s)) = read_plain_ascii_str(raw, i) {
+                        request_id = Some(s);
+                        i = end;
+                    } else {
+                        let Some((v, end)) = json::parse_value_bytes_at(arena, raw, i, false) else { return false };
+                        request_id = v.as_str();
+                        i = end;
+                    }
+                }
+                b"version" => {
+                    if let Some((end, s)) = read_plain_ascii_str(raw, i) {
+                        version = Some(s);
+                        i = end;
+                    } else {
+                        let Some((v, end)) = json::parse_value_bytes_at(arena, raw, i, false) else { return false };
+                        version = v.as_str();
+                        i = end;
+                    }
+                }
+                b"attributionSkill" => {
+                    let Some((v, end)) = json::parse_value_bytes_at(arena, raw, i, false) else { return false };
+                    attr_skill = v.as_str();
+                    i = end;
+                }
+                b"attributionMcpServer" => {
+                    let Some((v, end)) = json::parse_value_bytes_at(arena, raw, i, false) else { return false };
+                    attr_mcp = v.as_str();
+                    i = end;
+                }
+                b"attributionPlugin" => {
+                    let Some((v, end)) = json::parse_value_bytes_at(arena, raw, i, false) else { return false };
+                    attr_plugin = v.as_str();
+                    i = end;
+                }
+                b"message" => {
+                    // `content` items need canonical ordering for hashing; `parse_value_bytes_at`
+                    // parses only the `message` subtree.
+                    let Some((v, end)) = json::parse_value_bytes_at(arena, raw, i, true) else { return false };
+                    msg = Some(v);
+                    i = end;
+                }
+                _ => {
+                    let Some(end) = json::skip_value(raw, i) else { return false };
+                    i = end;
+                }
+            }
+            i = json::skip_ws(raw, i);
+            match raw.get(i) {
+                Some(b',') => i = json::skip_ws(raw, i + 1),
+                Some(b'}') => {
+                    i += 1;
+                    break;
+                }
+                _ => return false,
+            }
+        }
+        if json::skip_ws(raw, i) != raw.len() || !is_assistant {
+            return false;
+        }
+        if !self.entrypoint_seen
+            && let Some(ep) = entrypoint.filter(|e| !e.is_empty())
+        {
+            self.entrypoint_seen = true;
+            self.session.scripted = ep == "sdk-cli";
+        }
+        self.after_boundary = false;
+        if let Some(id) = session_id
+            && self.session.id != id
+            && self.responses.is_empty()
+            && self.requests.is_empty()
+        {
+            self.session.id = id.to_string();
+        }
+        if self.session.cwd.is_none()
+            && let Some(c) = cwd
+        {
+            self.session.cwd = Some(c.to_string());
+            self.session.project = display_path(c, None, &self.home);
+        }
+        let attr = attr_skill
+            .filter(|s| !s.is_empty())
+            .map(|s| format!("skill:{s}"))
+            .or_else(|| attr_mcp.filter(|s| !s.is_empty()).map(|s| format!("mcp:{s}")))
+            .or_else(|| attr_plugin.filter(|s| !s.is_empty()).map(|s| format!("plugin:{s}")));
+        self.apply_assistant_fields(ts, agent_id, is_sidechain, entrypoint, request_ref, request_id, version, attr, msg);
+        true
     }
 
     /// The tool results of a `user` line: how each call ended, by its tool call id. The line's
     /// `permissionDecision` applies to all its results.
-    fn note_call_ends(&mut self, v: Json<'_>, msg: Json<'_>) {
+    fn note_call_ends_with(&mut self, rejected: bool, msg: Json<'_>) {
         let Some(items) = msg.get("content").and_then(|c| c.as_array()) else { return };
-        let rejected = v.get("permissionDecision").and_then(|d| str_at(d, "decision")) == Some("reject");
         for item in items.iter().filter(|i| str_at(**i, "type") == Some("tool_result")) {
             let Some(id) = str_at(*item, "tool_use_id") else { continue };
             let is_error = flag(*item, "is_error");
@@ -468,12 +1618,8 @@ impl Parser {
     /// The results of a `user` line end their calls at the line's `timestamp`. A `Bash` result
     /// with `toolUseResult.backgroundTaskId`, and an `Agent` result with `toolUseResult.isAsync`
     /// and `status` `async_launched`, returned while their work went on (seen in 2.1.284–2.1.328).
-    fn note_results(&mut self, v: Json<'_>, msg: Json<'_>) {
+    fn note_results_with(&mut self, ts: Option<i64>, background_task: bool, async_agent: bool, msg: Json<'_>) {
         let Some(items) = msg.get("content").and_then(|c| c.as_array()) else { return };
-        let ts = ts_ms(v.get("timestamp"));
-        let result = v.get("toolUseResult").filter(|r| r.is_object());
-        let background_task = result.and_then(|r| str_at(r, "backgroundTaskId")).is_some_and(|t| !t.is_empty());
-        let async_agent = result.is_some_and(|r| r.get("isAsync").and_then(|b| b.as_bool()) == Some(true) && str_at(r, "status") == Some("async_launched"));
         for id in items.iter().filter(|i| str_at(**i, "type") == Some("tool_result")).filter_map(|i| str_at(*i, "tool_use_id")) {
             let Some(&at) = self.call_by_id.get(id) else { continue };
             let tool = self.tools_by_id.get(id).map(|(t, _)| t.as_str()).unwrap_or_default();
@@ -487,37 +1633,6 @@ impl Parser {
         }
     }
 
-    /// The tool calls of an `assistant` line start at its `timestamp`, all of them at once. A tool
-    /// the API runs (`server_tool_use`) has its result in the same response, so it is done
-    /// without an end.
-    fn note_call_starts(&mut self, v: Json<'_>, content: &[Json<'_>]) {
-        let ts = ts_ms(v.get("timestamp"));
-        let cwd = self.session.cwd.clone();
-        for item in content {
-            let server = match str_at(*item, "type") {
-                Some("tool_use") => false,
-                Some("server_tool_use") => true,
-                _ => continue,
-            };
-            let Some(id) = str_at(*item, "id") else { continue };
-            if self.call_by_id.contains_key(id) {
-                continue;
-            }
-            let name = str_at(*item, "name").unwrap_or_default();
-            let input = item.get("input").unwrap_or(Json::NULL);
-            let target = tool_target(name, input, cwd.as_deref(), &self.home);
-            self.call_by_id.insert(id.to_string(), self.calls.len());
-            self.calls.push(CallRecord {
-                start_ms: ts,
-                end_ms: None,
-                done: server,
-                background: false,
-                asks_user: asks_the_user(name),
-                input: tools::input_head(name, input, target.as_deref()),
-            });
-        }
-    }
-
     /// Whether a line belongs to the main conversation: not in a subagent's transcript, not a
     /// sidechain, and with no agent id.
     fn main_line(&self, v: Json<'_>) -> bool {
@@ -526,8 +1641,8 @@ impl Parser {
 
     /// The hand-off of a main `user` line: the user stopped the agent, something woke it, or the
     /// user answered its question. A line with a tool result has no text, so it is only an answer.
-    fn note_user_handoffs(&mut self, v: Json<'_>, msg: Json<'_>) {
-        let kind = prompt_text(msg).and_then(user_handoff);
+    fn note_user_handoffs_with(&mut self, ts: Option<i64>, prompt: Option<&str>, msg: Json<'_>) {
+        let kind = prompt.and_then(user_handoff);
         let mut answered = false;
         if !self.questions.is_empty()
             && let Some(items) = msg.get("content").and_then(|c| c.as_array())
@@ -537,7 +1652,7 @@ impl Parser {
             }
         }
         let Some(kind) = kind.or(answered.then_some(HandoffKind::Answer)) else { return };
-        if let Some(ts_ms) = ts_ms(v.get("timestamp")) {
+        if let Some(ts_ms) = ts {
             self.session.push_handoff(ts_ms, kind);
         }
     }
@@ -592,25 +1707,6 @@ impl Parser {
         (str_at(v, "agentId").unwrap_or_default().to_string(), flag(v, "isSidechain"))
     }
 
-    /// Takes what the chain logged since its previous response when a response first shows up,
-    /// then records the calls of each of its lines.
-    fn note_calls(&mut self, v: Json<'_>, message_id: Option<&str>, model: &str, content: &[Json<'_>]) {
-        if model.is_empty() || model == "<synthetic>" {
-            return;
-        }
-        let chain = self.chain_key(v);
-        let pending = self.pending.entry(chain).or_default();
-        if let Some(id) = message_id
-            && !self.trigger_by_message.contains_key(id)
-        {
-            self.trigger_by_message.insert(id.to_string(), (pending.trigger(), pending.activity()));
-            *pending = Pending::default();
-        }
-        for item in content.iter().filter(|i| str_at(**i, "type") == Some("tool_use")) {
-            pending.call(call_class(str_at(*item, "name").unwrap_or_default(), item.get("input").unwrap_or(Json::NULL)));
-        }
-    }
-
     /// What a user message starts: a slash command, the follow-up of a background task, or a
     /// prompt. `None` for a message that carries on the work in progress: an interruption, the
     /// summary that continues a compacted conversation, a shell command run from the prompt.
@@ -648,13 +1744,39 @@ impl Parser {
         self.agent_origins.get(id).cloned().flatten()
     }
 
-    fn assistant(&mut self, v: Json<'_>, line: &str, arena: &Arena) {
+    fn assistant(&mut self, v: Json<'_>) {
         self.note_meta(v);
-        let Some(msg) = v.get("message") else { return };
+        self.apply_assistant_fields(
+            ts_ms(v.get("timestamp")),
+            str_at(v, "agentId"),
+            flag(v, "isSidechain"),
+            str_at(v, "entrypoint"),
+            str_at(v, "requestRef"),
+            str_at(v, "requestId"),
+            str_at(v, "version"),
+            attribution(v),
+            v.get("message"),
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn apply_assistant_fields(
+        &mut self,
+        ts_opt: Option<i64>,
+        agent_id_opt: Option<&str>,
+        sidechain: bool,
+        entrypoint: Option<&str>,
+        request_ref_opt: Option<&str>,
+        request_id_opt: Option<&str>,
+        version: Option<&str>,
+        attr: Option<String>,
+        msg: Option<Json<'_>>,
+    ) {
+        let Some(msg) = msg else { return };
         let message_id = str_at(msg, "id").map(str::to_string);
         let content: &[Json<'_>] = msg.get("content").and_then(|c| c.as_array()).unwrap_or_default();
-        self.note_call_starts(v, content);
-        if let Some(origin) = attribution(v) {
+        self.note_call_starts_with(ts_opt, content);
+        if let Some(origin) = &attr {
             let launches = content.iter().filter(|i| str_at(**i, "type") == Some("tool_use") && matches!(str_at(**i, "name"), Some("Agent" | "Task")));
             for id in launches.filter_map(|i| str_at(*i, "id")) {
                 self.launched_by.insert(id.to_string(), origin.clone());
@@ -664,53 +1786,113 @@ impl Parser {
         // A response is written one content block per line; requests send it back merged.
         let same = matches!((&self.assistant, &message_id), (Some(partial), Some(id)) if partial.id == *id);
         if !same {
-            self.finish_assistant(arena);
+            self.finish_assistant();
             if let Some(id) = &message_id {
                 let mut hash = CanonicalHash::new();
                 hash.put(MESSAGE_START);
-                self.assistant = Some(Partial { id: id.clone(), lines: Vec::new(), hash, items: 0, single: None });
+                self.assistant = Some(Partial { id: id.clone(), first_msg: None, blocks: Vec::new(), block_calls: Vec::new(), hash, items: 0, single: None });
             }
         }
-        let hash = self.hash_line(content, line);
-        if !self.msg_by_hash.contains_key(&hash) {
-            let idx = self.add_message(Some("assistant"), None, content, false);
-            self.msg_by_hash.insert(hash, idx);
+        let prev_items = self.assistant.as_ref().map_or(0, |p| p.items);
+        let hash = self.hash_line(content);
+        let existing = self.msg_by_hash.get(&hash).copied();
+        match existing {
+            Some(idx) => {
+                if !content.is_empty() && prev_items > 0 {
+                    // Multi-line response where this line's individual hash was already known:
+                    // still build its blocks so the merged message has all content blocks.
+                    let built = self.build_message_blocks(Some("assistant"), None, content, false);
+                    if let Some(partial) = &mut self.assistant {
+                        materialize_first_line(partial, &self.session);
+                        let pbase = partial.blocks.len();
+                        partial.blocks.extend(built.blocks);
+                        for (rel, id) in built.calls {
+                            partial.block_calls.push((pbase + rel, id));
+                        }
+                    }
+                } else if !content.is_empty()
+                    && let Some(partial) = &mut self.assistant
+                {
+                    partial.first_msg = Some(idx);
+                    partial.block_calls = assistant_item_calls(content);
+                }
+            }
+            None => {
+                let built = self.build_message_blocks(Some("assistant"), None, content, false);
+                if !content.is_empty()
+                    && let Some(partial) = &mut self.assistant
+                {
+                    if prev_items == 0 {
+                        partial.block_calls = built.calls.clone();
+                    } else {
+                        materialize_first_line(partial, &self.session);
+                        let pbase = partial.blocks.len();
+                        partial.blocks.extend(built.blocks.iter().cloned());
+                        for (rel, id) in &built.calls {
+                            partial.block_calls.push((pbase + *rel, id.clone()));
+                        }
+                    }
+                }
+                let base = self.session.blocks.len();
+                for (rel, id) in built.calls {
+                    self.blocks_by_call.entry(id).or_default().push(base + rel);
+                }
+                let idx = self.session.push_message(built.blocks, built.is_prompt);
+                self.msg_by_hash.insert(hash, idx);
+                if !content.is_empty()
+                    && prev_items == 0
+                    && let Some(partial) = &mut self.assistant
+                {
+                    partial.first_msg = Some(idx);
+                }
+            }
         }
 
         let model = str_at(msg, "model").unwrap_or_default();
-        self.note_calls(v, message_id.as_deref(), model, content);
+        let chain_key = if self.subagent_file { (String::new(), false) } else { (agent_id_opt.unwrap_or_default().to_string(), sidechain) };
+        if !model.is_empty() && model != "<synthetic>" {
+            let pending = self.pending.entry(chain_key.clone()).or_default();
+            if let Some(id) = message_id.as_deref()
+                && !self.trigger_by_message.contains_key(id)
+            {
+                self.trigger_by_message.insert(id.to_string(), (pending.trigger(), pending.activity()));
+                *pending = Pending::default();
+            }
+            for item in content.iter().filter(|i| str_at(**i, "type") == Some("tool_use")) {
+                pending.call(call_class(str_at(*item, "name").unwrap_or_default(), item.get("input").unwrap_or(Json::NULL)));
+            }
+        }
         // Before the usage: a `<synthetic>` message that reports an API error ends a turn too.
-        if self.main_line(v) {
-            self.note_response_handoffs(v, msg, message_id.as_deref(), content);
+        let main = !self.subagent_file && !sidechain && agent_id_opt.is_none_or(str::is_empty);
+        if main {
+            self.note_response_handoffs_with(ts_opt, msg, message_id.as_deref(), content);
         }
         let Some(usage) = msg.get("usage") else { return };
         if model.is_empty() || model == "<synthetic>" {
             return;
         }
-        let request_ref = str_at(v, "requestRef").map(str::to_string);
-        let key = request_ref.clone().or_else(|| str_at(v, "requestId").map(str::to_string)).or_else(|| message_id.clone());
+        let request_ref = request_ref_opt.map(str::to_string);
+        let key = request_ref.clone().or_else(|| request_id_opt.map(str::to_string)).or_else(|| message_id.clone());
         let Some(key) = key else { return };
-        let ts = ts_ms(v.get("timestamp")).unwrap_or(0);
+        let ts = ts_opt.unwrap_or(0);
         if let Some(&i) = self.response_by_key.get(&key) {
             self.responses[i].usage = logged_usage(usage);
             self.responses[i].ended_ms = self.responses[i].ended_ms.max(ts);
             return;
         }
         self.response_by_key.insert(key, self.responses.len());
-        let agent_id = str_at(v, "agentId").unwrap_or_default().to_string();
-        let sidechain = flag(v, "isSidechain");
-        let main = !self.subagent_file && agent_id.is_empty() && !sidechain;
-        let origin = attribution(v).or_else(|| if main { self.turn.clone() } else { None });
+        let agent_id = agent_id_opt.unwrap_or_default().to_string();
+        let origin = attr.or_else(|| if main { self.turn.clone() } else { None });
         let (trigger, activity) = message_id.as_ref().and_then(|id| self.trigger_by_message.get(id).copied()).unwrap_or_default();
-        let client = self.client_of(v);
-        let input_ms = self.last_input.get(&self.chain_key(v)).copied();
-        let errors = self.api_errors.remove(&self.chain_key(v)).unwrap_or_default();
+        let client = self.client_of_name(entrypoint);
+        let input_ms = self.last_input.get(&chain_key).copied();
+        let errors = self.api_errors.remove(&chain_key).unwrap_or_default();
         self.responses.push(Response {
             ts_ms: ts,
             model: model.to_string(),
             usage: logged_usage(usage),
             message_id,
-            version: str_at(v, "version").map(str::to_string),
+            version: version.map(str::to_string),
             agent_id,
             sidechain,
             request_ref,
@@ -724,10 +1906,71 @@ impl Parser {
         });
     }
 
+    fn note_call_starts_with(&mut self, ts: Option<i64>, content: &[Json<'_>]) {
+        let cwd = self.session.cwd.clone();
+        for item in content {
+            let server = match str_at(*item, "type") {
+                Some("tool_use") => false,
+                Some("server_tool_use") => true,
+                _ => continue,
+            };
+            let Some(id) = str_at(*item, "id") else { continue };
+            if self.call_by_id.contains_key(id) {
+                continue;
+            }
+            let name = str_at(*item, "name").unwrap_or_default();
+            let input = item.get("input").unwrap_or(Json::NULL);
+            let target = tool_target(name, input, cwd.as_deref(), &self.home);
+            self.call_by_id.insert(id.to_string(), self.calls.len());
+            self.calls.push(CallRecord {
+                start_ms: ts,
+                end_ms: None,
+                done: server,
+                background: false,
+                asks_user: asks_the_user(name),
+                input: tools::input_head(name, input, target.as_deref()),
+            });
+        }
+    }
+
+    fn note_response_handoffs_with(&mut self, ts_opt: Option<i64>, msg: Json<'_>, message_id: Option<&str>, content: &[Json<'_>]) {
+        let questions: Vec<Option<&str>> = content
+            .iter()
+            .filter(|i| str_at(**i, "type") == Some("tool_use") && str_at(**i, "name").is_some_and(asks_the_user))
+            .map(|i| str_at(*i, "id"))
+            .collect();
+        let ends = str_at(msg, "stop_reason").is_some_and(|s| !s.is_empty() && s != "tool_use");
+        let same_response = matches!((&self.last_end, message_id), (Some((last, _)), Some(id)) if last == id);
+        if questions.is_empty() && !ends && !same_response {
+            return;
+        }
+        let Some(ts_ms) = ts_opt else { return };
+        for id in questions {
+            // A question is asked once, however often its line is repeated.
+            if id.is_none_or(|id| self.questions.insert(id.to_string())) {
+                self.session.push_handoff(ts_ms, HandoffKind::Question);
+            }
+        }
+        if same_response {
+            self.move_end(ts_ms);
+        } else if ends {
+            self.session.push_handoff(ts_ms, HandoffKind::TurnEnd);
+            self.last_end = message_id.map(|id| (id.to_string(), self.session.handoffs.len() - 1));
+        }
+    }
+
+    fn client_of_name(&mut self, name: Option<&str>) -> Option<Arc<str>> {
+        let name = name?;
+        if self.client.as_deref() != Some(name) {
+            self.client = Some(Arc::from(name));
+        }
+        self.client.clone()
+    }
+
     /// The hash of the message that holds the content items of one `assistant` line, as a request
     /// sends such a line back when it is the whole response. The items also go on to the merged
-    /// message of the response being read, and their line is kept for it.
-    fn hash_line(&mut self, content: &[Json<'_>], line: &str) -> String {
+    /// message of the response being read.
+    fn hash_line(&mut self, content: &[Json<'_>]) -> MsgHash {
         let put_items = |out: &mut dyn FnMut(&str)| {
             for (i, item) in content.iter().enumerate() {
                 if i > 0 {
@@ -741,14 +1984,14 @@ impl Parser {
             hash.put(MESSAGE_START);
             put_items(&mut |piece| hash.put(piece));
             hash.put(MESSAGE_END);
-            return hash.finish();
+            return MsgHash::Sha(hash.finish_bytes());
         };
         let hash = if partial.items == 0 {
             // The first items of the response: the merged message so far is this line's message.
             put_items(&mut |piece| partial.hash.put(piece));
             let mut hash = partial.hash.clone();
             hash.put(MESSAGE_END);
-            hash.finish()
+            MsgHash::Sha(hash.finish_bytes())
         } else {
             self.items.clear();
             put_items(&mut |piece| self.items.push_str(piece));
@@ -760,12 +2003,9 @@ impl Parser {
                 partial.hash.put(",");
                 partial.hash.put(&self.items);
             }
-            hash.finish()
+            MsgHash::Sha(hash.finish_bytes())
         };
         partial.items += content.len();
-        if !content.is_empty() {
-            partial.lines.push(line.to_string());
-        }
         partial.single = (partial.items == content.len()).then(|| hash.clone());
         hash
     }
@@ -787,35 +2027,6 @@ impl Parser {
         self.api_errors.entry(self.chain_key(v)).or_default().push(ApiError { ts_ms, retry_in_ms, error });
     }
 
-    /// The hand-offs of a main response line: the questions it asks the user, and the end of the
-    /// turn when the response stopped for anything but a tool call. The lines of one response give
-    /// one end, at the latest of their times.
-    fn note_response_handoffs(&mut self, v: Json<'_>, msg: Json<'_>, message_id: Option<&str>, content: &[Json<'_>]) {
-        let questions: Vec<Option<&str>> = content
-            .iter()
-            .filter(|i| str_at(**i, "type") == Some("tool_use") && str_at(**i, "name").is_some_and(asks_the_user))
-            .map(|i| str_at(*i, "id"))
-            .collect();
-        let ends = str_at(msg, "stop_reason").is_some_and(|s| !s.is_empty() && s != "tool_use");
-        let same_response = matches!((&self.last_end, message_id), (Some((last, _)), Some(id)) if last == id);
-        if questions.is_empty() && !ends && !same_response {
-            return;
-        }
-        let Some(ts_ms) = ts_ms(v.get("timestamp")) else { return };
-        for id in questions {
-            // A question is asked once, however often its line is repeated.
-            if id.is_none_or(|id| self.questions.insert(id.to_string())) {
-                self.session.push_handoff(ts_ms, HandoffKind::Question);
-            }
-        }
-        if same_response {
-            self.move_end(ts_ms);
-        } else if ends {
-            self.session.push_handoff(ts_ms, HandoffKind::TurnEnd);
-            self.last_end = message_id.map(|id| (id.to_string(), self.session.handoffs.len() - 1));
-        }
-    }
-
     /// Moves the latest end of turn to the time of a later line of its response. When other
     /// hand-offs came between its lines, the end moves behind them, so the order stays the log's.
     fn move_end(&mut self, ts_ms: i64) {
@@ -833,37 +2044,25 @@ impl Parser {
         }
     }
 
-    /// The `entrypoint` of a line, reusing the previous string while the value repeats.
-    fn client_of(&mut self, v: Json<'_>) -> Option<Arc<str>> {
-        let name = str_at(v, "entrypoint")?;
-        if self.client.as_deref() != Some(name) {
-            self.client = Some(Arc::from(name));
-        }
-        self.client.clone()
-    }
-
     /// Ends the response being read: its merged message is the one a later request sends back.
-    /// When no message has its hash yet, its content is read again from the lines kept for it,
-    /// in `arena`.
-    fn finish_assistant(&mut self, arena: &Arena) {
-        let Some(partial) = self.assistant.take() else { return };
-        let hash = match partial.single {
+    fn finish_assistant(&mut self) {
+        let Some(mut partial) = self.assistant.take() else { return };
+        let hash = match partial.single.take() {
             Some(hash) => hash,
             None => {
-                let mut hash = partial.hash;
-                hash.put(MESSAGE_END);
-                hash.finish()
+                partial.hash.put(MESSAGE_END);
+                MsgHash::Sha(partial.hash.clone().finish_bytes())
             }
         };
         let idx = match self.msg_by_hash.get(&hash) {
             Some(&idx) => idx,
             None => {
-                let mut items = Vec::new();
-                for line in &partial.lines {
-                    let content = json::parse(arena, line).and_then(|v| v.get("message")).and_then(|m| m.get("content")).and_then(|c| c.as_array());
-                    items.extend_from_slice(content.unwrap_or_default());
+                materialize_first_line(&mut partial, &self.session);
+                let base = self.session.blocks.len();
+                for (rel, id) in partial.block_calls {
+                    self.blocks_by_call.entry(id).or_default().push(base + rel);
                 }
-                let idx = self.add_message(Some("assistant"), None, &items, false);
+                let idx = self.session.push_message(partial.blocks, false);
                 self.msg_by_hash.insert(hash, idx);
                 idx
             }
@@ -885,8 +2084,8 @@ impl Parser {
             ts_ms: ts_ms(v.get("timestamp")).unwrap_or(0),
             version: str_at(v, "version").map(str::to_string),
             keep: u64_at(v, "keep") as usize,
-            tail: v.get("tail").and_then(|t| t.as_array()).map(|t| t.iter().filter_map(|h| h.as_str()).map(str::to_string).collect()).unwrap_or_default(),
-            shape: str_at(v, "shapeHash").map(str::to_string),
+            tail: v.get("tail").and_then(|t| t.as_array()).map(|t| t.iter().filter_map(|h| h.as_str()).map(MsgHash::from_str).collect()).unwrap_or_default(),
+            shape: str_at(v, "shapeHash").map(MsgHash::from_str),
             params: Params {
                 effort: params.get("output_config").and_then(|c| str_at(c, "effort")).map(str::to_string),
                 settings: vec![
@@ -943,6 +2142,17 @@ impl Parser {
 
     /// Adds a message of this role whose content is `text`, or else `items`.
     fn add_message(&mut self, role: Option<&str>, text: Option<Json<'_>>, items: &[Json<'_>], meta: bool) -> usize {
+        let built = self.build_message_blocks(role, text, items, meta);
+        let base = self.session.blocks.len();
+        for (rel, id) in built.calls {
+            self.blocks_by_call.entry(id).or_default().push(base + rel);
+        }
+        self.session.push_message(built.blocks, built.is_prompt)
+    }
+
+    /// Builds the blocks and `(relative_idx, call_id)` links for a message without pushing it to
+    /// `self.session.blocks`, updating `vcs_by_call` and `tools_by_id` for any `tool_use` items.
+    fn build_message_blocks(&mut self, role: Option<&str>, text: Option<Json<'_>>, items: &[Json<'_>], meta: bool) -> BuiltMessage {
         let user = role != Some("assistant");
         // Since 2.1.300 request-audit blobs carry Claude Code's reminders (environment, hook
         // context, file-change notes) as messages of role `system`, without reminder tags. One such
@@ -951,6 +2161,7 @@ impl Parser {
         let meta = meta || system;
         let cwd = self.session.cwd.clone();
         let mut blocks = Vec::new();
+        let mut calls = Vec::new();
         let (mut prompt, mut tool_result) = (false, false);
         // A text: `None` stands for a text item without its text, which counts as an empty one.
         let text_block = |blocks: &mut Vec<Block>, s: Option<Json<'_>>, prompt: &mut bool| {
@@ -995,7 +2206,7 @@ impl Parser {
                             self.vcs_by_call.insert(id.to_string(), vcs);
                         }
                         self.tools_by_id.insert(id.to_string(), (name.clone(), target.clone()));
-                        self.blocks_by_call.entry(id.to_string()).or_default().push(self.session.blocks.len() + blocks.len());
+                        calls.push((blocks.len(), id.to_string()));
                     }
                     blocks.push(Block { class: Class::None, kind: BlockKind::ToolUse, chars: name.len() as u64 + json_len(input), tool: Some(name), target });
                 }
@@ -1005,7 +2216,7 @@ impl Parser {
                         str_at(item, "tool_use_id").and_then(|id| self.tools_by_id.get(id).cloned()).map_or((None, None), |(t, g)| (Some(t), g));
                     let chars = result_chars(item.get("content").unwrap_or(Json::NULL));
                     if let Some(id) = str_at(item, "tool_use_id") {
-                        self.blocks_by_call.entry(id.to_string()).or_default().push(self.session.blocks.len() + blocks.len());
+                        calls.push((blocks.len(), id.to_string()));
                     }
                     blocks.push(Block { class: Class::None, kind: BlockKind::ToolResult, chars, tool, target });
                 }
@@ -1013,7 +2224,7 @@ impl Parser {
                 _ => blocks.push(Block { class: Class::None, kind: BlockKind::Unknown, chars: json_len(item), tool: None, target: None }),
             }
         }
-        self.session.push_message(blocks, user && prompt && !tool_result)
+        BuiltMessage { blocks, calls, is_prompt: user && prompt && !tool_result }
     }
 
     pub(crate) fn into_session(mut self) -> Session {
@@ -1022,15 +2233,15 @@ impl Parser {
         {
             self.agent = crate::read_meta(file);
         }
-        self.finish_assistant(&Arena::new());
+        self.finish_assistant();
         let placeholder = Session::new(self.session.agent.clone(), String::new());
         let mut session = std::mem::replace(&mut self.session, placeholder);
 
-        let resolve = |hash: &str, session: &mut Session, map: &mut HashMap<String, usize>| match map.get(hash) {
+        let resolve = |hash: &MsgHash, session: &mut Session, map: &mut HashMap<MsgHash, usize>| match map.get(hash) {
             Some(&idx) => idx,
             None => {
                 let idx = session.push_unresolved_message();
-                map.insert(hash.to_string(), idx);
+                map.insert(hash.clone(), idx);
                 idx
             }
         };
@@ -1214,6 +2425,1533 @@ impl Parser {
         }
         session.chains = chains;
         session
+    }
+}
+
+/// Compact pre-parsed event emitted by a parallel chunk worker for deterministic sequential
+/// assembly in `Parser::apply_chunk_event`.
+#[cfg(unix)]
+enum ChunkEvent {
+    User(PreUser),
+    Blob(PreBlob),
+    ApiRequest { entrypoint: Option<String>, req: Option<ApiRequest> },
+    Shape { entrypoint: Option<String>, hash: MsgHash, raw: Vec<u8> },
+    Raw(Vec<u8>),
+}
+
+#[cfg(unix)]
+struct PreUser {
+    entrypoint: Option<String>,
+    session_id: Option<String>,
+    cwd: Option<String>,
+    ts: Option<i64>,
+    agent_id: Option<String>,
+    sidechain: bool,
+    meta: bool,
+    background_task: bool,
+    async_agent: bool,
+    msg: Option<PreUserMsg>,
+}
+
+#[cfg(unix)]
+struct PreUserMsg {
+    hash: MsgHash,
+    blocks: Vec<Block>,
+    block_calls: Vec<(usize, String)>,
+    is_prompt: bool,
+    call_ends: Vec<(String, CallEnd)>,
+    tool_result_ids: Vec<String>,
+    prompt_text: Option<String>,
+}
+
+#[cfg(unix)]
+struct PreBlob {
+    entrypoint: Option<String>,
+    hash: MsgHash,
+    blocks: Vec<Block>,
+    block_calls: Vec<(usize, String)>,
+    is_prompt: bool,
+}
+
+#[cfg(unix)]
+fn read_exact_at(file: &std::fs::File, mut offset: u64, mut dst: &mut [u8]) -> Option<()> {
+    use std::os::unix::fs::FileExt;
+    while !dst.is_empty() {
+        match file.read_at(dst, offset) {
+            Ok(0) => return None,
+            Ok(n) => {
+                offset += n as u64;
+                dst = &mut dst[n..];
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => return None,
+        }
+    }
+    Some(())
+}
+
+#[cfg(unix)]
+thread_local! {
+    /// Per-thread reusable chunk buffer and arena for parallel whole-file decoding, eliminating
+    /// per-chunk `mmap`/`munmap` zero-fill page faults and TLB shootdowns across Rayon workers.
+    static PARALLEL_SCRATCH: std::cell::RefCell<(Vec<u8>, Arena)> = std::cell::RefCell::new((Vec::new(), Arena::new()));
+}
+
+/// Reads and pre-parses all lines whose first byte lies in `[start, end)` of `file`.
+#[cfg(unix)]
+fn parse_chunk_at(file: &std::fs::File, file_len: u64, start: u64, end: u64, subagent_file: bool) -> Option<Vec<ChunkEvent>> {
+    use std::os::unix::fs::FileExt;
+
+    PARALLEL_SCRATCH.with(|cell| {
+        let mut guard = cell.borrow_mut();
+        let (buf, arena) = &mut *guard;
+
+        // Read `[read_from, end)` in one syscall; when `start > 0`, include byte `start - 1` so we
+        // can tell whether `start` already sits right after a `\n`.
+        let read_from = start.saturating_sub(1);
+        let initial_len = (end - read_from) as usize;
+        if buf.len() < initial_len {
+            buf.resize(initial_len, 0);
+        } else {
+            buf.truncate(initial_len);
+        }
+        read_exact_at(file, read_from, buf)?;
+
+        // Find the start offset inside `buf` of the first line owned by this chunk.
+        let mut pos = if start == 0 {
+            0
+        } else if buf[0] == b'\n' {
+            1
+        } else {
+            match memchr::memchr(b'\n', &buf[1..]) {
+                Some(nl) => 1 + nl + 1,
+                None => {
+                    // One huge line spans across the entire `[start, end)` window; the earlier chunk
+                    // where it started will read it completely.
+                    return Some(Vec::new());
+                }
+            }
+        };
+
+        // If the chunk ends mid-line (last byte in `[start, end)` is not `\n`) and more bytes remain
+        // in the file, extend `buf` until the closing `\n` (or EOF).
+        let mut file_cursor = end;
+        if pos < buf.len() && *buf.last().unwrap_or(&b'\n') != b'\n' && file_cursor < file_len {
+            let mut tail = [0u8; 64 * 1024];
+            loop {
+                let want = ((file_len - file_cursor) as usize).min(tail.len());
+                if want == 0 {
+                    break;
+                }
+                let n = match file.read_at(&mut tail[..want], file_cursor) {
+                    Ok(0) => return None,
+                    Ok(n) => n,
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(_) => return None,
+                };
+                file_cursor += n as u64;
+                if let Some(nl) = memchr::memchr(b'\n', &tail[..n]) {
+                    buf.extend_from_slice(&tail[..=nl]);
+                    break;
+                }
+                buf.extend_from_slice(&tail[..n]);
+            }
+        }
+
+        let mut events = Vec::new();
+        let mut seen_blobs: HashSet<MsgHash> = HashSet::new();
+        let mut seen_shapes: HashSet<MsgHash> = HashSet::new();
+        let mut seen_entrypoint = false;
+        let mut seen_cwd = false;
+        let mut seen_req_or_resp = false;
+        let empty_tools: HashMap<String, (String, Option<String>)> = HashMap::new();
+
+        while pos < buf.len() {
+            let next_pos = match memchr::memchr(b'\n', &buf[pos..]) {
+                Some(nl) => pos + nl + 1,
+                None => buf.len(),
+            };
+            let raw = &buf[pos..next_pos];
+            pos = next_pos;
+
+            // Pass `after_boundary = true` conservatively so an idle notice across a chunk boundary
+            // is never dropped; sequential assembly enforces the true `self.after_boundary`.
+            match classify_raw(raw, true) {
+                LineHint::Skip => continue,
+                LineHint::User => {
+                    arena.reset();
+                    if let Some(u) = preparse_user_raw(raw, arena, subagent_file, !seen_entrypoint, !seen_cwd, !seen_req_or_resp) {
+                        if u.entrypoint.as_deref().is_some_and(|e| !e.is_empty()) {
+                            seen_entrypoint = true;
+                        }
+                        if u.cwd.is_some() {
+                            seen_cwd = true;
+                        }
+                        events.push(ChunkEvent::User(u));
+                        continue;
+                    }
+                }
+                LineHint::Blob => {
+                    arena.reset();
+                    if let Some(ev) = preparse_blob_raw(raw, arena, !seen_entrypoint, &mut seen_blobs, &empty_tools) {
+                        if let ChunkEvent::Blob(ref b) = ev
+                            && b.entrypoint.as_deref().is_some_and(|e| !e.is_empty())
+                        {
+                            seen_entrypoint = true;
+                        }
+                        events.push(ev);
+                        continue;
+                    }
+                }
+                LineHint::ApiRequest => {
+                    arena.reset();
+                    if let Some((entrypoint, req)) = preparse_api_request_raw(raw, arena, !seen_entrypoint) {
+                        if entrypoint.as_deref().is_some_and(|e| !e.is_empty()) {
+                            seen_entrypoint = true;
+                        }
+                        if req.is_some() {
+                            seen_req_or_resp = true;
+                        }
+                        events.push(ChunkEvent::ApiRequest { entrypoint, req });
+                        continue;
+                    }
+                }
+                LineHint::Shape => {
+                    arena.reset();
+                    if let Some(opt_ev) = preparse_shape_raw(raw, arena, !seen_entrypoint, &mut seen_shapes) {
+                        if let Some(ev) = opt_ev {
+                            if let ChunkEvent::Shape { ref entrypoint, .. } = ev
+                                && entrypoint.as_deref().is_some_and(|e| !e.is_empty())
+                            {
+                                seen_entrypoint = true;
+                            }
+                            events.push(ev);
+                        }
+                        continue;
+                    }
+                }
+                LineHint::Assistant => {
+                    seen_req_or_resp = true;
+                }
+                LineHint::Full => {}
+            }
+            events.push(ChunkEvent::Raw(raw.to_vec()));
+        }
+        arena.reset();
+        if buf.capacity() > 16 * 1024 * 1024 {
+            *buf = Vec::new();
+        }
+        Some(events)
+    })
+}
+
+#[cfg(unix)]
+fn preparse_user_raw(raw: &[u8], arena: &Arena, subagent_file: bool, need_entrypoint: bool, need_cwd: bool, need_session_id: bool) -> Option<PreUser> {
+    let mut i = json::skip_ws(raw, 0);
+    if raw.get(i) != Some(&b'{') {
+        return None;
+    }
+    i = json::skip_ws(raw, i + 1);
+    if raw.get(i) == Some(&b'}') {
+        return None;
+    }
+    let mut is_user = false;
+    let mut entrypoint: Option<&str> = None;
+    let mut session_id: Option<&str> = None;
+    let mut cwd: Option<&str> = None;
+    let mut ts: Option<i64> = None;
+    let mut agent_id: Option<&str> = None;
+    let mut sidechain = false;
+    let mut meta = false;
+    let mut rejected = false;
+    let mut background_task = false;
+    let mut async_agent = false;
+    let mut msg: Option<Json<'_>> = None;
+
+    loop {
+        if raw.get(i) != Some(&b'"') {
+            return None;
+        }
+        let k_start = i + 1;
+        let (k_end, _, k_esc, _) = json::scan_string_bytes(raw, k_start)?;
+        if k_esc {
+            return None;
+        }
+        let key = &raw[k_start..k_end - 1];
+        i = json::skip_ws(raw, k_end);
+        if raw.get(i) != Some(&b':') {
+            return None;
+        }
+        i = json::skip_ws(raw, i + 1);
+        match key {
+            b"type" => {
+                let (end, s) = read_plain_ascii_str(raw, i)?;
+                is_user = s == "user";
+                if !is_user {
+                    return None;
+                }
+                i = end;
+            }
+            b"entrypoint" if need_entrypoint => {
+                let (v, end) = json::parse_value_bytes_at(arena, raw, i, false)?;
+                entrypoint = v.as_str();
+                i = end;
+            }
+            b"sessionId" if need_session_id => {
+                let (v, end) = json::parse_value_bytes_at(arena, raw, i, false)?;
+                session_id = v.as_str();
+                i = end;
+            }
+            b"cwd" if need_cwd => {
+                let (v, end) = json::parse_value_bytes_at(arena, raw, i, false)?;
+                cwd = v.as_str();
+                i = end;
+            }
+            b"timestamp" => {
+                if let Some((end, s)) = read_plain_ascii_str(raw, i) {
+                    ts = json::parse_rfc3339_ms(s);
+                    i = end;
+                } else {
+                    let (v, end) = json::parse_value_bytes_at(arena, raw, i, false)?;
+                    ts = ts_ms(Some(v));
+                    i = end;
+                }
+            }
+            b"agentId" if !subagent_file => {
+                let (v, end) = json::parse_value_bytes_at(arena, raw, i, false)?;
+                agent_id = v.as_str();
+                i = end;
+            }
+            b"isSidechain" => {
+                let (b, end) = read_bool_or_skip(raw, i)?;
+                sidechain = b;
+                i = end;
+            }
+            b"isMeta" => {
+                let (b, end) = read_bool_or_skip(raw, i)?;
+                meta = b;
+                i = end;
+            }
+            b"permissionDecision" => {
+                let (v, end) = json::parse_value_bytes_at(arena, raw, i, false)?;
+                rejected = str_at(v, "decision") == Some("reject");
+                i = end;
+            }
+            b"toolUseResult" => {
+                let (bg, asyn, end) = scan_tool_use_result_raw(raw, i)?;
+                background_task = bg;
+                async_agent = asyn;
+                i = end;
+            }
+            b"message" => {
+                let (v, end) = json::parse_value_bytes_at(arena, raw, i, true)?;
+                msg = Some(v);
+                i = end;
+            }
+            _ => {
+                i = json::skip_value(raw, i)?;
+            }
+        }
+        i = json::skip_ws(raw, i);
+        match raw.get(i) {
+            Some(b',') => i = json::skip_ws(raw, i + 1),
+            Some(b'}') => {
+                i += 1;
+                break;
+            }
+            _ => return None,
+        }
+    }
+    if json::skip_ws(raw, i) != raw.len() || !is_user {
+        return None;
+    }
+
+    let pre_msg = match msg {
+        None => None,
+        Some(m) => {
+            let mut h = CanonicalHash::new();
+            h.value(m);
+            let hash = MsgHash::Sha(h.finish_bytes());
+
+            let content = m.get("content");
+            let text_val = content.filter(|c| c.str_len().is_some());
+            let items = content.and_then(|c| c.as_array()).unwrap_or_default();
+
+            let mut call_ends = Vec::new();
+            let mut tool_result_ids = Vec::new();
+            for item in items {
+                if str_at(*item, "type") == Some("tool_result")
+                    && let Some(id) = str_at(*item, "tool_use_id")
+                {
+                    tool_result_ids.push(id.to_string());
+                    let is_error = flag(*item, "is_error");
+                    if (is_error || rejected)
+                        && let Some(end) = tools::call_end(is_error, &result_text(item.get("content").unwrap_or(Json::NULL)), rejected)
+                    {
+                        call_ends.push((id.to_string(), end));
+                    }
+                }
+            }
+
+            let role = str_at(m, "role");
+            let user = role != Some("assistant");
+            let system = role == Some("system");
+            let eff_meta = meta || system;
+            let mut blocks = Vec::new();
+            let mut block_calls = Vec::new();
+            let (mut has_prompt, mut has_tool_result) = (false, false);
+
+            let push_text = |blocks: &mut Vec<Block>, s: Option<Json<'_>>, has_prompt: &mut bool| {
+                let chars = s.and_then(|s| s.str_len()).unwrap_or(0) as u64;
+                let (kind, target) = if !user {
+                    (BlockKind::Text, None)
+                } else {
+                    let s = s.and_then(|s| s.as_str()).unwrap_or_default();
+                    if system {
+                        for (chars, label) in reminder_parts(s) {
+                            blocks.push(Block { class: Class::None, kind: BlockKind::Reminder, chars, tool: None, target: Some(label.to_string()) });
+                        }
+                        return;
+                    } else if eff_meta || is_reminder(s) {
+                        (BlockKind::Reminder, Some(reminder_label(s).to_string()))
+                    } else {
+                        *has_prompt = true;
+                        (BlockKind::Prompt, None)
+                    }
+                };
+                blocks.push(Block { class: Class::None, kind, chars, tool: None, target });
+            };
+            if let Some(t) = text_val {
+                push_text(&mut blocks, Some(t), &mut has_prompt);
+            }
+            for item in items {
+                let item = *item;
+                let ty = str_at(item, "type").unwrap_or_default();
+                match ty {
+                    "text" => push_text(&mut blocks, item.get("text").filter(|t| t.str_len().is_some()), &mut has_prompt),
+                    "thinking" | "redacted_thinking" => {
+                        let chars = len_at(item, "thinking").unwrap_or_else(|| len_at(item, "data").map_or(0, |d| d / 2));
+                        blocks.push(Block { class: Class::None, kind: BlockKind::Thinking, chars, tool: None, target: None });
+                    }
+                    "tool_use" | "server_tool_use" => {
+                        // Rare tool_use inside a user line needs `cwd`/`tools_by_id`; handle sequentially.
+                        return None;
+                    }
+                    _ if ty == "tool_result" || ty.ends_with("_tool_result") => {
+                        has_tool_result = true;
+                        let chars = result_chars(item.get("content").unwrap_or(Json::NULL));
+                        if let Some(id) = str_at(item, "tool_use_id") {
+                            block_calls.push((blocks.len(), id.to_string()));
+                        }
+                        blocks.push(Block { class: Class::None, kind: BlockKind::ToolResult, chars, tool: None, target: None });
+                    }
+                    "image" => blocks.push(Block { class: Class::None, kind: BlockKind::Image, chars: IMAGE_CHARS, tool: None, target: None }),
+                    _ => blocks.push(Block { class: Class::None, kind: BlockKind::Unknown, chars: json_len(item), tool: None, target: None }),
+                }
+            }
+            let prompt_text = if !meta { prompt_text(m).map(str::to_string) } else { None };
+            Some(PreUserMsg { hash, blocks, block_calls, is_prompt: user && has_prompt && !has_tool_result, call_ends, tool_result_ids, prompt_text })
+        }
+    };
+
+    Some(PreUser {
+        entrypoint: entrypoint.map(str::to_string),
+        session_id: session_id.map(str::to_string),
+        cwd: cwd.map(str::to_string),
+        ts,
+        agent_id: agent_id.map(str::to_string),
+        sidechain,
+        meta,
+        background_task,
+        async_agent,
+        msg: pre_msg,
+    })
+}
+
+#[cfg(unix)]
+fn preparse_blob_raw(
+    raw: &[u8],
+    arena: &Arena,
+    need_entrypoint: bool,
+    seen_blobs: &mut HashSet<MsgHash>,
+    empty_tools: &HashMap<String, (String, Option<String>)>,
+) -> Option<ChunkEvent> {
+    let mut i = json::skip_ws(raw, 0);
+    if raw.get(i) != Some(&b'{') {
+        return None;
+    }
+    i = json::skip_ws(raw, i + 1);
+    if raw.get(i) == Some(&b'}') {
+        return None;
+    }
+    let mut is_blob = false;
+    let mut entrypoint: Option<&str> = None;
+    let mut hash: Option<MsgHash> = None;
+    let mut parsed_msg: Option<ParsedBlobMsg> = None;
+    let mut msg_span: Option<usize> = None;
+    let mut seen_msg = false;
+
+    loop {
+        if raw.get(i) != Some(&b'"') {
+            return None;
+        }
+        let k_start = i + 1;
+        let (k_end, _, k_esc, _) = json::scan_string_bytes(raw, k_start)?;
+        if k_esc {
+            return None;
+        }
+        let key = &raw[k_start..k_end - 1];
+        i = json::skip_ws(raw, k_end);
+        if raw.get(i) != Some(&b':') {
+            return None;
+        }
+        i = json::skip_ws(raw, i + 1);
+        match key {
+            b"type" => {
+                let (end, s) = read_plain_ascii_str(raw, i)?;
+                is_blob = s == "api-request-blob";
+                if !is_blob {
+                    return None;
+                }
+                i = end;
+            }
+            b"entrypoint" if need_entrypoint => {
+                let (v, end) = json::parse_value_bytes_at(arena, raw, i, false)?;
+                entrypoint = v.as_str();
+                i = end;
+            }
+            b"hash" => {
+                if raw.get(i) != Some(&b'"') {
+                    return None;
+                }
+                let h_start = i + 1;
+                let (h_end, _, h_esc, _) = json::scan_string_bytes(raw, h_start)?;
+                if h_esc {
+                    return None;
+                }
+                hash = Some(MsgHash::from_bytes(&raw[h_start..h_end - 1]));
+                i = h_end;
+            }
+            b"message" => {
+                if seen_msg {
+                    return None;
+                }
+                seen_msg = true;
+                if let Some(h) = &hash {
+                    if seen_blobs.contains(h) {
+                        i = json::skip_value(raw, i)?;
+                    } else {
+                        let (pm, end) = parse_blob_message_raw(raw, i, arena, empty_tools)?;
+                        parsed_msg = Some(pm);
+                        i = end;
+                    }
+                } else {
+                    msg_span = Some(i);
+                    i = json::skip_value(raw, i)?;
+                }
+            }
+            _ => {
+                i = json::skip_value(raw, i)?;
+            }
+        }
+        i = json::skip_ws(raw, i);
+        match raw.get(i) {
+            Some(b',') => i = json::skip_ws(raw, i + 1),
+            Some(b'}') => {
+                i += 1;
+                break;
+            }
+            _ => return None,
+        }
+    }
+    if json::skip_ws(raw, i) != raw.len() || !is_blob {
+        return None;
+    }
+    if parsed_msg.is_none()
+        && let (Some(h), Some(at)) = (&hash, msg_span)
+        && !seen_blobs.contains(h)
+    {
+        let (pm, _) = parse_blob_message_raw(raw, at, arena, empty_tools)?;
+        parsed_msg = Some(pm);
+    }
+    let Some(h) = hash else {
+        return Some(ChunkEvent::ApiRequest { entrypoint: entrypoint.map(str::to_string), req: None });
+    };
+    if let Some(pm) = parsed_msg {
+        seen_blobs.insert(h.clone());
+        Some(ChunkEvent::Blob(PreBlob {
+            entrypoint: entrypoint.map(str::to_string),
+            hash: h,
+            blocks: pm.blocks,
+            block_calls: pm.block_calls,
+            is_prompt: pm.is_prompt,
+        }))
+    } else {
+        // Duplicate blob within the same chunk: only propagate entrypoint if needed.
+        Some(ChunkEvent::ApiRequest { entrypoint: entrypoint.map(str::to_string), req: None })
+    }
+}
+
+#[cfg(unix)]
+fn preparse_api_request_raw(raw: &[u8], arena: &Arena, need_entrypoint: bool) -> Option<(Option<String>, Option<ApiRequest>)> {
+    let mut i = json::skip_ws(raw, 0);
+    if raw.get(i) != Some(&b'{') {
+        return None;
+    }
+    i = json::skip_ws(raw, i + 1);
+    if raw.get(i) == Some(&b'}') {
+        return None;
+    }
+    let mut is_req = false;
+    let mut entrypoint: Option<&str> = None;
+    let mut id: Option<&str> = None;
+    let mut agent_id: Option<&str> = None;
+    let mut query_source: Option<&str> = None;
+    let mut ts: i64 = 0;
+    let mut version: Option<&str> = None;
+    let mut keep: usize = 0;
+    let mut tail: Vec<MsgHash> = Vec::new();
+    let mut shape: Option<MsgHash> = None;
+    let mut params_val: Option<Json<'_>> = None;
+
+    loop {
+        if raw.get(i) != Some(&b'"') {
+            return None;
+        }
+        let k_start = i + 1;
+        let (k_end, _, k_esc, _) = json::scan_string_bytes(raw, k_start)?;
+        if k_esc {
+            return None;
+        }
+        let key = &raw[k_start..k_end - 1];
+        i = json::skip_ws(raw, k_end);
+        if raw.get(i) != Some(&b':') {
+            return None;
+        }
+        i = json::skip_ws(raw, i + 1);
+        match key {
+            b"type" => {
+                let (end, s) = read_plain_ascii_str(raw, i)?;
+                is_req = s == "api-request";
+                if !is_req {
+                    return None;
+                }
+                i = end;
+            }
+            b"entrypoint" if need_entrypoint => {
+                let (v, end) = json::parse_value_bytes_at(arena, raw, i, false)?;
+                entrypoint = v.as_str();
+                i = end;
+            }
+            b"id" => {
+                if let Some((end, s)) = read_plain_ascii_str(raw, i) {
+                    id = Some(s);
+                    i = end;
+                } else {
+                    let (v, end) = json::parse_value_bytes_at(arena, raw, i, false)?;
+                    id = v.as_str();
+                    i = end;
+                }
+            }
+            b"agentId" => {
+                if let Some((end, s)) = read_plain_ascii_str(raw, i) {
+                    agent_id = Some(s);
+                    i = end;
+                } else {
+                    let (v, end) = json::parse_value_bytes_at(arena, raw, i, false)?;
+                    agent_id = v.as_str();
+                    i = end;
+                }
+            }
+            b"querySource" => {
+                if let Some((end, s)) = read_plain_ascii_str(raw, i) {
+                    query_source = Some(s);
+                    i = end;
+                } else {
+                    let (v, end) = json::parse_value_bytes_at(arena, raw, i, false)?;
+                    query_source = v.as_str();
+                    i = end;
+                }
+            }
+            b"timestamp" => {
+                if let Some((end, s)) = read_plain_ascii_str(raw, i) {
+                    ts = json::parse_rfc3339_ms(s).unwrap_or(0);
+                    i = end;
+                } else {
+                    let (v, end) = json::parse_value_bytes_at(arena, raw, i, false)?;
+                    ts = ts_ms(Some(v)).unwrap_or(0);
+                    i = end;
+                }
+            }
+            b"version" => {
+                if let Some((end, s)) = read_plain_ascii_str(raw, i) {
+                    version = Some(s);
+                    i = end;
+                } else {
+                    let (v, end) = json::parse_value_bytes_at(arena, raw, i, false)?;
+                    version = v.as_str();
+                    i = end;
+                }
+            }
+            b"keep" => {
+                if let Some((n, end)) = read_u64_fast(raw, i) {
+                    keep = n as usize;
+                    i = end;
+                } else {
+                    let (v, end) = json::parse_value_bytes_at(arena, raw, i, false)?;
+                    keep = v.as_u64().unwrap_or(0) as usize;
+                    i = end;
+                }
+            }
+            b"tail" => {
+                tail.clear();
+                if raw.get(i) == Some(&b'[') {
+                    let mut j = json::skip_ws(raw, i + 1);
+                    if raw.get(j) == Some(&b']') {
+                        i = j + 1;
+                    } else {
+                        loop {
+                            if raw.get(j) == Some(&b'"') {
+                                let h_start = j + 1;
+                                let (h_end, _, h_esc, _) = json::scan_string_bytes(raw, h_start)?;
+                                if h_esc {
+                                    return None;
+                                }
+                                tail.push(MsgHash::from_bytes(&raw[h_start..h_end - 1]));
+                                j = h_end;
+                            } else {
+                                j = json::skip_value(raw, j)?;
+                            }
+                            j = json::skip_ws(raw, j);
+                            match raw.get(j) {
+                                Some(b',') => j = json::skip_ws(raw, j + 1),
+                                Some(b']') => {
+                                    i = j + 1;
+                                    break;
+                                }
+                                _ => return None,
+                            }
+                        }
+                    }
+                } else {
+                    i = json::skip_value(raw, i)?;
+                }
+            }
+            b"shapeHash" => {
+                if raw.get(i) == Some(&b'"') {
+                    let h_start = i + 1;
+                    let (h_end, _, h_esc, _) = json::scan_string_bytes(raw, h_start)?;
+                    if h_esc {
+                        return None;
+                    }
+                    shape = Some(MsgHash::from_bytes(&raw[h_start..h_end - 1]));
+                    i = h_end;
+                } else {
+                    shape = None;
+                    i = json::skip_value(raw, i)?;
+                }
+            }
+            b"params" => {
+                let (v, end) = json::parse_value_bytes_at(arena, raw, i, false)?;
+                params_val = Some(v);
+                i = end;
+            }
+            _ => {
+                i = json::skip_value(raw, i)?;
+            }
+        }
+        i = json::skip_ws(raw, i);
+        match raw.get(i) {
+            Some(b',') => i = json::skip_ws(raw, i + 1),
+            Some(b'}') => {
+                i += 1;
+                break;
+            }
+            _ => return None,
+        }
+    }
+    if json::skip_ws(raw, i) != raw.len() || !is_req {
+        return None;
+    }
+    let req = id.map(|id| {
+        let params = params_val.unwrap_or(Json::NULL);
+        let betas = params.get("betas").and_then(|b| b.as_array()).map(|b| {
+            let mut b: Vec<&str> = b.iter().filter_map(|b| b.as_str()).collect();
+            b.sort_unstable();
+            b.join(",")
+        });
+        ApiRequest {
+            id: id.to_string(),
+            stream: (agent_id.unwrap_or_default().to_string(), query_source.unwrap_or_default().to_string()),
+            ts_ms: ts,
+            version: version.map(str::to_string),
+            keep,
+            tail,
+            shape,
+            params: Params {
+                effort: params.get("output_config").and_then(|c| str_at(c, "effort")).map(str::to_string),
+                settings: vec![
+                    ("thinking", params.get("thinking").map(canonical_string)),
+                    ("speed", str_at(params, "speed").map(str::to_string)),
+                    ("betas", betas),
+                    ("context management", params.get("context_management").map(canonical_string)),
+                ],
+            },
+            failed: None,
+        }
+    });
+    Some((entrypoint.map(str::to_string), req))
+}
+
+#[cfg(unix)]
+fn preparse_shape_raw(raw: &[u8], arena: &Arena, need_entrypoint: bool, seen_shapes: &mut HashSet<MsgHash>) -> Option<Option<ChunkEvent>> {
+    let mut i = json::skip_ws(raw, 0);
+    if raw.get(i) != Some(&b'{') {
+        return None;
+    }
+    i = json::skip_ws(raw, i + 1);
+    if raw.get(i) == Some(&b'}') {
+        return None;
+    }
+    let mut is_shape = false;
+    let mut entrypoint: Option<&str> = None;
+    let mut hash: Option<MsgHash> = None;
+
+    loop {
+        if raw.get(i) != Some(&b'"') {
+            return None;
+        }
+        let k_start = i + 1;
+        let (k_end, _, k_esc, _) = json::scan_string_bytes(raw, k_start)?;
+        if k_esc {
+            return None;
+        }
+        let key = &raw[k_start..k_end - 1];
+        i = json::skip_ws(raw, k_end);
+        if raw.get(i) != Some(&b':') {
+            return None;
+        }
+        i = json::skip_ws(raw, i + 1);
+        match key {
+            b"type" => {
+                let (end, s) = read_plain_ascii_str(raw, i)?;
+                is_shape = s == "api-request-shape";
+                if !is_shape {
+                    return None;
+                }
+                i = end;
+            }
+            b"entrypoint" if need_entrypoint => {
+                let (v, end) = json::parse_value_bytes_at(arena, raw, i, false)?;
+                entrypoint = v.as_str();
+                i = end;
+            }
+            b"shapeHash" => {
+                if raw.get(i) != Some(&b'"') {
+                    return None;
+                }
+                let h_start = i + 1;
+                let (h_end, _, h_esc, _) = json::scan_string_bytes(raw, h_start)?;
+                if h_esc {
+                    return None;
+                }
+                hash = Some(MsgHash::from_bytes(&raw[h_start..h_end - 1]));
+                i = h_end;
+            }
+            _ => {
+                i = json::skip_value(raw, i)?;
+            }
+        }
+        i = json::skip_ws(raw, i);
+        match raw.get(i) {
+            Some(b',') => i = json::skip_ws(raw, i + 1),
+            Some(b'}') => {
+                i += 1;
+                break;
+            }
+            _ => return None,
+        }
+    }
+    if json::skip_ws(raw, i) != raw.len() || !is_shape {
+        return None;
+    }
+    if let Some(h) = hash {
+        if seen_shapes.insert(h.clone()) {
+            Some(Some(ChunkEvent::Shape { entrypoint: entrypoint.map(str::to_string), hash: h, raw: raw.to_vec() }))
+        } else if entrypoint.is_some() {
+            Some(Some(ChunkEvent::ApiRequest { entrypoint: entrypoint.map(str::to_string), req: None }))
+        } else {
+            Some(None)
+        }
+    } else if entrypoint.is_some() {
+        Some(Some(ChunkEvent::ApiRequest { entrypoint: entrypoint.map(str::to_string), req: None }))
+    } else {
+        Some(None)
+    }
+}
+
+/// Fast byte-level pre-classification of a raw Claude Code JSONL line before UTF-8 validation.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LineHint {
+    Skip,
+    User,
+    Blob,
+    Shape,
+    ApiRequest,
+    Assistant,
+    Full,
+}
+
+#[inline]
+fn classify_raw(raw: &[u8], after_boundary: bool) -> LineHint {
+    let marks = &*MARKS;
+    if let Some(at) = marks.kind.find_bytes(raw) {
+        let rest = &raw[at + 8..];
+        if rest.starts_with(b"user\"") {
+            return LineHint::User;
+        }
+        if rest.starts_with(b"api-request-blob\"") {
+            return LineHint::Blob;
+        }
+        if rest.starts_with(b"api-request-shape\"") {
+            return LineHint::Shape;
+        }
+        if rest.starts_with(b"api-request\"") {
+            return LineHint::ApiRequest;
+        }
+        if rest.starts_with(b"assistant\"") {
+            return LineHint::Assistant;
+        }
+        if rest.starts_with(b"message\"") {
+            // In Claude Code assistant lines, `"message":{"type":"message",...}` precedes top-level
+            // `"type":"assistant"`.
+            if marks.kind.is_before_bytes(rest, &[b"assistant\""]) {
+                return LineHint::Assistant;
+            }
+        }
+        if rest.starts_with(b"cost-state\"") || rest.starts_with(b"ai-title\"") || rest.starts_with(b"custom-title\"") {
+            return LineHint::Full;
+        }
+        if marks.kind.is_before_bytes(rest, KINDS_BYTES) {
+            return LineHint::Full;
+        }
+    }
+    if marks.compact_boundary.is_in_bytes(raw)
+        || (after_boundary && marks.idle_notices.iter().any(|n| n.is_in_bytes(raw)))
+        || marks.queued_command.is_in_bytes(raw)
+        || marks.deferred_tools.is_in_bytes(raw)
+        || marks.api_error.is_in_bytes(raw)
+    {
+        LineHint::Full
+    } else {
+        LineHint::Skip
+    }
+}
+
+/// Fast non-negative integer reader for `keep` and similar small JSON numbers.
+#[inline]
+fn read_u64_fast(raw: &[u8], at: usize) -> Option<(u64, usize)> {
+    let first = *raw.get(at)?;
+    if first == b'0' {
+        let next = raw.get(at + 1).copied();
+        if !matches!(next, Some(b'0'..=b'9' | b'.' | b'e' | b'E')) {
+            return Some((0, at + 1));
+        }
+        return None;
+    }
+    if !first.is_ascii_digit() {
+        return None;
+    }
+    let mut n = u64::from(first - b'0');
+    let mut i = at + 1;
+    while let Some(&b) = raw.get(i) {
+        if b.is_ascii_digit() {
+            n = n.checked_mul(10)?.checked_add(u64::from(b - b'0'))?;
+            i += 1;
+        } else if matches!(b, b'.' | b'e' | b'E') {
+            return None;
+        } else {
+            break;
+        }
+    }
+    Some((n, i))
+}
+
+/// Copies the first line's blocks from `session.blocks` into `partial.blocks` when a multi-line
+/// assistant response receives its second line (or finishes without a cached single-line hash).
+fn materialize_first_line(partial: &mut Partial, session: &Session) {
+    if partial.blocks.is_empty()
+        && let Some(first) = partial.first_msg
+        && let Some(msg) = session.messages.get(first)
+    {
+        partial.blocks.extend_from_slice(&session.blocks[msg.blocks.clone()]);
+    }
+}
+
+/// Call-id links of an assistant content array (matching the block order produced by
+/// `build_message_blocks` for `role == Some("assistant")`).
+fn assistant_item_calls(content: &[Json<'_>]) -> Vec<(usize, String)> {
+    let mut out = Vec::new();
+    for (idx, item) in content.iter().enumerate() {
+        let ty = str_at(*item, "type").unwrap_or_default();
+        if matches!(ty, "tool_use" | "server_tool_use") {
+            if let Some(id) = str_at(*item, "id") {
+                out.push((idx, id.to_string()));
+            }
+        } else if (ty == "tool_result" || ty.ends_with("_tool_result"))
+            && let Some(id) = str_at(*item, "tool_use_id")
+        {
+            out.push((idx, id.to_string()));
+        }
+    }
+    out
+}
+
+/// Reads an unescaped ASCII JSON string starting at `at` (expecting `"`), returning `(end, str)`.
+#[inline]
+fn read_plain_ascii_str(raw: &[u8], at: usize) -> Option<(usize, &str)> {
+    if raw.get(at) != Some(&b'"') {
+        return None;
+    }
+    let start = at + 1;
+    let (end, _, escaped, _) = json::scan_string_bytes(raw, start)?;
+    if escaped {
+        return None;
+    }
+    let slice = &raw[start..end - 1];
+    if !slice.is_ascii() {
+        return None;
+    }
+    // SAFETY: verified ASCII above.
+    Some((end, unsafe { std::str::from_utf8_unchecked(slice) }))
+}
+
+/// Reads a JSON boolean at `at`, or skips any other JSON value (returning `false`).
+#[inline]
+fn read_bool_or_skip(raw: &[u8], at: usize) -> Option<(bool, usize)> {
+    match raw.get(at)? {
+        b't' if raw[at..].starts_with(b"true") => Some((true, at + 4)),
+        b'f' if raw[at..].starts_with(b"false") => Some((false, at + 5)),
+        _ => json::skip_value(raw, at).map(|end| (false, end)),
+    }
+}
+
+/// Scans `toolUseResult` extracting only `(background_task, async_agent)` while skipping all
+/// other fields (`file`, `content`, `stdout`, `stderr`, `structuredPatch`, ...) via NEON
+/// `skip_value` with zero DOM allocation.
+fn scan_tool_use_result_raw(raw: &[u8], at: usize) -> Option<(bool, bool, usize)> {
+    if raw.get(at) != Some(&b'{') {
+        return json::skip_value(raw, at).map(|end| (false, false, end));
+    }
+    let mut i = json::skip_ws(raw, at + 1);
+    if raw.get(i) == Some(&b'}') {
+        return Some((false, false, i + 1));
+    }
+    let (mut bg, mut is_async, mut async_status) = (false, false, false);
+    loop {
+        if raw.get(i) != Some(&b'"') {
+            return None;
+        }
+        let k_start = i + 1;
+        let (k_end, _, k_esc, _) = json::scan_string_bytes(raw, k_start)?;
+        if k_esc {
+            return None;
+        }
+        let key = &raw[k_start..k_end - 1];
+        i = json::skip_ws(raw, k_end);
+        if raw.get(i) != Some(&b':') {
+            return None;
+        }
+        i = json::skip_ws(raw, i + 1);
+        match key {
+            b"backgroundTaskId" => {
+                if raw.get(i) == Some(&b'"') {
+                    let (end, len, _, _) = json::scan_string_bytes(raw, i + 1)?;
+                    bg = len > 0;
+                    i = end;
+                } else {
+                    bg = false;
+                    i = json::skip_value(raw, i)?;
+                }
+            }
+            b"isAsync" => {
+                let (b, end) = read_bool_or_skip(raw, i)?;
+                is_async = b;
+                i = end;
+            }
+            b"status" => {
+                if let Some((end, s)) = read_plain_ascii_str(raw, i) {
+                    async_status = s == "async_launched";
+                    i = end;
+                } else {
+                    async_status = false;
+                    i = json::skip_value(raw, i)?;
+                }
+            }
+            _ => {
+                i = json::skip_value(raw, i)?;
+            }
+        }
+        i = json::skip_ws(raw, i);
+        match raw.get(i) {
+            Some(b',') => i = json::skip_ws(raw, i + 1),
+            Some(b'}') => return Some((bg, is_async && async_status, i + 1)),
+            _ => return None,
+        }
+    }
+}
+
+struct BuiltMessage {
+    blocks: Vec<Block>,
+    calls: Vec<(usize, String)>,
+    is_prompt: bool,
+}
+
+struct ParsedBlobMsg {
+    blocks: Vec<Block>,
+    block_calls: Vec<(usize, String)>,
+    is_prompt: bool,
+}
+
+/// Extracts blocks directly from an `api-request-blob`'s `message` object on raw bytes, skipping
+/// `image.source` base64 payloads via NEON `skip_value` with zero DOM and zero UTF-8 validation
+/// on base64 data. Returns `None` on complex/rare shapes so the caller falls back to full parsing.
+fn parse_blob_message_raw(raw: &[u8], at: usize, arena: &Arena, tools_by_id: &HashMap<String, (String, Option<String>)>) -> Option<(ParsedBlobMsg, usize)> {
+    if raw.get(at) != Some(&b'{') {
+        return None;
+    }
+    let mut i = json::skip_ws(raw, at + 1);
+    if raw.get(i) == Some(&b'}') {
+        return Some((ParsedBlobMsg { blocks: Vec::new(), block_calls: Vec::new(), is_prompt: false }, i + 1));
+    }
+    let mut role: Option<&str> = None;
+    let mut content_at: Option<usize> = None;
+    let mut seen_content = false;
+    loop {
+        if raw.get(i) != Some(&b'"') {
+            return None;
+        }
+        let k_start = i + 1;
+        let (k_end, _, k_esc, _) = json::scan_string_bytes(raw, k_start)?;
+        if k_esc {
+            return None;
+        }
+        let key = &raw[k_start..k_end - 1];
+        i = json::skip_ws(raw, k_end);
+        if raw.get(i) != Some(&b':') {
+            return None;
+        }
+        i = json::skip_ws(raw, i + 1);
+        match key {
+            b"role" => {
+                let (end, s) = read_plain_ascii_str(raw, i)?;
+                role = Some(s);
+                i = end;
+            }
+            b"content" => {
+                if seen_content {
+                    return None;
+                }
+                seen_content = true;
+                // If `role` already appeared (standard Claude order `{"role":...,"content":...}`),
+                // we can parse `content` in one pass right now; otherwise record its offset.
+                if let Some(r) = role {
+                    let (pm, end) = parse_blob_content_raw(raw, i, r, arena, tools_by_id)?;
+                    i = json::skip_ws(raw, end);
+                    match raw.get(i) {
+                        Some(b'}') => return Some((pm, i + 1)),
+                        Some(b',') => {
+                            // Remaining fields after `content`; check there is no duplicate `role`/`content`.
+                            let end_obj = skip_remaining_object_fields(raw, i + 1, &[b"role", b"content"])?;
+                            return Some((pm, end_obj));
+                        }
+                        _ => return None,
+                    }
+                } else {
+                    content_at = Some(i);
+                    i = json::skip_value(raw, i)?;
+                }
+            }
+            _ => {
+                i = json::skip_value(raw, i)?;
+            }
+        }
+        i = json::skip_ws(raw, i);
+        match raw.get(i) {
+            Some(b',') => i = json::skip_ws(raw, i + 1),
+            Some(b'}') => {
+                let end = i + 1;
+                let pm = match content_at {
+                    Some(cat) => parse_blob_content_raw(raw, cat, role.unwrap_or(""), arena, tools_by_id)?.0,
+                    None => ParsedBlobMsg { blocks: Vec::new(), block_calls: Vec::new(), is_prompt: false },
+                };
+                return Some((pm, end));
+            }
+            _ => return None,
+        }
+    }
+}
+
+/// Skips remaining fields of a JSON object after a comma, returning `None` if any key matches
+/// `forbid` (so duplicate keys fall back to full parsing).
+fn skip_remaining_object_fields(raw: &[u8], at: usize, forbid: &[&[u8]]) -> Option<usize> {
+    let mut i = json::skip_ws(raw, at);
+    loop {
+        if raw.get(i) != Some(&b'"') {
+            return None;
+        }
+        let k_start = i + 1;
+        let (k_end, _, k_esc, _) = json::scan_string_bytes(raw, k_start)?;
+        if k_esc {
+            return None;
+        }
+        let key = &raw[k_start..k_end - 1];
+        if forbid.contains(&key) {
+            return None;
+        }
+        i = json::skip_ws(raw, k_end);
+        if raw.get(i) != Some(&b':') {
+            return None;
+        }
+        i = json::skip_ws(raw, i + 1);
+        i = json::skip_value(raw, i)?;
+        i = json::skip_ws(raw, i);
+        match raw.get(i) {
+            Some(b',') => i = json::skip_ws(raw, i + 1),
+            Some(b'}') => return Some(i + 1),
+            _ => return None,
+        }
+    }
+}
+
+fn push_blob_text_block(blocks: &mut Vec<Block>, user: bool, system: bool, s: Option<Json<'_>>, prompt: &mut bool) {
+    let chars = s.and_then(|s| s.str_len()).unwrap_or(0) as u64;
+    let (kind, target) = if !user {
+        (BlockKind::Text, None)
+    } else {
+        let s = s.and_then(|s| s.as_str()).unwrap_or_default();
+        if system {
+            for (chars, label) in reminder_parts(s) {
+                blocks.push(Block { class: Class::None, kind: BlockKind::Reminder, chars, tool: None, target: Some(label.to_string()) });
+            }
+            return;
+        } else if is_reminder(s) {
+            (BlockKind::Reminder, Some(reminder_label(s).to_string()))
+        } else {
+            *prompt = true;
+            (BlockKind::Prompt, None)
+        }
+    };
+    blocks.push(Block { class: Class::None, kind, chars, tool: None, target });
+}
+
+fn parse_blob_content_raw(
+    raw: &[u8],
+    at: usize,
+    role: &str,
+    arena: &Arena,
+    tools_by_id: &HashMap<String, (String, Option<String>)>,
+) -> Option<(ParsedBlobMsg, usize)> {
+    let user = role != "assistant";
+    let system = role == "system";
+    let mut blocks = Vec::new();
+    let mut block_calls = Vec::new();
+    let (mut prompt, mut tool_result) = (false, false);
+
+    match *raw.get(at)? {
+        b'"' => {
+            if !user {
+                let (end, len, _, _) = json::scan_string_bytes(raw, at + 1)?;
+                blocks.push(Block { class: Class::None, kind: BlockKind::Text, chars: len as u64, tool: None, target: None });
+                return Some((ParsedBlobMsg { blocks, block_calls, is_prompt: false }, end));
+            }
+            let (v, end) = json::parse_value_bytes_at(arena, raw, at, false)?;
+            push_blob_text_block(&mut blocks, user, system, Some(v), &mut prompt);
+            Some((ParsedBlobMsg { blocks, block_calls, is_prompt: user && prompt }, end))
+        }
+        b'[' => {
+            let mut i = json::skip_ws(raw, at + 1);
+            if raw.get(i) == Some(&b']') {
+                return Some((ParsedBlobMsg { blocks, block_calls, is_prompt: false }, i + 1));
+            }
+            loop {
+                let item_start = i;
+                if raw.get(i) != Some(&b'{') {
+                    // Non-object item: fall back to full parser.
+                    return None;
+                }
+                i = parse_blob_item_raw(raw, item_start, user, system, arena, tools_by_id, &mut blocks, &mut block_calls, &mut prompt, &mut tool_result)?;
+                i = json::skip_ws(raw, i);
+                match raw.get(i) {
+                    Some(b',') => i = json::skip_ws(raw, i + 1),
+                    Some(b']') => return Some((ParsedBlobMsg { blocks, block_calls, is_prompt: user && prompt && !tool_result }, i + 1)),
+                    _ => return None,
+                }
+            }
+        }
+        _ => {
+            let end = json::skip_value(raw, at)?;
+            Some((ParsedBlobMsg { blocks, block_calls, is_prompt: false }, end))
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn parse_blob_item_raw(
+    raw: &[u8],
+    at: usize,
+    user: bool,
+    system: bool,
+    arena: &Arena,
+    tools_by_id: &HashMap<String, (String, Option<String>)>,
+    blocks: &mut Vec<Block>,
+    block_calls: &mut Vec<(usize, String)>,
+    prompt: &mut bool,
+    tool_result: &mut bool,
+) -> Option<usize> {
+    let mut i = json::skip_ws(raw, at + 1);
+    if raw.get(i) == Some(&b'}') {
+        return None;
+    }
+    let mut ty: Option<&str> = None;
+    let mut text_val: Option<Json<'_>> = None;
+    let mut text_len: Option<u64> = None;
+    let mut thinking_len: Option<u64> = None;
+    let mut data_len: Option<u64> = None;
+    let mut tool_use_id: Option<&str> = None;
+    let mut res_chars: Option<u64> = None;
+    let mut content_at: Option<usize> = None;
+
+    loop {
+        if raw.get(i) != Some(&b'"') {
+            return None;
+        }
+        let k_start = i + 1;
+        let (k_end, _, k_esc, _) = json::scan_string_bytes(raw, k_start)?;
+        if k_esc {
+            return None;
+        }
+        let key = &raw[k_start..k_end - 1];
+        i = json::skip_ws(raw, k_end);
+        if raw.get(i) != Some(&b':') {
+            return None;
+        }
+        i = json::skip_ws(raw, i + 1);
+        match key {
+            b"type" => {
+                let (end, s) = read_plain_ascii_str(raw, i)?;
+                if matches!(s, "tool_use" | "server_tool_use") {
+                    // Tool calls update `vcs_by_call`/`tools_by_id`; let full parser handle them.
+                    return None;
+                }
+                ty = Some(s);
+                i = end;
+            }
+            b"source" if ty == Some("image") => {
+                // Fast path: skip multi-MB base64 image payload via NEON without DOM/UTF-8!
+                i = json::skip_value(raw, i)?;
+            }
+            b"text" => {
+                if !user && raw.get(i) == Some(&b'"') {
+                    let (end, len, _, _) = json::scan_string_bytes(raw, i + 1)?;
+                    text_len = Some(len as u64);
+                    i = end;
+                } else {
+                    let (v, end) = json::parse_value_bytes_at(arena, raw, i, false)?;
+                    text_val = v.str_len().is_some().then_some(v);
+                    i = end;
+                }
+            }
+            b"thinking" => {
+                if raw.get(i) == Some(&b'"') {
+                    let (end, len, _, _) = json::scan_string_bytes(raw, i + 1)?;
+                    thinking_len = Some(len as u64);
+                    i = end;
+                } else {
+                    thinking_len = None;
+                    i = json::skip_value(raw, i)?;
+                }
+            }
+            b"data" => {
+                if raw.get(i) == Some(&b'"') {
+                    let (end, len, _, _) = json::scan_string_bytes(raw, i + 1)?;
+                    data_len = Some(len as u64);
+                    i = end;
+                } else {
+                    data_len = None;
+                    i = json::skip_value(raw, i)?;
+                }
+            }
+            b"tool_use_id" => {
+                if let Some((end, s)) = read_plain_ascii_str(raw, i) {
+                    tool_use_id = Some(s);
+                    i = end;
+                } else {
+                    let (v, end) = json::parse_value_bytes_at(arena, raw, i, false)?;
+                    tool_use_id = v.as_str();
+                    i = end;
+                }
+            }
+            b"content" => {
+                if ty.is_some_and(|t| t == "tool_result" || t.ends_with("_tool_result")) {
+                    let (chars, end) = result_chars_raw(raw, i, arena)?;
+                    res_chars = Some(chars);
+                    i = end;
+                } else {
+                    content_at = Some(i);
+                    i = json::skip_value(raw, i)?;
+                }
+            }
+            _ => {
+                i = json::skip_value(raw, i)?;
+            }
+        }
+        i = json::skip_ws(raw, i);
+        match raw.get(i) {
+            Some(b',') => i = json::skip_ws(raw, i + 1),
+            Some(b'}') => {
+                let end = i + 1;
+                match ty.unwrap_or_default() {
+                    "image" => blocks.push(Block { class: Class::None, kind: BlockKind::Image, chars: IMAGE_CHARS, tool: None, target: None }),
+                    "text" => {
+                        if !user && let Some(chars) = text_len {
+                            blocks.push(Block { class: Class::None, kind: BlockKind::Text, chars, tool: None, target: None });
+                        } else {
+                            push_blob_text_block(blocks, user, system, text_val, prompt);
+                        }
+                    }
+                    "thinking" | "redacted_thinking" => {
+                        let chars = thinking_len.unwrap_or_else(|| data_len.map_or(0, |d| d / 2));
+                        blocks.push(Block { class: Class::None, kind: BlockKind::Thinking, chars, tool: None, target: None });
+                    }
+                    t if t == "tool_result" || t.ends_with("_tool_result") => {
+                        *tool_result = true;
+                        let chars = match (res_chars, content_at) {
+                            (Some(c), _) => c,
+                            (None, Some(cat)) => result_chars_raw(raw, cat, arena)?.0,
+                            (None, None) => 0,
+                        };
+                        let (tool, target) = tool_use_id.and_then(|id| tools_by_id.get(id).cloned()).map_or((None, None), |(t, g)| (Some(t), g));
+                        if let Some(id) = tool_use_id {
+                            block_calls.push((blocks.len(), id.to_string()));
+                        }
+                        blocks.push(Block { class: Class::None, kind: BlockKind::ToolResult, chars, tool, target });
+                    }
+                    _ => {
+                        // Rare/unknown block type: fall back to full parser for exact `json_len`.
+                        return None;
+                    }
+                }
+                return Some(end);
+            }
+            _ => return None,
+        }
+    }
+}
+
+/// Computes `result_chars` directly on raw JSON bytes, skipping `image.source` base64 payloads
+/// and counting string lengths via NEON `scan_string_bytes` without decoding or DOM allocation.
+fn result_chars_raw(raw: &[u8], at: usize, arena: &Arena) -> Option<(u64, usize)> {
+    match *raw.get(at)? {
+        b'"' => {
+            let (end, len, _, _) = json::scan_string_bytes(raw, at + 1)?;
+            Some((len as u64, end))
+        }
+        b'n' if raw[at..].starts_with(b"null") => Some((0, at + 4)),
+        b'[' => {
+            let mut i = json::skip_ws(raw, at + 1);
+            if raw.get(i) == Some(&b']') {
+                return Some((0, i + 1));
+            }
+            let mut total = 0u64;
+            loop {
+                if raw.get(i) == Some(&b'{') {
+                    let (chars, end) = result_array_item_chars_raw(raw, i, arena)?;
+                    total += chars;
+                    i = end;
+                } else {
+                    let (v, end) = json::parse_value_bytes_at(arena, raw, i, true)?;
+                    total += json_len(v);
+                    i = end;
+                }
+                i = json::skip_ws(raw, i);
+                match raw.get(i) {
+                    Some(b',') => i = json::skip_ws(raw, i + 1),
+                    Some(b']') => return Some((total, i + 1)),
+                    _ => return None,
+                }
+            }
+        }
+        _ => {
+            let (v, end) = json::parse_value_bytes_at(arena, raw, at, true)?;
+            Some((json_len(v), end))
+        }
+    }
+}
+
+fn result_array_item_chars_raw(raw: &[u8], at: usize, arena: &Arena) -> Option<(u64, usize)> {
+    let mut i = json::skip_ws(raw, at + 1);
+    if raw.get(i) == Some(&b'}') {
+        return Some((2, i + 1)); // "{}"
+    }
+    let mut ty: Option<&str> = None;
+    let mut text_len: Option<u64> = None;
+    loop {
+        if raw.get(i) != Some(&b'"') {
+            return None;
+        }
+        let k_start = i + 1;
+        let (k_end, _, k_esc, _) = json::scan_string_bytes(raw, k_start)?;
+        if k_esc {
+            return None;
+        }
+        let key = &raw[k_start..k_end - 1];
+        i = json::skip_ws(raw, k_end);
+        if raw.get(i) != Some(&b':') {
+            return None;
+        }
+        i = json::skip_ws(raw, i + 1);
+        match key {
+            b"type" => {
+                if let Some((end, s)) = read_plain_ascii_str(raw, i) {
+                    ty = Some(s);
+                    i = end;
+                } else {
+                    ty = None;
+                    i = json::skip_value(raw, i)?;
+                }
+            }
+            b"text" => {
+                if raw.get(i) == Some(&b'"') {
+                    let (end, len, _, _) = json::scan_string_bytes(raw, i + 1)?;
+                    text_len = Some(len as u64);
+                    i = end;
+                } else {
+                    text_len = None;
+                    i = json::skip_value(raw, i)?;
+                }
+            }
+            _ => {
+                i = json::skip_value(raw, i)?;
+            }
+        }
+        i = json::skip_ws(raw, i);
+        match raw.get(i) {
+            Some(b',') => i = json::skip_ws(raw, i + 1),
+            Some(b'}') => {
+                let end = i + 1;
+                let chars = match ty {
+                    Some("image") => IMAGE_CHARS,
+                    Some("text") => text_len.unwrap_or(0),
+                    _ => {
+                        let (v, _) = json::parse_value_bytes_at(arena, raw, at, true)?;
+                        json_len(v)
+                    }
+                };
+                return Some((chars, end));
+            }
+            _ => return None,
+        }
     }
 }
 
@@ -1569,7 +4307,7 @@ fn result_chars(content: Json<'_>) -> u64 {
 
 impl Decoder for Parser {
     fn feed(&mut self, record: &str) {
-        self.line(record);
+        self.feed_raw(record.as_bytes());
     }
 
     fn snapshot(&self) -> Session {
@@ -2581,5 +5319,30 @@ mod tests {
         ]);
         assert_eq!(s.mcp_servers, ["linear", "sentry"]);
         assert!(session_from(&[user_line("hi")]).mcp_servers.is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn parallel_chunked_matches_sequential_with_tiny_chunks() {
+        let fixtures_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+        let mut checked = 0;
+        tokprof_logio::walk_matching(&fixtures_dir, &|n| Path::new(n).extension().is_some_and(|e| e == "jsonl"), &mut |path, meta| {
+            let subagent = path.components().any(|c| c.as_os_str() == "subagents");
+            let id = path.file_stem().and_then(|s| s.to_str()).unwrap_or_default().to_string();
+            let mut seq = Parser::new(crate::ClaudeCode::agent(), id.clone(), subagent, PathBuf::from("/h"));
+            tokprof_logio::for_each_raw_line(path, |raw| seq.feed_raw(raw)).unwrap();
+            let expected = seq.into_session();
+
+            for chunk_size in [17u64, 64, 256, 1024] {
+                if meta.len() <= chunk_size {
+                    continue;
+                }
+                let mut par = Parser::new(crate::ClaudeCode::agent(), id.clone(), subagent, PathBuf::from("/h"));
+                let got = par.try_read_whole_parallel(path, meta.len(), chunk_size).unwrap().unwrap();
+                assert_eq!(format!("{got:?}"), format!("{expected:?}"), "mismatch on {} with chunk_size={chunk_size}", path.display());
+            }
+            checked += 1;
+        });
+        assert!(checked > 0);
     }
 }

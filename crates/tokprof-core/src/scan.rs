@@ -1,5 +1,7 @@
 //! Reading many logs at once, in parallel, into whatever a command collects.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use anyhow::{Result, bail};
 use rayon::prelude::*;
 
@@ -47,24 +49,11 @@ pub fn scan<T: Send>(
     scan_counted(catalog, files, query, on_unreadable, init, fold, merge, || {})
 }
 
-/// How many logs, the largest, each start on a worker of their own.
-const AT_ONCE: usize = 64;
-
-/// Reads each of `logs` and gives what the reads give, the last log first, with what `rest` gives
-/// before them. Each read starts as soon as a worker is free, in the order of the logs. Rayon's
-/// parallel iterator starts the first logs of a list, which are the largest, on one worker, one
-/// after another, so the second largest log would wait for the largest, and a scan would end
-/// later than its largest logs need. The reads are not joined here: joined as they nest, each log
-/// would take in all that the logs after it gave, which moves that once for every log.
-fn each_at_once<R: Send>(logs: &[SessionRef], read: &(impl Fn(&SessionRef) -> R + Sync), rest: impl FnOnce() -> R + Send) -> Vec<R> {
-    let Some((first, others)) = logs.split_first() else {
-        let mut read = Vec::with_capacity(AT_ONCE + 1);
-        read.push(rest());
-        return read;
-    };
-    let (a, mut after) = rayon::join(|| read(first), || each_at_once(others, read, rest));
-    after.push(a);
-    after
+/// Estimated read work of a log for scheduling largest-first across workers: compressed logs
+/// expand several-fold and are bound by single-stream decompression, so they start first.
+fn schedule_weight(s: &SessionRef) -> u64 {
+    let compressed = s.path().extension().is_some_and(|e| e == "zst" || e == "gz");
+    if compressed { s.size.saturating_mul(8) } else { s.size }
 }
 
 /// `scan`, calling `on_log` after each log is read, whether it was kept or not, so that a screen
@@ -80,27 +69,44 @@ pub fn scan_counted<T: Send>(
     merge: impl Fn(T, T) -> T + Sync + Send,
     on_log: impl Fn() + Sync + Send,
 ) -> Result<(T, ScanStats)> {
-    let read = |f: &SessionRef| {
-        let mut t = init();
-        let mut unreadable = Vec::new();
-        match catalog.parse(f) {
-            Ok(s) if query.accepts(&s, f) => fold(&mut t, &s, f),
-            Ok(_) => {}
-            Err(e) => unreadable.push(format!("{}: {e:#}", f.path().display())),
-        }
-        on_log();
-        (t, unreadable)
-    };
-    let join = |(a, mut ua): (T, Vec<String>), (b, ub): (T, Vec<String>)| {
-        ua.extend(ub);
-        (merge(a, b), ua)
-    };
-    let (largest, others) = files.split_at(files.len().min(AT_ONCE));
-    // One log per job: rayon would otherwise hand each worker a run of neighbouring logs.
-    let read_last_first = each_at_once(largest, &read, || others.par_iter().with_max_len(1).map(&read).reduce(|| (init(), Vec::new()), &join));
-    // Joined in the order of the logs, each into what the logs before it gave: a `merge` that
-    // moves its second value into its first, as those of the commands do, moves each once.
-    let (value, unreadable) = read_last_first.into_iter().rev().reduce(&join).unwrap_or_else(|| (init(), Vec::new()));
+    if files.is_empty() {
+        return Ok((init(), ScanStats::default()));
+    }
+    // Order indices by estimated work descending so the slowest compressed logs start at t=0.
+    let mut order: Vec<usize> = (0..files.len()).collect();
+    order.sort_by_key(|&i| std::cmp::Reverse(schedule_weight(&files[i])));
+
+    // Dynamic work-stealing across `workers` threads with ONE accumulator `T` per worker instead
+    // of one per file, cutting `init()` and `merge()` calls from O(files) to O(workers).
+    let workers = rayon::current_num_threads().min(files.len()).max(1);
+    let next = AtomicUsize::new(0);
+    let parts: Vec<(T, Vec<String>)> = (0..workers)
+        .into_par_iter()
+        .map(|_| {
+            let mut acc = init();
+            let mut unreadable = Vec::new();
+            loop {
+                let slot = next.fetch_add(1, Ordering::Relaxed);
+                let Some(&idx) = order.get(slot) else { break };
+                let f = &files[idx];
+                match catalog.parse(f) {
+                    Ok(s) if query.accepts(&s, f) => fold(&mut acc, &s, f),
+                    Ok(_) => {}
+                    Err(e) => unreadable.push(format!("{}: {e:#}", f.path().display())),
+                }
+                on_log();
+            }
+            (acc, unreadable)
+        })
+        .collect();
+
+    let (value, unreadable) = parts
+        .into_iter()
+        .reduce(|(a, mut ua), (b, ub)| {
+            ua.extend(ub);
+            (merge(a, b), ua)
+        })
+        .unwrap_or_else(|| (init(), Vec::new()));
     if on_unreadable == OnUnreadable::Fail
         && let Some(first) = unreadable.first()
     {

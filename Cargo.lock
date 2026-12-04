@@ -2087,6 +2087,7 @@ dependencies = [
  "chrono",
  "flate2",
  "foldhash",
+ "memchr",
  "prost",
  "rayon",
  "serde",
@@ -2115,6 +2116,9 @@ name = "tokprof-source-claude-code"
 version = "0.1.10"
 dependencies = [
  "anyhow",
+ "foldhash",
+ "memchr",
+ "rayon",
  "serde_json",
  "tokprof-core",
  "tokprof-logio",
@@ -2125,6 +2129,7 @@ name = "tokprof-source-codex"
 version = "0.1.10"
 dependencies = [
  "anyhow",
+ "foldhash",
  "serde_json",
  "tokprof-core",
  "tokprof-logio",

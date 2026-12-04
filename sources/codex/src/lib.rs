@@ -14,13 +14,13 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock, RwLock};
 
 use anyhow::Result;
-use serde_json::Value;
 use tokprof_core::labels::display_path;
+use tokprof_core::model::Session;
 use tokprof_core::source::{
     Activity, AgentId, AgentInfo, Capabilities, Claim, Decoder, Detail, Harness, Head, Locator, LogSource, OwnCost, Pickup, PublicNames, ReadOn, Records,
     SessionRef, Touched,
 };
-use tokprof_logio::{file_times, str_at, walk};
+use tokprof_logio::file_times;
 
 /// The names that ship with Codex, which a share file keeps (see README.md): the tools that the
 /// 0.164.0 and 0.166.0-alpha binaries give the model. A thread a parent spawned without a role is
@@ -118,7 +118,7 @@ pub struct Codex {
     home: PathBuf,
     agent: AgentId,
     /// The thread of every rollout, read once from their first lines on first use.
-    threads: OnceLock<Arc<RwLock<Threads>>>,
+    threads: Arc<OnceLock<Arc<RwLock<Threads>>>>,
     /// The names of `session_index.jsonl`, with the file's size when it was read.
     names: Arc<NamesRead>,
 }
@@ -135,7 +135,13 @@ impl Codex {
 
     /// The rollouts under `base`, laid out as `$CODEX_HOME` is.
     pub fn at(base: PathBuf, home: &Path) -> Codex {
-        Codex { base, home: home.to_path_buf(), agent: Codex::agent(), threads: OnceLock::new(), names: Arc::new(RwLock::new((u64::MAX, Arc::default()))) }
+        Codex {
+            base,
+            home: home.to_path_buf(),
+            agent: Codex::agent(),
+            threads: Arc::new(OnceLock::new()),
+            names: Arc::new(RwLock::new((u64::MAX, Arc::default()))),
+        }
     }
 
     pub fn agent() -> AgentId {
@@ -174,23 +180,7 @@ impl Codex {
     }
 
     fn threads(&self) -> &Arc<RwLock<Threads>> {
-        self.threads.get_or_init(|| {
-            let mut paths = Vec::new();
-            for root in self.roots() {
-                walk(&root, &mut |path, _| {
-                    if is_rollout(path) {
-                        paths.push(path.to_path_buf());
-                    }
-                });
-            }
-            let mut t = Threads::default();
-            for (path, (thread, settled)) in read_threads(paths) {
-                if settled {
-                    t.add(path, thread);
-                }
-            }
-            Arc::new(RwLock::new(t))
-        })
+        init_threads(&self.threads, &self.roots())
     }
 
     fn thread(&self, path: &Path) -> Option<Thread> {
@@ -253,13 +243,39 @@ impl Codex {
 
     fn rollouts_in(&self, dir: &Path) -> Vec<PathBuf> {
         let mut out = Vec::new();
-        walk(dir, &mut |path, _| {
-            if is_rollout(path) {
-                out.push(path.to_path_buf());
-            }
+        tokprof_logio::walk_matching(dir, &is_rollout_name, &mut |path, _| {
+            out.push(path.to_path_buf());
         });
         out
     }
+
+    fn make_parser(&self, s: &SessionRef) -> Parser {
+        // Initialize the thread index lazily only if this rollout actually has a `parent_thread_id`,
+        // so scanning main rollouts (including multi-GB compressed ones) starts immediately without
+        // blocking to open headers of every other rollout first.
+        let threads_cell = self.threads.clone();
+        let roots = self.roots();
+        let root_of = Arc::new(move |parent: &str| init_threads(&threads_cell, &roots).read().expect("thread index").root(parent));
+        Parser::new(self.agent.clone(), id_from_name(s.path()), self.home.clone(), root_of, self.thread_names())
+    }
+}
+
+fn init_threads<'a>(cell: &'a OnceLock<Arc<RwLock<Threads>>>, roots: &[PathBuf]) -> &'a Arc<RwLock<Threads>> {
+    cell.get_or_init(|| {
+        let mut paths = Vec::new();
+        for root in roots {
+            tokprof_logio::walk_matching(root, &is_rollout_name, &mut |path, _| {
+                paths.push(path.to_path_buf());
+            });
+        }
+        let mut t = Threads::default();
+        for (path, (thread, settled)) in read_threads(paths) {
+            if settled {
+                t.add(path, thread);
+            }
+        }
+        Arc::new(RwLock::new(t))
+    })
 }
 
 impl LogSource for Codex {
@@ -278,10 +294,8 @@ impl LogSource for Codex {
     fn discover(&self) -> Vec<SessionRef> {
         let mut out = Vec::new();
         for root in self.roots() {
-            walk(&root, &mut |path, meta| {
-                if is_rollout(path) {
-                    out.push(self.reference(path, meta));
-                }
+            tokprof_logio::walk_matching(&root, &is_rollout_name, &mut |path, meta| {
+                out.push(self.reference(path, meta));
             });
         }
         out
@@ -325,25 +339,27 @@ impl LogSource for Codex {
 
     fn head(&self, s: &SessionRef) -> Head {
         let (mut project, mut id, mut client) = (String::new(), String::new(), None);
-        if let Ok(reader) = tokprof_logio::open(s.path()) {
+        if let Ok(reader) = tokprof_logio::open_small(s.path()) {
+            let mut arena = tokprof_logio::json::Arena::new();
             for line in reader.lines().take(200).map_while(Result::ok) {
                 if !line.contains("\"cwd\"") && !line.contains("essionId") && !line.contains("session_meta") {
                     continue;
                 }
-                let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
-                let payload = v.get("payload").unwrap_or(&v);
+                arena.reset();
+                let Some(v) = tokprof_logio::json::parse_unsorted(&arena, &line) else { continue };
+                let payload = v.get("payload").unwrap_or(v);
                 if project.is_empty()
-                    && let Some(cwd) = payload.get("cwd").and_then(Value::as_str)
+                    && let Some(cwd) = tokprof_logio::json::str_at(payload, "cwd")
                 {
                     project = display_path(cwd, None, &self.home);
                 }
                 if id.is_empty()
-                    && let Some(i) = v.get("sessionId").or_else(|| payload.get("id")).and_then(Value::as_str)
+                    && let Some(i) = tokprof_logio::json::str_at(v, "sessionId").or_else(|| tokprof_logio::json::str_at(payload, "id"))
                 {
                     id = i.to_string();
                 }
-                if client.is_none() && v.get("type").and_then(Value::as_str) == Some("session_meta") {
-                    client = payload.get("originator").and_then(Value::as_str).map(str::to_string);
+                if client.is_none() && tokprof_logio::json::str_at(v, "type") == Some("session_meta") {
+                    client = tokprof_logio::json::str_at(payload, "originator").map(str::to_string);
                 }
                 if !project.is_empty() && !id.is_empty() {
                     break;
@@ -365,9 +381,13 @@ impl LogSource for Codex {
     }
 
     fn decoder(&self, s: &SessionRef) -> Box<dyn Decoder> {
-        let threads = self.threads().clone();
-        let root_of = Arc::new(move |parent: &str| threads.read().expect("thread index").root(parent));
-        Box::new(Parser::new(self.agent.clone(), id_from_name(s.path()), self.home.clone(), root_of, self.thread_names()))
+        Box::new(self.make_parser(s))
+    }
+
+    fn read_whole(&self, s: &SessionRef) -> Result<Session> {
+        let mut p = self.make_parser(s);
+        tokprof_logio::for_each_raw_line(s.path(), |raw| p.feed_raw(raw))?;
+        Ok(p.into_session())
     }
 
     fn activity(&self, s: &SessionRef) -> Result<Activity> {
@@ -381,9 +401,13 @@ fn read_names(path: &Path, names: &NamesRead) -> Arc<HashMap<String, String>> {
     let len = std::fs::metadata(path).map_or(0, |m| m.len());
     if names.read().expect("thread names").0 != len {
         let mut map = HashMap::new();
+        let mut arena = tokprof_logio::json::Arena::new();
         for line in std::fs::read_to_string(path).unwrap_or_default().lines() {
-            let Ok(v) = serde_json::from_str::<Value>(line) else { continue };
-            if let (Some(id), Some(name)) = (str_at(&v, "id"), str_at(&v, "thread_name").map(str::trim).filter(|n| !n.is_empty())) {
+            arena.reset();
+            let Some(v) = tokprof_logio::json::parse_unsorted(&arena, line) else { continue };
+            if let (Some(id), Some(name)) =
+                (tokprof_logio::json::str_at(v, "id"), tokprof_logio::json::str_at(v, "thread_name").map(str::trim).filter(|n| !n.is_empty()))
+            {
                 map.insert(id.to_string(), name.to_string());
             }
         }
@@ -409,7 +433,11 @@ impl Records for Lines {
 
 /// `rollout-*.jsonl`, or `rollout-*.jsonl.zst` for archived threads.
 fn is_rollout(path: &Path) -> bool {
-    path.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("rollout-") && (n.ends_with(".jsonl") || n.ends_with(".jsonl.zst")))
+    path.file_name().is_some_and(is_rollout_name)
+}
+
+fn is_rollout_name(name: &std::ffi::OsStr) -> bool {
+    name.to_str().is_some_and(|n| n.starts_with("rollout-") && (n.ends_with(".jsonl") || n.ends_with(".jsonl.zst")))
 }
 
 /// The thread id at the end of a rollout file name, for rollouts without `session_meta`.
@@ -514,22 +542,27 @@ fn read_threads(paths: Vec<PathBuf>) -> Vec<(PathBuf, (Option<Thread>, bool))> {
 /// does not while the first line is still being written.
 fn read_thread(path: &Path) -> (Option<Thread>, bool) {
     let mut line = String::new();
-    if tokprof_logio::open(path).and_then(|mut r| Ok(r.read_line(&mut line)?)).is_err() {
+    if tokprof_logio::open_small(path).and_then(|mut r| Ok(r.read_line(&mut line)?)).is_err() {
         return (None, false);
     }
-    let meta: Value = serde_json::from_str(&line).unwrap_or_default();
-    let payload = meta.get("payload").unwrap_or(&Value::Null);
-    let thread = str_at(payload, "id").map(|id| (id.to_string(), str_at(payload, "parent_thread_id").map(str::to_string)));
+    let arena = tokprof_logio::json::Arena::new();
+    let thread = tokprof_logio::json::parse_unsorted(&arena, &line).and_then(|meta| {
+        let payload = meta.get("payload")?;
+        let id = tokprof_logio::json::str_at(payload, "id")?;
+        Some((id.to_string(), tokprof_logio::json::str_at(payload, "parent_thread_id").map(str::to_string)))
+    });
     let settled = thread.is_some() || line.ends_with('\n');
     (thread, settled)
 }
 
 /// The time of the first of the log's first 500 lines with a top-level `timestamp`.
 fn first_timestamp(path: &Path) -> Option<i64> {
-    let reader = tokprof_logio::open(path).ok()?;
+    let reader = tokprof_logio::open_small(path).ok()?;
+    let mut arena = tokprof_logio::json::Arena::new();
     reader.lines().take(500).map_while(Result::ok).filter(|l| l.contains("\"timestamp\"")).find_map(|l| {
-        let v: Value = serde_json::from_str(&l).ok()?;
-        tokprof_logio::parse_ts_ms(v.get("timestamp"))
+        arena.reset();
+        let v = tokprof_logio::json::parse_unsorted(&arena, &l)?;
+        tokprof_logio::json::ts_ms(v.get("timestamp"))
     })
 }
 

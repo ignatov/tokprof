@@ -63,6 +63,8 @@ fn check(source: &dyn LogSource, s: &SessionRef) -> Result<Session> {
     };
     let whole = decode(&records);
     indices(&whole).map_err(|e| anyhow!("the whole log: {e}"))?;
+    let whole_direct = source.read_whole(s).map_err(|e| anyhow!("read_whole: {e}"))?;
+    same(&whole, &whole_direct).map_err(|hint| anyhow!("read_whole differs from open + decoder: {hint}"))?;
 
     // A reader that follows a live log keeps its decoder, feeds it what was appended and takes a
     // snapshot each time. Cut at every record, the decoder gives at the cut what a decoder fed

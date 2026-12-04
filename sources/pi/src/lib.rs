@@ -13,13 +13,14 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::Result;
-use serde_json::Value;
 use tokprof_core::labels::display_path;
+use tokprof_core::model::Session;
 use tokprof_core::source::{
     Activity, AgentId, AgentInfo, Capabilities, Claim, Decoder, Detail, Harness, Head, Locator, LogSource, OwnCost, PublicNames, ReadOn, Records, SessionRef,
     Touched,
 };
-use tokprof_logio::{file_times, parse_ts_ms, str_at, walk};
+use tokprof_logio::file_times;
+use tokprof_logio::json::{self, Arena, str_at, ts_ms};
 
 use decoder::{Parser, entry_key};
 
@@ -91,10 +92,8 @@ impl Pi {
 
     fn logs_in(&self, dir: &Path) -> Vec<PathBuf> {
         let mut out = Vec::new();
-        walk(dir, &mut |path, _| {
-            if is_log(path) {
-                out.push(path.to_path_buf());
-            }
+        tokprof_logio::walk_matching(dir, &|n| Path::new(n).extension().is_some_and(|e| e == "jsonl"), &mut |path, _| {
+            out.push(path.to_path_buf());
         });
         out
     }
@@ -102,14 +101,16 @@ impl Pi {
     /// The entries a fork copied: those of the log its header names, when that log is there,
     /// at its path or next to the fork.
     fn copied(&self, path: &Path) -> HashSet<String> {
-        let Some(parent) = header(path).as_ref().and_then(|h| str_at(h, "parentSession")).map(PathBuf::from) else { return HashSet::new() };
+        let Some(parent) = header_fields(path).and_then(|h| h.parent_session).map(PathBuf::from) else { return HashSet::new() };
         let beside = parent.file_name().and_then(|name| Some(path.parent()?.join(name)));
         let Some(parent) = [Some(parent), beside].into_iter().flatten().find(|p| p != path && p.is_file()) else { return HashSet::new() };
         let mut keys = HashSet::new();
-        let _ = tokprof_logio::for_each_line(&parent, |line| {
-            if let Ok(v) = serde_json::from_str::<Value>(line)
-                && str_at(&v, "type") != Some("session")
-                && let Some(k) = entry_key(&v)
+        let mut arena = Arena::new();
+        let _ = tokprof_logio::for_each_raw_line(&parent, |raw| {
+            arena.reset();
+            if let Some(v) = json::parse_unsorted_bytes(&arena, raw)
+                && str_at(v, "type") != Some("session")
+                && let Some(k) = entry_key(v)
             {
                 keys.insert(k);
             }
@@ -133,10 +134,8 @@ impl LogSource for Pi {
 
     fn discover(&self) -> Vec<SessionRef> {
         let mut out = Vec::new();
-        walk(&self.root, &mut |path, meta| {
-            if is_log(path) {
-                out.push(self.reference(path, meta));
-            }
+        tokprof_logio::walk_matching(&self.root, &|n| Path::new(n).extension().is_some_and(|e| e == "jsonl"), &mut |path, meta| {
+            out.push(self.reference(path, meta));
         });
         out
     }
@@ -148,7 +147,7 @@ impl LogSource for Pi {
 
     /// A log in the session directory, or one elsewhere that starts with pi's header.
     fn claim(&self, path: &Path) -> Claim {
-        let pi_header = || header(path).is_some_and(|h| h.get("version").is_some() && h.get("cwd").is_some());
+        let pi_header = || header_fields(path).is_some_and(|h| h.has_version && h.cwd.is_some());
         if is_log(path) && (path.starts_with(&self.root) || pi_header()) { Claim::Yes } else { Claim::No }
     }
 
@@ -167,14 +166,14 @@ impl LogSource for Pi {
     }
 
     fn head(&self, s: &SessionRef) -> Head {
-        let h = header(s.path()).unwrap_or_default();
-        let project = str_at(&h, "cwd").map(|cwd| display_path(cwd, None, &self.home)).unwrap_or_default();
-        let session_id = str_at(&h, "id").filter(|id| !id.is_empty()).map_or_else(|| s.session_id.clone(), str::to_string);
+        let h = header_fields(s.path()).unwrap_or_default();
+        let project = h.cwd.as_deref().map(|cwd| display_path(cwd, None, &self.home)).unwrap_or_default();
+        let session_id = h.id.filter(|id| !id.is_empty()).unwrap_or_else(|| s.session_id.clone());
         Head { project, session_id, client: None, ..Head::default() }
     }
 
     fn first_active(&self, s: &SessionRef) -> Option<i64> {
-        parse_ts_ms(header(s.path())?.get("timestamp"))
+        header_fields(s.path())?.ts_ms
     }
 
     fn subagents(&self, _: &SessionRef) -> Vec<SessionRef> {
@@ -189,15 +188,23 @@ impl LogSource for Pi {
         Box::new(Parser::new(self.agent.clone(), id_from_name(s.path()), self.home.clone(), Arc::new(self.copied(s.path()))))
     }
 
+    fn read_whole(&self, s: &SessionRef) -> Result<Session> {
+        let mut p = Parser::new(self.agent.clone(), id_from_name(s.path()), self.home.clone(), Arc::new(self.copied(s.path())));
+        tokprof_logio::for_each_raw_line(s.path(), |raw| p.feed_raw(raw))?;
+        Ok(p.into_session())
+    }
+
     /// Where the session worked and when; pi's messages and tools are not read yet.
     fn activity(&self, s: &SessionRef) -> Result<Activity> {
         let mut a = Activity::default();
-        tokprof_logio::for_each_line(s.path(), |line| {
-            let Ok(v) = serde_json::from_str::<Value>(line) else { return };
-            if str_at(&v, "type") == Some("session") {
-                a.cwd = str_at(&v, "cwd").map(str::to_string);
+        let mut arena = Arena::new();
+        tokprof_logio::for_each_raw_line(s.path(), |raw| {
+            arena.reset();
+            let Some(v) = json::parse_unsorted_bytes(&arena, raw) else { return };
+            if str_at(v, "type") == Some("session") {
+                a.cwd = str_at(v, "cwd").map(str::to_string);
             } else {
-                a.seen(parse_ts_ms(v.get("timestamp")));
+                a.seen(ts_ms(v.get("timestamp")));
             }
         })?;
         Ok(a)
@@ -222,12 +229,31 @@ fn is_log(path: &Path) -> bool {
     path.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.ends_with(".jsonl"))
 }
 
+#[derive(Default)]
+struct HeaderFields {
+    id: Option<String>,
+    cwd: Option<String>,
+    parent_session: Option<String>,
+    ts_ms: Option<i64>,
+    has_version: bool,
+}
+
 /// The first line of a log, when it is pi's `session` header.
-fn header(path: &Path) -> Option<Value> {
+fn header_fields(path: &Path) -> Option<HeaderFields> {
     let mut line = String::new();
-    tokprof_logio::open(path).ok()?.read_line(&mut line).ok()?;
-    let v: Value = serde_json::from_str(&line).ok()?;
-    (str_at(&v, "type") == Some("session")).then_some(v)
+    tokprof_logio::open_small(path).ok()?.read_line(&mut line).ok()?;
+    let arena = Arena::new();
+    let v = json::parse_unsorted(&arena, &line)?;
+    if str_at(v, "type") != Some("session") {
+        return None;
+    }
+    Some(HeaderFields {
+        id: str_at(v, "id").map(str::to_string),
+        cwd: str_at(v, "cwd").map(str::to_string),
+        parent_session: str_at(v, "parentSession").map(str::to_string),
+        ts_ms: ts_ms(v.get("timestamp")),
+        has_version: v.get("version").is_some(),
+    })
 }
 
 /// The UUID at the end of a log's name, after the `_`.

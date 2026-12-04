@@ -6,20 +6,23 @@ mod activity;
 mod decoder;
 mod tools;
 
-use std::collections::HashMap;
 use std::fs::Metadata;
 use std::io::BufRead;
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
+#[cfg(test)]
 use serde_json::Value;
 use tokprof_core::labels::display_path;
+use tokprof_core::model::Session;
 use tokprof_core::source::{
     Activity, AgentId, AgentInfo, Capabilities, Claim, Decoder, Detail, Harness, Head, Locator, LogSource, OwnCost, Pickup, PublicNames, ReadOn, Records,
     SessionRef, Touched,
 };
-use tokprof_logio::{file_times, parse_ts_ms, str_at, walk};
+use tokprof_logio::file_times;
+#[cfg(test)]
+use tokprof_logio::parse_ts_ms;
 
 /// The names that ship with Claude Code, which a share file keeps (see README.md): read from the
 /// bundled code of the 2.1.316 binary, with the tools 2.1.317 adds and the older names that
@@ -478,12 +481,26 @@ impl ClaudeCode {
 
     fn logs_in(&self, dir: &Path) -> Vec<SessionRef> {
         let mut out = Vec::new();
-        walk(dir, &mut |path, meta| {
-            if is_log(path) {
-                out.push(self.reference(path, meta));
-            }
+        tokprof_logio::walk_matching(dir, &|name| Path::new(name).extension().is_some_and(|e| e == "jsonl"), &mut |path, meta| {
+            out.push(self.reference(path, meta));
         });
         out
+    }
+
+    fn make_parser(&self, s: &SessionRef) -> Parser {
+        let path = s.path();
+        let mut p = Parser::new(self.agent.clone(), stem(path), s.subagent, self.home.clone());
+        if s.subagent {
+            let file = path.with_extension("meta.json");
+            p.agent = read_meta(&file);
+            p.meta_file = Some(file);
+        } else {
+            // Subagent meta files are read on demand in `agent_origin` only when a
+            // `<task-notification>` references a task id, avoiding thousands of `read_dir` +
+            // `open` syscalls for sessions without notifications.
+            p.metas_dir = Some(path.with_extension("").join("subagents"));
+        }
+        p
     }
 }
 
@@ -531,24 +548,26 @@ impl LogSource for ClaudeCode {
 
     fn head(&self, s: &SessionRef) -> Head {
         let (mut project, mut id, mut client) = (String::new(), String::new(), None);
-        if let Ok(reader) = tokprof_logio::open(s.path()) {
+        if let Ok(reader) = tokprof_logio::open_small(s.path()) {
+            let mut arena = tokprof_logio::json::Arena::new();
             for line in reader.lines().take(200).map_while(Result::ok) {
                 if !line.contains("\"cwd\"") && !line.contains("essionId") && !line.contains("\"entrypoint\"") {
                     continue;
                 }
-                let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
+                arena.reset();
+                let Some(v) = tokprof_logio::json::parse_unsorted(&arena, &line) else { continue };
                 if project.is_empty()
-                    && let Some(cwd) = v.get("cwd").and_then(Value::as_str)
+                    && let Some(cwd) = tokprof_logio::json::str_at(v, "cwd")
                 {
                     project = display_path(cwd, None, &self.home);
                 }
                 if id.is_empty()
-                    && let Some(i) = v.get("sessionId").or_else(|| v.get("id")).and_then(Value::as_str)
+                    && let Some(i) = tokprof_logio::json::str_at(v, "sessionId").or_else(|| tokprof_logio::json::str_at(v, "id"))
                 {
                     id = i.to_string();
                 }
                 if client.is_none() {
-                    client = v.get("entrypoint").and_then(Value::as_str).map(str::to_string);
+                    client = tokprof_logio::json::str_at(v, "entrypoint").map(str::to_string);
                 }
                 if !project.is_empty() && !id.is_empty() && client.is_some() {
                     break;
@@ -575,18 +594,12 @@ impl LogSource for ClaudeCode {
     }
 
     fn decoder(&self, s: &SessionRef) -> Box<dyn Decoder> {
-        let path = s.path();
-        let mut p = Parser::new(self.agent.clone(), stem(path), s.subagent, self.home.clone());
-        if s.subagent {
-            let file = path.with_extension("meta.json");
-            p.agent = read_meta(&file);
-            p.meta_file = Some(file);
-        } else {
-            let dir = path.with_extension("").join("subagents");
-            p.metas = read_metas(&dir);
-            p.metas_dir = Some(dir);
-        }
-        Box::new(p)
+        Box::new(self.make_parser(s))
+    }
+
+    fn read_whole(&self, s: &SessionRef) -> Result<Session> {
+        let p = self.make_parser(s);
+        p.read_whole_file(s.path())
     }
 
     fn activity(&self, s: &SessionRef) -> Result<Activity> {
@@ -604,10 +617,12 @@ impl LogSource for ClaudeCode {
 
 /// The time of the first of the log's first 500 lines with a top-level `timestamp`.
 fn first_timestamp(path: &Path) -> Option<i64> {
-    let reader = tokprof_logio::open(path).ok()?;
+    let reader = tokprof_logio::open_small(path).ok()?;
+    let mut arena = tokprof_logio::json::Arena::new();
     reader.lines().take(500).map_while(Result::ok).filter(|l| l.contains("\"timestamp\"")).find_map(|l| {
-        let v: Value = serde_json::from_str(&l).ok()?;
-        tokprof_logio::parse_ts_ms(v.get("timestamp"))
+        arena.reset();
+        let v = tokprof_logio::json::parse_unsorted(&arena, &l)?;
+        tokprof_logio::json::ts_ms(v.get("timestamp"))
     })
 }
 
@@ -617,12 +632,14 @@ fn first_timestamp(path: &Path) -> Option<i64> {
 /// over, and so is a line that does not parse, such as one still being written.
 fn last_timestamp(path: &Path) -> Option<i64> {
     let mut found = None;
+    let mut arena = tokprof_logio::json::Arena::new();
     tokprof_logio::for_each_line_back(path, |line| {
         if !line.contains("\"timestamp\"") {
             return ControlFlow::Continue(());
         }
-        let Ok(v) = serde_json::from_str::<Value>(line) else { return ControlFlow::Continue(()) };
-        found = parse_ts_ms(v.get("timestamp"));
+        arena.reset();
+        let Some(v) = tokprof_logio::json::parse_unsorted(&arena, line) else { return ControlFlow::Continue(()) };
+        found = tokprof_logio::json::ts_ms(v.get("timestamp"));
         if found.is_some() { ControlFlow::Break(()) } else { ControlFlow::Continue(()) }
     })
     .ok()?;
@@ -665,14 +682,18 @@ fn parent_of(path: &Path) -> Option<PathBuf> {
 }
 
 fn read_meta(path: &Path) -> Option<AgentMeta> {
-    let v: Value = serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()?;
-    let text = |key: &str| str_at(&v, key).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+    let bytes = std::fs::read(path).ok()?;
+    let arena = tokprof_logio::json::Arena::new();
+    let v = tokprof_logio::json::parse_unsorted_bytes(&arena, &bytes)?;
+    let text = |key: &str| tokprof_logio::json::str_at(v, key).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
     Some(AgentMeta { agent_type: text("agentType"), description: text("description"), tool_use_id: text("toolUseId") })
 }
 
 /// What the meta files of a session's subagents say, by agent id: `agent-<id>.meta.json`.
-fn read_metas(dir: &Path) -> HashMap<String, AgentMeta> {
-    let mut out = HashMap::new();
+#[cfg(test)]
+fn read_metas(dir: &Path) -> foldhash::HashMap<String, AgentMeta> {
+    use foldhash::HashMapExt;
+    let mut out = foldhash::HashMap::new();
     let Ok(entries) = std::fs::read_dir(dir) else { return out };
     for entry in entries.flatten() {
         let name = entry.file_name();
