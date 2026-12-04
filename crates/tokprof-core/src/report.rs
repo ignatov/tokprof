@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::analysis::{Component, Fact, Filter, MissEvent, RequestRecord, Sink};
 use crate::model::{ChainKind, Session, Usage};
-use crate::profile::{Frame, Stacks, TimedStacks, Tint, Values};
+use crate::profile::{Frame, Name, Part, Stacks, TimedStacks, Tint, Values};
 use crate::setup::SetupSpend;
 use crate::source::AgentId;
 use crate::tools::{BlockEntry, ToolShare, ToolTable};
@@ -41,6 +41,9 @@ pub fn dims(list: &str) -> Vec<Dim> {
 }
 
 impl Dim {
+    /// How many dimensions there are.
+    const COUNT: usize = 15;
+
     pub const NAMES: &str = "agent, project, session, chain, origin, task, trigger, activity, model, turn, component, cause, kind, tool, target";
 
     /// Short name, used as the class name of JFR frames.
@@ -85,28 +88,29 @@ impl Dim {
         })
     }
 
-    /// Frame for this dimension; `None` leaves the frame out of the stack.
-    fn frame(self, f: &Fact) -> Option<Frame> {
+    /// What the frame of this dimension is made of; `None` leaves the frame out of the stack.
+    fn part<'a>(self, f: &Fact<'a>) -> Option<Part<'a>> {
+        use Name::Text;
         let (name, tint) = match self {
-            Dim::Agent => (f.agent.to_string(), Tint::Structure),
-            Dim::Project => (Some(f.project.to_string()).filter(|p| !p.is_empty())?, Tint::Structure),
-            Dim::Session => (f.session.to_string(), Tint::Structure),
-            Dim::Chain => (f.chain.to_string(), Tint::Structure),
-            Dim::Origin => (f.origin.to_string(), Tint::Structure),
-            Dim::Task => (f.task.to_string(), Tint::Structure),
-            Dim::Trigger => (f.trigger.name().to_string(), Tint::Structure),
-            Dim::Activity => (f.activity.to_string(), Tint::Structure),
-            Dim::Model => (f.model.to_string(), Tint::Structure),
+            Dim::Agent => (Text(f.agent.name()), Tint::Structure),
+            Dim::Project => (Text(Some(f.project).filter(|p| !p.is_empty())?), Tint::Structure),
+            Dim::Session => (Text(f.session), Tint::Structure),
+            Dim::Chain => (Text(f.chain), Tint::Structure),
+            Dim::Origin => (Text(f.origin), Tint::Structure),
+            Dim::Task => (Text(f.task), Tint::Structure),
+            Dim::Trigger => (Text(f.trigger.name()), Tint::Structure),
+            Dim::Activity => (Text(f.activity), Tint::Structure),
+            Dim::Model => (Text(f.model), Tint::Structure),
             Dim::Turn => (
                 match f.turn {
-                    Some(0) | None if matches!(f.kind, crate::model::BlockKind::Tools | crate::model::BlockKind::System) => "setup".to_string(),
-                    Some(t) => format!("turn {t}"),
+                    Some(0) | None if matches!(f.kind, crate::model::BlockKind::Tools | crate::model::BlockKind::System) => Text("setup"),
+                    Some(t) => Name::Turn(t),
                     None => return None,
                 },
                 Tint::Structure,
             ),
             Dim::Component => (
-                f.component.name().to_string(),
+                Text(f.component.name()),
                 match f.component {
                     Component::Read => Tint::Read,
                     Component::Write => Tint::Write,
@@ -115,12 +119,17 @@ impl Dim {
                     Component::Output => Tint::Output,
                 },
             ),
-            Dim::Cause => (format!("miss: {}", f.cause?.name()), Tint::Miss),
-            Dim::Kind => (f.kind.name().to_string(), Tint::Content),
-            Dim::Tool => (f.tool?.to_string(), Tint::Content),
-            Dim::Target => (f.target?.to_string(), Tint::Content),
+            Dim::Cause => (Name::Miss(f.cause?.name()), Tint::Miss),
+            Dim::Kind => (Text(f.kind.name()), Tint::Content),
+            Dim::Tool => (Text(f.tool?), Tint::Content),
+            Dim::Target => (Text(f.target?), Tint::Content),
         };
-        Some(Frame { name: name.replace([';', '\n'], " "), tint, dim: self.name() })
+        Some(Part { name, tint, dim: self.name() })
+    }
+
+    /// Frame for this dimension; `None` leaves the frame out of the stack.
+    fn frame(self, f: &Fact) -> Option<Frame> {
+        self.part(f).map(|part| part.frame())
     }
 }
 
@@ -455,7 +464,7 @@ pub struct Profile {
 impl Profile {
     pub fn merge(&mut self, o: Profile) {
         for (k, v) in o.stacks {
-            self.stacks.entry(k).or_default().add(v);
+            self.stacks.add(k, v);
         }
         for (k, v) in o.timed {
             self.timed.entry(k).or_default().add(v);
@@ -483,8 +492,18 @@ impl Sink for Profile {
             self.timed.entry((thread.join(" "), key, minute)).or_default().add(values);
             return;
         }
-        let key: Vec<Frame> = stack.iter().filter_map(|d| d.frame(f)).collect();
-        self.stacks.entry(key).or_default().add(values);
+        // What the frames are made of, on this thread's stack: the frames are built only for a
+        // stack that is new. A stack that names more dimensions than there are is built whole.
+        let mut parts = [Part { name: Name::Text(""), tint: Tint::Structure, dim: "" }; Dim::COUNT];
+        let mut len = 0;
+        for part in stack.iter().filter_map(|d| d.part(f)) {
+            let Some(slot) = parts.get_mut(len) else {
+                return self.stacks.add(stack.iter().filter_map(|d| d.frame(f)).collect(), values);
+            };
+            *slot = part;
+            len += 1;
+        }
+        self.stacks.add_parts(&parts[..len], values);
     }
 }
 
@@ -767,5 +786,104 @@ mod tests {
         assert_eq!((tasks[0].0, tasks[0].1, tasks[0].2.requests), ("Fix the parser", "skill:code-review", 2));
         assert_eq!(w.origins().iter().map(|(o, _)| *o).collect::<Vec<_>>(), ["skill:code-review", "agent:Explore", "prompt"]);
         assert_eq!(dims("origin, task"), [Dim::Origin, Dim::Task]);
+    }
+
+    /// The stacks as lines `frame;frame tokens usd avoidable`, each frame with its tint and
+    /// dimension, sorted.
+    fn lines(stacks: &Stacks) -> Vec<String> {
+        let frame = |f: &Frame| format!("{}|{:?}|{}", f.name, f.tint, f.dim);
+        let mut lines: Vec<String> = stacks
+            .iter()
+            .map(|(stack, v)| format!("{} {} {} {}", stack.iter().map(frame).collect::<Vec<_>>().join(";"), v.tokens, v.usd, v.avoidable))
+            .collect();
+        lines.sort();
+        lines
+    }
+
+    #[test]
+    fn a_share_is_added_to_the_stack_of_its_frames_whether_they_are_built_or_not() {
+        use crate::analysis::cache::Cause;
+        use crate::model::{BlockKind, Class};
+        let agent = crate::testing::claude();
+        let fact = |project: &'static str, turn, component, cause, kind, tool, target, tokens| Fact {
+            agent: &agent,
+            project,
+            session: "ab12cd34",
+            chain: "subagent: look; then\nfix",
+            chain_kind: ChainKind::Subagent,
+            origin: "prompt",
+            trigger: Trigger::Prompt,
+            activity: "edit",
+            task: "Fix the parser",
+            model: "claude-opus-5-5",
+            turn,
+            component,
+            cause,
+            kind,
+            tool,
+            target,
+            class: Class::None,
+            tokens,
+            usd: Some(tokens / 1e6),
+            avoidable_usd: tokens / 4e6,
+            ts_ms: 90_000,
+        };
+        let facts = [
+            fact("~/p", Some(3), Component::Read, None, BlockKind::ToolResult, Some("Bash"), Some("git status; git diff"), 1.0),
+            // The same stack again, and one whose target differs only where a frame has a space.
+            fact("~/p", Some(3), Component::Read, None, BlockKind::ToolResult, Some("Bash"), Some("git status; git diff"), 2.0),
+            fact("~/p", Some(3), Component::Read, None, BlockKind::ToolResult, Some("Bash"), Some("git status\n git diff"), 4.0),
+            fact("~/p", Some(3), Component::Read, None, BlockKind::ToolResult, Some("Bash"), Some("git status  git diff"), 8.0),
+            fact("~/p", Some(3), Component::Read, None, BlockKind::ToolResult, Some("Bash"), Some("git status, git diff"), 16.0),
+            // A tool without a target, and a target that reads as the tool of another.
+            fact("~/p", Some(3), Component::Write, None, BlockKind::ToolUse, Some("Read"), None, 32.0),
+            fact("~/p", Some(3), Component::Write, None, BlockKind::ToolUse, None, Some("Read"), 64.0),
+            // Setup, turn 0, no turn, a long turn number, a miss, and no project.
+            fact("~/p", Some(0), Component::Read, None, BlockKind::System, None, None, 128.0),
+            fact("~/p", None, Component::Read, None, BlockKind::Tools, None, None, 256.0),
+            fact("~/p", Some(0), Component::Uncached, None, BlockKind::Prompt, None, None, 512.0),
+            fact("~/p", None, Component::Output, None, BlockKind::Text, None, None, 1024.0),
+            fact("~/p", Some(u32::MAX), Component::Output, None, BlockKind::Thinking, None, None, 2048.0),
+            fact("~/p", Some(12), Component::Rewrite, Some(Cause::IdleTtl), BlockKind::Prompt, None, None, 4096.0),
+            fact("~/p", Some(12), Component::Rewrite, Some(Cause::Unknown), BlockKind::Prompt, None, None, 8192.0),
+            fact("", Some(12), Component::Rewrite, Some(Cause::Unknown), BlockKind::Prompt, None, None, 16384.0),
+        ];
+        // The default stack, every dimension, ones that leave frames out, and more dimensions
+        // than there are.
+        for list in [DEFAULT_STACK, Dim::NAMES, "tool,target", "cause,turn,project", &[Dim::NAMES, DEFAULT_STACK].join(",")] {
+            let stack = dims(list);
+            let mut profile = Profile { stack: Some(stack.clone()), ..Profile::default() };
+            let mut built = Stacks::new();
+            for f in &facts {
+                profile.fact(f);
+                let values = Values { tokens: f.tokens, usd: f.usd.unwrap_or(0.0), avoidable: f.avoidable_usd };
+                built.add(stack.iter().filter_map(|d| d.frame(f)).collect(), values);
+            }
+            assert_eq!(lines(&profile.stacks), lines(&built), "{list}");
+            // Merged into an empty profile and into itself, the stacks stay and their values double.
+            let mut merged = Profile::default();
+            merged.merge(Profile { stacks: profile.stacks.clone(), ..Profile::default() });
+            assert_eq!(lines(&merged.stacks), lines(&built), "{list}");
+            merged.merge(Profile { stacks: profile.stacks.clone(), ..Profile::default() });
+            assert_eq!(merged.stacks.len(), built.len(), "{list}");
+            assert!(merged.stacks.iter().zip(built.iter()).all(|((a, x), (b, y))| a == b && x.tokens == 2.0 * y.tokens), "{list}");
+        }
+        let stacks = |list: &str| {
+            let mut profile = Profile { stack: Some(dims(list)), ..Profile::default() };
+            facts.iter().for_each(|f| profile.fact(f));
+            lines(&profile.stacks)
+        };
+        // `;` and a line break are spaces in a frame, so three targets are one stack.
+        let targets = stacks("target");
+        assert!(
+            targets[2].starts_with("git status  git diff|Content|target 15 ") && targets[3].starts_with("git status, git diff|Content|target 16 "),
+            "{targets:?}"
+        );
+        // The frame of each stack of one dimension; the stack without a frame comes first.
+        let names = |list: &str| stacks(list).iter().map(|l| l.split('|').next().unwrap().to_string()).collect::<Vec<_>>();
+        assert_eq!(names("chain"), ["subagent: look  then fix"]);
+        assert!(names("turn")[0].starts_with(' '), "a text without a turn has no turn frame");
+        assert_eq!(names("turn")[1..], ["setup", "turn 0", "turn 12", "turn 3", "turn 4294967295"]);
+        assert_eq!(names("cause")[1..], ["miss: idle > TTL", "miss: unknown (server side?)"]);
     }
 }

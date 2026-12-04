@@ -618,7 +618,7 @@ mod tests {
                 frame(turn, Tint::Structure, "turn"),
                 frame("read", Tint::Read, "component"),
             ];
-            s.entry(key).or_default().add(Values { tokens: usd * 1000.0, usd, avoidable: 0.0 });
+            s.add(key, Values { tokens: usd * 1000.0, usd, avoidable: 0.0 });
         }
         s
     }
@@ -652,7 +652,7 @@ mod tests {
     #[test]
     fn a_head_that_differs_does_not_fold() {
         let mut s = stacks(&[("main", "turn 1", 1.0)]);
-        s.insert(vec![frame("other", Tint::Structure, "agent"), frame("main", Tint::Structure, "chain")], Values { tokens: 1.0, usd: 1.0, avoidable: 0.0 });
+        s.add(vec![frame("other", Tint::Structure, "agent"), frame("main", Tint::Structure, "chain")], Values { tokens: 1.0, usd: 1.0, avoidable: 0.0 });
         let t = Tree::of(&s, true);
         assert!(t.head.is_empty());
         assert_eq!(t.nodes[0].name, "all");

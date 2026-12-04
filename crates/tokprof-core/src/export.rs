@@ -202,9 +202,9 @@ mod tests {
         let f = |name: &str, tint| Frame { name: name.to_string(), tint, dim: "test" };
         let mut s = Stacks::new();
         let v = |usd: f64| Values { tokens: usd * 1000.0, usd, avoidable: 0.0 };
-        s.insert(vec![f("claude", Tint::Structure), f("Read", Tint::Content), f("cache read", Tint::Read)], v(2.0));
-        s.insert(vec![f("claude", Tint::Structure), f("Read", Tint::Content), f("rewrite after miss", Tint::Miss)], v(1.0));
-        s.insert(vec![f("claude", Tint::Structure), f("Bash 'x'", Tint::Content)], v(0.5));
+        s.add(vec![f("claude", Tint::Structure), f("Read", Tint::Content), f("cache read", Tint::Read)], v(2.0));
+        s.add(vec![f("claude", Tint::Structure), f("Read", Tint::Content), f("rewrite after miss", Tint::Miss)], v(1.0));
+        s.add(vec![f("claude", Tint::Structure), f("Bash 'x'", Tint::Content)], v(0.5));
         s
     }
 
