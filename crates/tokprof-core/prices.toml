@@ -3,9 +3,11 @@
 # Overrides are read from ~/.config/tokprof/prices.toml (or $XDG_CONFIG_HOME/tokprof/prices.toml),
 # then from --prices FILE. An entry there replaces the entry for the same model here.
 #
-# Model ids match by prefix: "claude-sonnet-4-5" also prices "claude-sonnet-4-5-20250929" and
-# "gpt-5.1" prices "gpt-5.1-codex". A prefix never matches another version: "claude-opus-5" does
-# not price "claude-opus-5-7", and "gpt-5" does not price "gpt-5.7-sol".
+# Model ids match by prefix: "claude-sonnet-4-5" also prices "claude-sonnet-4-5-20250929",
+# "gpt-4.1" prices "gpt-4.1-2025-04-14", "gpt-5.1" prices "gpt-5.1-codex", and vendor-prefixed
+# ids such as "google/gemini-4-neon" fall back to the part after "/". A prefix never matches
+# another version: "claude-opus-5" does not price "claude-opus-5-7", and "gpt-5" does not price
+# "gpt-5.7-sol".
 #
 # Fields:
 #   input             prompt tokens neither read from nor written to the cache
@@ -208,10 +210,18 @@ cache_read = 0.08
 output = 4.00
 context_window = 200_000
 
-# OpenAI: developers.openai.com/api/docs/pricing, Standard tier, checked 2026-12-02.
+# OpenAI: developers.openai.com/api/docs/pricing, Standard tier, checked 2026-12-04.
 # codex-auto-review, Codex's approval reviewer, is not on the page and stays without a price.
 # Long context means more than 272K input tokens. Fast mode (2x) is not detected in Codex logs.
 # GPT-5.6 and later charge for cache writes (30m and 12h lifetimes); earlier models do not.
+
+[models."gpt-6.2-astra-healthcare"]
+input = 8.00
+cache_write = 10.00
+cache_write_long = 20.00
+cache_read = 0.40
+output = 40.00
+long_context = { above = 272_000, input = 16.00, cache_write = 20.00, cache_write_long = 40.00, cache_read = 0.80, output = 60.00 }
 
 [models."gpt-6.2-astra-law"]
 input = 8.00
@@ -229,6 +239,14 @@ cache_read = 0.40
 output = 40.00
 long_context = { above = 272_000, input = 16.00, cache_write = 20.00, cache_write_long = 40.00, cache_read = 0.80, output = 60.00 }
 
+[models."gpt-6.2-sol-healthcare"]
+input = 2.00
+cache_write = 2.50
+cache_write_long = 5.00
+cache_read = 0.10
+output = 10.00
+long_context = { above = 272_000, input = 4.00, cache_write = 5.00, cache_write_long = 10.00, cache_read = 0.20, output = 15.00 }
+
 [models."gpt-6.2-sol"]
 input = 2.00
 cache_write = 2.50
@@ -236,6 +254,22 @@ cache_write_long = 5.00
 cache_read = 0.10
 output = 10.00
 long_context = { above = 272_000, input = 4.00, cache_write = 5.00, cache_write_long = 10.00, cache_read = 0.20, output = 15.00 }
+
+[models."gpt-6-cyber"]
+input = 20.00
+cache_write = 25.00
+cache_write_long = 50.00
+cache_read = 2.00
+output = 100.00
+long_context = { above = 272_000, input = 40.00, cache_write = 50.00, cache_write_long = 100.00, cache_read = 4.00, output = 150.00 }
+
+[models."gpt-6-rosalind"]
+input = 10.00
+cache_write = 12.50
+cache_write_long = 25.00
+cache_read = 1.00
+output = 50.00
+long_context = { above = 272_000, input = 20.00, cache_write = 25.00, cache_write_long = 50.00, cache_read = 2.00, output = 75.00 }
 
 [models."gpt-6-astra-law"]
 input = 10.00
@@ -335,6 +369,13 @@ cache_read = 0.20
 output = 12.00
 long_context = { above = 272_000, input = 4.00, cache_write = 5.00, cache_write_long = 10.00, cache_read = 0.40, output = 18.00 }
 
+[models."gpt-5.6-cyber"]
+input = 12.50
+cache_write = 15.625
+cache_write_long = 31.25
+cache_read = 1.25
+output = 75.00
+
 [models."gpt-5.6-luna"]
 input = 0.20
 cache_write = 0.25
@@ -429,3 +470,343 @@ output = 8.00
 input = 0.40
 cache_read = 0.10
 output = 1.60
+
+[models."gpt-4o"]
+input = 2.50
+cache_read = 1.25
+output = 10.00
+
+[models."gpt-4o-mini"]
+input = 0.15
+cache_read = 0.075
+output = 0.60
+
+[models."o4-mini"]
+input = 1.10
+cache_read = 0.275
+output = 4.40
+
+[models."o3-pro"]
+input = 20.00
+output = 80.00
+
+[models."o3-mini"]
+input = 1.10
+cache_read = 0.55
+output = 4.40
+
+[models."o3"]
+input = 2.00
+cache_read = 0.50
+output = 8.00
+
+# Google Gemini: ai.google.dev/gemini-api/docs/pricing, Paid tier, checked 2026-12-04.
+# Text/image/video rates; Gemini does not charge a per-token fee for implicit cache writes.
+# Context windows are from ai.google.dev/gemini-api/docs/models.
+
+# Gemini 4 Carbon and Argon billed $2/$10 (cached $0.10) through 2026-11-30 and $4/$20 from 2026-12-01.
+[[models."gemini-4-carbon"]]
+since = 2026-12-01
+input = 4.00
+cache_read = 0.20
+output = 20.00
+context_window = 1_048_576
+
+[[models."gemini-4-carbon"]]
+until = 2026-12-01
+input = 2.00
+cache_read = 0.10
+output = 10.00
+context_window = 1_048_576
+
+[models."gemini-4-neon"]
+input = 3.00
+cache_read = 0.15
+output = 15.00
+context_window = 1_048_576
+
+[models."gemini-4-hydrogen"]
+input = 1.50
+cache_read = 0.075
+output = 7.50
+context_window = 1_048_576
+
+[[models."gemini-4-argon"]]
+since = 2026-12-01
+input = 4.00
+cache_read = 0.20
+output = 20.00
+context_window = 1_048_576
+
+[[models."gemini-4-argon"]]
+until = 2026-12-01
+input = 2.00
+cache_read = 0.10
+output = 10.00
+context_window = 1_048_576
+
+# Gemini 3.8 and 3.6 Flash bill $0.75/$3.75 through 2026-12-31 and $1.50/$7.50 from 2027-01-01;
+# deprecated 3.7 Flash routes to 3.8 Flash and 3.5 Flash routes to 3.6 Flash.
+[[models."gemini-3.8-flash"]]
+since = 2027-01-01
+input = 1.50
+cache_read = 0.15
+output = 7.50
+context_window = 1_048_576
+
+[[models."gemini-3.8-flash"]]
+until = 2027-01-01
+input = 0.75
+cache_read = 0.075
+output = 3.75
+context_window = 1_048_576
+
+[[models."gemini-3.7-flash"]]
+since = 2027-01-01
+input = 1.50
+cache_read = 0.15
+output = 7.50
+context_window = 1_048_576
+
+[[models."gemini-3.7-flash"]]
+until = 2027-01-01
+input = 0.75
+cache_read = 0.075
+output = 3.75
+context_window = 1_048_576
+
+[[models."gemini-3.6-flash"]]
+since = 2027-01-01
+input = 1.50
+cache_read = 0.15
+output = 7.50
+context_window = 1_048_576
+
+[[models."gemini-3.6-flash"]]
+until = 2027-01-01
+input = 0.75
+cache_read = 0.075
+output = 3.75
+context_window = 1_048_576
+
+[models."gemini-3.5-flash-lite"]
+input = 0.30
+cache_read = 0.03
+output = 2.50
+context_window = 1_048_576
+
+[[models."gemini-3.5-flash"]]
+since = 2027-01-01
+input = 1.50
+cache_read = 0.15
+output = 7.50
+context_window = 1_048_576
+
+[[models."gemini-3.5-flash"]]
+until = 2027-01-01
+input = 0.75
+cache_read = 0.075
+output = 3.75
+context_window = 1_048_576
+
+[models."gemini-3.1-pro-preview"]
+input = 2.00
+cache_read = 0.20
+output = 12.00
+long_context = { above = 200_000, input = 4.00, cache_read = 0.40, output = 18.00 }
+context_window = 1_048_576
+
+[models."gemini-3.1-flash-lite"]
+input = 0.25
+cache_read = 0.025
+output = 1.50
+context_window = 1_048_576
+
+[models."gemini-3-flash-preview"]
+input = 0.50
+cache_read = 0.05
+output = 3.00
+context_window = 1_048_576
+
+# Gemini 2.5 Pro routed to Gemini 3.8 Flash starting 2026-12-01.
+[[models."gemini-2.5-pro"]]
+since = 2027-01-01
+input = 1.50
+cache_read = 0.15
+output = 7.50
+context_window = 1_048_576
+
+[[models."gemini-2.5-pro"]]
+since = 2026-12-01
+until = 2027-01-01
+input = 0.75
+cache_read = 0.075
+output = 3.75
+context_window = 1_048_576
+
+[[models."gemini-2.5-pro"]]
+until = 2026-12-01
+input = 1.25
+cache_read = 0.125
+output = 10.00
+long_context = { above = 200_000, input = 2.50, cache_read = 0.25, output = 15.00 }
+context_window = 1_048_576
+
+[models."gemini-2.5-flash-lite"]
+input = 0.10
+cache_read = 0.01
+output = 0.40
+context_window = 1_048_576
+
+[models."gemini-2.5-flash"]
+input = 0.30
+cache_read = 0.03
+output = 2.50
+context_window = 1_048_576
+
+# xAI: docs.x.ai/developers/pricing, checked 2026-12-04.
+# Long context applies at 200K prompt tokens and above (2x all rates).
+
+[models."grok-4.7"]
+input = 2.00
+cache_read = 0.50
+output = 6.00
+long_context = { above = 200_000, input = 4.00, cache_read = 1.00, output = 12.00 }
+context_window = 500_000
+
+[models."grok-4.6"]
+input = 2.00
+cache_read = 0.50
+output = 6.00
+long_context = { above = 200_000, input = 4.00, cache_read = 1.00, output = 12.00 }
+context_window = 500_000
+
+[models."grok-4.5"]
+input = 2.00
+cache_read = 0.30
+output = 6.00
+long_context = { above = 200_000, input = 4.00, cache_read = 0.60, output = 12.00 }
+context_window = 500_000
+
+[models."grok-4.3"]
+input = 1.25
+cache_read = 0.20
+output = 2.50
+long_context = { above = 200_000, input = 2.50, cache_read = 0.40, output = 5.00 }
+context_window = 1_000_000
+
+[models."grok-4.20-0309-reasoning"]
+input = 1.25
+cache_read = 0.20
+output = 2.50
+long_context = { above = 200_000, input = 2.50, cache_read = 0.40, output = 5.00 }
+context_window = 1_000_000
+
+[models."grok-4.20-0309-non-reasoning"]
+input = 1.25
+cache_read = 0.20
+output = 2.50
+long_context = { above = 200_000, input = 2.50, cache_read = 0.40, output = 5.00 }
+context_window = 1_000_000
+
+[models."grok-4.20-multi-agent-0309"]
+input = 1.25
+cache_read = 0.20
+output = 2.50
+long_context = { above = 200_000, input = 2.50, cache_read = 0.40, output = 5.00 }
+context_window = 1_000_000
+
+# DeepSeek: api-docs.deepseek.com/quick_start/pricing, off-peak rates, checked 2026-12-04.
+# Weekday peak hours (01:00-04:00 and 06:00-10:00 UTC, excluding Chinese public holidays) bill 2x.
+
+[models."deepseek-flash"]
+input = 0.15
+cache_read = 0.003
+output = 0.60
+context_window = 1_000_000
+
+[models."deepseek-v4.1-flash"]
+input = 0.15
+cache_read = 0.003
+output = 0.60
+context_window = 1_000_000
+
+[models."deepseek-v4-flash"]
+input = 0.15
+cache_read = 0.003
+output = 0.60
+context_window = 1_000_000
+
+[models."deepseek-v4-pro"]
+input = 0.66
+cache_read = 0.022
+output = 1.98
+context_window = 1_000_000
+
+# Alibaba Cloud Model Studio (Qwen): alibabacloud.com/help/en/model-studio/model-pricing,
+# International deployment scope, checked 2026-12-04.
+
+[models."qwen4-max"]
+input = 1.50
+output = 4.50
+context_window = 1_000_000
+
+[models."qwen3.8-max"]
+input = 2.00
+cache_write = 2.50
+cache_read = 0.25
+output = 6.00
+context_window = 1_000_000
+
+[models."qwen3.8-flash"]
+input = 0.15
+cache_write = 0.20
+cache_read = 0.016
+output = 0.47
+context_window = 1_000_000
+
+[models."qwen3.7-max"]
+input = 2.50
+output = 7.50
+context_window = 1_000_000
+
+[models."qwen3.7-plus"]
+input = 0.40
+cache_write = 0.50
+cache_read = 0.08
+output = 1.60
+long_context = { above = 256_000, input = 1.20, cache_write = 1.50, cache_read = 0.24, output = 4.80 }
+context_window = 1_000_000
+
+[models."qwen3.6-plus"]
+input = 0.50
+output = 3.00
+long_context = { above = 256_000, input = 2.00, output = 6.00 }
+context_window = 1_000_000
+
+[models."qwen3.6-flash"]
+input = 0.25
+output = 1.50
+long_context = { above = 256_000, input = 1.00, output = 4.00 }
+context_window = 1_000_000
+
+[models."qwen3.6-27b"]
+input = 0.60
+output = 3.60
+context_window = 262_144
+
+[models."qwen3.6-35b-a3b"]
+input = 0.375
+output = 2.25
+context_window = 262_144
+
+[models."qwen3.5-plus"]
+input = 0.40
+output = 2.40
+long_context = { above = 256_000, input = 0.50, output = 3.00 }
+context_window = 1_000_000
+
+[models."qwen3.5-flash"]
+input = 0.10
+output = 0.40
+context_window = 1_000_000

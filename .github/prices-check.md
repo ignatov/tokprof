@@ -34,7 +34,8 @@ and how periods work.
 5. Scope. Every Claude model in Anthropic's table belongs in the file. From OpenAI, only the
    models Codex runs: the GPT-5 family and later (`gpt-5*`, `gpt-6*` and newer), in the
    Standard tier tables. Leave out older families (`gpt-4o`, `o3` and the like), specialized
-   models, and `-latest` aliases. Entries already in the file stay.
+   models, and `-latest` aliases. Entries already in the file stay, and sections for other
+   providers (such as Google Gemini, xAI, DeepSeek and Alibaba Cloud) stay untouched.
 6. Mind the prefix. An id also prices every id that adds a date, a variant or a tag to it, so
    `o3` would price `o3-mini`. Before adding an id, check that no model with a different price
    on the page starts with it. If one does, it needs an entry of its own too; if it has no

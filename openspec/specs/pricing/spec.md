@@ -24,7 +24,7 @@ In a price entry `input` and `output` MUST be given. A missing `cache_read` SHAL
 - **THEN** writes with the long lifetime are priced at $2.50
 
 ### Requirement: Built-in prices
-The binary SHALL contain the repository's `prices.toml` as its built-in prices. They SHALL cover the Anthropic models and the OpenAI models that Codex uses and that have a public price, with the source and the date each was checked written next to them.
+The binary SHALL contain the repository's `prices.toml` as its built-in prices. They SHALL cover the models of Anthropic, OpenAI, Google Gemini, xAI, DeepSeek and Alibaba Cloud (Qwen) that have a public price, with the source and the date each was checked written next to them.
 
 #### Scenario: No configuration at all
 - **WHEN** neither a user price file nor `--prices` exists
@@ -58,11 +58,15 @@ A price file with a parse error, an unknown field, a negative or non-finite rate
 - **THEN** the command fails with `prices must be non-negative numbers`
 
 ### Requirement: Model ids match by prefix
-A price entry SHALL price every model id that starts with the entry's id, ignoring case, when the rest is empty, or starts with `-`, `@`, `[`, `:` or `/` and the alphanumeric run right after that character is not a version number of 1–5 digits. When several entries match, the longest id SHALL win.
+A price entry SHALL price every model id that starts with the entry's id, ignoring case, when the rest is empty, or starts with `-`, `@`, `[`, `:` or `/` and either begins with an ISO date `YYYY-MM-DD` or the alphanumeric run right after that character is not a version number of 1–5 digits. When several entries match, the longest id SHALL win. When a model id contains `/` and no entry matches the full id, the part after the last `/` SHALL be matched the same way.
 
 #### Scenario: A dated model id
-- **WHEN** a request uses `claude-sonnet-4-5-20250929`
-- **THEN** it is priced by the `claude-sonnet-4-5` entry
+- **WHEN** a request uses `claude-sonnet-4-5-20250929` or `gpt-4.1-mini-2025-04-14`
+- **THEN** it is priced by the `claude-sonnet-4-5` or `gpt-4.1-mini` entry respectively
+
+#### Scenario: A vendor-qualified model id
+- **WHEN** a request uses `google/gemini-4-neon` or `Qwen/Qwen3.6-27B-FP8` and no entry names the full vendor-prefixed id
+- **THEN** it is priced by `gemini-4-neon` or `qwen3.6-27b` respectively
 
 #### Scenario: A context-size tag
 - **WHEN** a request uses `claude-opus-4-6[1m]`

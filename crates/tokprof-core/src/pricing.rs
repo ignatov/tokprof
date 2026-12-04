@@ -199,7 +199,11 @@ impl Pricing {
 
     pub fn entry(&self, model: &str) -> Option<&PriceEntry> {
         let model = model.to_ascii_lowercase();
-        self.entries.iter().find(|e| prefix_matches(&model, &e.model))
+        if let Some(found) = self.entries.iter().find(|e| prefix_matches(&model, &e.model)) {
+            return Some(found);
+        }
+        let (_, tail) = model.rsplit_once('/').filter(|(_, t)| !t.is_empty())?;
+        self.entries.iter().find(|e| prefix_matches(tail, &e.model))
     }
 
     /// The context window of a model, from the price period in effect at `at_ms`.
@@ -242,19 +246,47 @@ fn period(r: &Rates) -> Result<Period> {
 }
 
 /// `prefix` prices `model` when the rest of the id is a date, a variant or a tag
-/// ("-20250929", "-codex-max", "[1m]"), not another version ("-7", ".7-sol").
+/// ("-20250929", "-2025-04-14", "-codex-max", "[1m]"), not another version ("-7", ".7-sol").
 fn prefix_matches(model: &str, prefix: &str) -> bool {
     let Some(rest) = model.strip_prefix(prefix) else { return false };
     let mut chars = rest.chars();
     match chars.next() {
         None => true,
         Some('-' | '@' | '[' | ':' | '/') => {
-            let segment: String = chars.take_while(char::is_ascii_alphanumeric).collect();
-            let version = !segment.is_empty() && segment.len() < 6 && segment.chars().all(|c| c.is_ascii_digit());
+            let tail = chars.as_str();
+            if is_iso_date_prefix(tail) {
+                return true;
+            }
+            let mut len = 0usize;
+            let mut all_digits = true;
+            for b in tail.bytes().take_while(u8::is_ascii_alphanumeric) {
+                len += 1;
+                all_digits &= b.is_ascii_digit();
+            }
+            let version = len > 0 && len < 6 && all_digits;
             !version
         }
         Some(_) => false,
     }
+}
+
+/// True when `s` starts with an ISO calendar date `YYYY-MM-DD` (not followed by an ASCII
+/// alphanumeric character), so snapshot suffixes like `-2025-04-14` are treated as dates rather
+/// than a 4-digit version number.
+fn is_iso_date_prefix(s: &str) -> bool {
+    let b = s.as_bytes();
+    if b.len() < 10 || b[4] != b'-' || b[7] != b'-' {
+        return false;
+    }
+    if b.get(10).is_some_and(u8::is_ascii_alphanumeric) {
+        return false;
+    }
+    if !(b[0..4].iter().all(u8::is_ascii_digit) && b[5..7].iter().all(u8::is_ascii_digit) && b[8..10].iter().all(u8::is_ascii_digit)) {
+        return false;
+    }
+    let month = (b[5] - b'0') * 10 + (b[6] - b'0');
+    let day = (b[8] - b'0') * 10 + (b[9] - b'0');
+    (1..=12).contains(&month) && (1..=31).contains(&day)
 }
 
 #[cfg(test)]
@@ -281,6 +313,43 @@ mod tests {
         assert_eq!((fable.input, fable.write_short, fable.write_long, fable.read, fable.output), (8.0, 10.0, 16.0, 0.20, 40.0));
         assert_eq!(p.get("claude-mythos-5-2", 0, now).unwrap().read, 0.20);
         assert_eq!(p.get("gpt-5.3-codex", 0, now).unwrap().output, 14.0);
+        assert_eq!(p.get("gpt-6-cyber", 0, now).unwrap().input, 20.0);
+        assert_eq!(p.get("gpt-4o", 0, now).unwrap().read, 1.25);
+        assert_eq!(p.get("gpt-4o-mini", 0, now).unwrap().input, 0.15);
+        assert_eq!(p.get("o3", 0, now).unwrap().read, 0.50);
+        assert_eq!(p.get("o3-pro", 0, now).unwrap().read, 20.0);
+        assert_eq!(p.get("o3-mini", 0, now).unwrap().read, 0.55);
+        assert_eq!(p.get("o4-mini", 0, now).unwrap().read, 0.275);
+        assert_eq!(p.get("gemini-4-neon", 0, now).unwrap().read, 0.15);
+        assert_eq!(p.context_window("gemini-4-neon", now), Some(1_048_576));
+        assert_eq!(p.get("gemini-4-carbon", 0, at("2026-11-20")).unwrap().input, 2.0);
+        assert_eq!(p.get("gemini-4-carbon", 0, at("2026-12-04")).unwrap().input, 4.0);
+        assert_eq!(p.get("gemini-3.8-flash", 0, at("2026-12-04")).unwrap().input, 0.75);
+        assert_eq!(p.get("gemini-3.8-flash", 0, at("2027-01-01")).unwrap().input, 1.50);
+        assert_eq!(p.get("gemini-3.1-pro-preview", 250_000, now).unwrap().output, 18.0);
+        assert_eq!(p.get("grok-4.7", 0, now).unwrap().read, 0.50);
+        assert_eq!(p.get("grok-4.7", 250_000, now).unwrap().output, 12.0);
+        assert_eq!(p.get("deepseek-flash", 0, now).unwrap().read, 0.003);
+        assert_eq!(p.get("qwen4-max", 0, now).unwrap().output, 4.50);
+        assert_eq!(p.get("qwen3.7-plus", 300_000, now).unwrap().output, 4.80);
+    }
+
+    #[test]
+    fn hyphenated_dates_and_provider_prefixes_match() {
+        let mut p = Pricing::defaults();
+        let now = crate::TEST_NOW_MS;
+        assert_eq!(p.get("gpt-4.1-2025-04-14", 0, now).unwrap().input, 2.0);
+        assert_eq!(p.get("gpt-4.1-mini-2025-04-14", 0, now).unwrap().input, 0.40);
+        assert_eq!(p.get("gpt-4o-2024-08-06", 0, now).unwrap().input, 2.50);
+        assert_eq!(p.get("qwen3.7-max-2026-06-08", 0, now).unwrap().input, 2.50);
+        assert_eq!(p.get("google/gemini-4-neon", 0, now).unwrap().input, 3.0);
+        assert_eq!(p.get("Qwen/Qwen3.6-27B-FP8", 0, now).unwrap().input, 0.60);
+        assert_eq!(p.get("anthropic/claude-opus-5-5", 0, now).unwrap().input, 4.0);
+        assert!(p.get("ggml-org/Inkling-2-Mini-GGUF:Q8_0", 0, now).is_none());
+        // A vendor-qualified entry wins over the bare model id.
+        p.add_layer("user config", None, "[models.\"Qwen/Qwen3.6-27B-FP8\"]\ninput = 0.15\ncache_read = 0.015\noutput = 0.90\n").unwrap();
+        assert_eq!(p.get("Qwen/Qwen3.6-27B-FP8", 0, now).unwrap().input, 0.15);
+        assert_eq!(p.get("qwen3.6-27b", 0, now).unwrap().input, 0.60);
     }
 
     #[test]
