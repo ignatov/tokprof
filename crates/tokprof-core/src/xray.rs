@@ -125,6 +125,38 @@ struct Totals {
     calls: crate::calllog::Collector,
 }
 
+impl Totals {
+    /// Adds the totals of the session's next log, which was analyzed on its own with `file` set
+    /// to its place among the logs: what one sink fed both logs in turn would hold. The request
+    /// timeline and the call log are the main log's, so a later log adds nothing to them.
+    fn add_log(&mut self, o: Totals) {
+        for (sum, values) in self.components.iter_mut().zip(o.components) {
+            sum.add(values);
+        }
+        self.priced |= o.priced;
+        for (key, values) in o.content {
+            self.content.entry(key).or_default().add(values);
+        }
+        for (chain, values) in o.chains {
+            self.chains.entry(chain).or_default().add(values);
+        }
+        self.misses.extend(o.misses);
+        for (model, n) in o.models {
+            *self.models.entry(model).or_default() += n;
+        }
+        for (client, n) in o.clients {
+            *self.clients.entry(client).or_default() += n;
+        }
+        self.requests += o.requests;
+        self.work.merge(o.work);
+        self.rows.extend(o.rows);
+        self.file = o.file;
+        self.tools.merge(o.tools);
+        self.setup.merge(o.setup);
+        self.profile.merge(o.profile);
+    }
+}
+
 /// The setup block of a session: what it cost, what the main conversation and the subagents
 /// start with, and what the latest compaction left.
 fn setup_of(main: &Session, sessions: &[Session], totals: &Totals, spend_usd: f64) -> Option<SetupView> {
@@ -367,12 +399,24 @@ pub struct LargeBlock {
 pub fn xray(catalog: &Catalog, file: &SessionRef, pricing: &Pricing, now_ms: i64) -> Result<XRay> {
     let mut files = vec![file.clone()];
     files.extend(catalog.subagents(file));
-    let sessions: Vec<Session> = files.par_iter().map(|f| catalog.parse(f)).collect::<Result<_>>()?;
-    let mut totals = Totals::default();
-    totals.profile.stack = Some(dims(DEFAULT_STACK));
-    for s in &sessions {
-        analysis::analyze(s, pricing, &Filter::default(), &mut totals);
-    }
+    // Each log is read and analyzed on its own, in parallel: a session of hundreds of logs
+    // spends most of its X-ray in the analysis. The totals of the subagents' logs are then added
+    // to the main log's, in the order of the logs.
+    let read: Vec<(Session, Totals)> = files
+        .par_iter()
+        .enumerate()
+        .map(|(k, f)| {
+            let s = catalog.parse(f)?;
+            let mut totals = Totals { file: k, ..Totals::default() };
+            totals.profile.stack = Some(dims(DEFAULT_STACK));
+            analysis::analyze(&s, pricing, &Filter::default(), &mut totals);
+            Ok((s, totals))
+        })
+        .collect::<Result<_>>()?;
+    let (sessions, parts): (Vec<Session>, Vec<Totals>) = read.into_iter().unzip();
+    let mut parts = parts.into_iter();
+    let mut totals = parts.next().expect("the main log's totals");
+    parts.for_each(|part| totals.add_log(part));
     let main = &sessions[0];
     let live = analysis::live_context(main);
     let ts: Vec<i64> = sessions.iter().flat_map(|s| s.chains.iter().flat_map(|c| c.requests.iter().map(|r| r.ts_ms))).filter(|&t| t > 0).collect();
@@ -1347,6 +1391,58 @@ mod tests {
         x.1.finish();
         assert_eq!(x.1.agents[&crate::testing::claude()].returns.len() as u64, g.cold_returns);
         assert!((g.cost - x.0.components.iter().map(|v| v.usd).sum::<f64>()).abs() < 1e-9);
+    }
+
+    #[test]
+    fn logs_analyzed_on_their_own_add_up_to_the_logs_analyzed_in_turn() {
+        let pricing = Pricing::defaults();
+        let log = |id: &str, kind: ChainKind, name: &str, requests: Vec<Request>| {
+            let mut s = Session::new(crate::testing::claude(), id.into());
+            s.chains.push(Chain { name: name.into(), kind, requests });
+            s
+        };
+        let prompt = |min, read, write| glanced_request(min, "claude-opus-5-5", read, write, Trigger::Prompt);
+        let logs = [
+            log("s", ChainKind::Main, "main", vec![prompt(0, 0, 100_000), glanced_request(121, "claude-fable-5-2", 0, 101_000, Trigger::Lookup)]),
+            log("agent-1", ChainKind::Subagent, "subagent", vec![prompt(3, 0, 20_000), prompt(125, 0, 20_000)]),
+            log("agent-2", ChainKind::Subagent, "subagent", vec![prompt(4, 0, 30_000)]),
+        ];
+        let stack = || Totals { profile: Profile { stack: Some(dims(DEFAULT_STACK)), ..Profile::default() }, ..Totals::default() };
+        let mut turn = stack();
+        for s in &logs {
+            analysis::analyze(s, &pricing, &Filter::default(), &mut turn);
+        }
+        let mut parts = logs.iter().enumerate().map(|(k, s)| {
+            let mut part = Totals { file: k, ..stack() };
+            analysis::analyze(s, &pricing, &Filter::default(), &mut part);
+            part
+        });
+        let mut own = parts.next().unwrap();
+        parts.for_each(|part| own.add_log(part));
+
+        // What holds no sum of dollars is the same; a sum is the same but for its last bits.
+        let exact = |t: &Totals| {
+            let stacks: Vec<String> = t.profile.stacks.keys().map(|k| format!("{k:?}")).collect();
+            let mut content: Vec<String> = t.content.keys().map(|k| format!("{k:?}")).collect();
+            content.sort();
+            let chains: Vec<&String> = t.chains.keys().collect();
+            let rows = format!("{:?}", t.rows);
+            let misses = format!("{:?}", t.misses);
+            let record = format!("{:?}", (t.timeline.next_index(), t.tools.rows.len(), t.tools.opened, &t.tools.servers));
+            format!("{:?}", (t.requests, t.file, t.priced, &t.models, &t.clients, stacks, content, chains, rows, misses, record))
+        };
+        assert_eq!(exact(&own), exact(&turn));
+        assert_eq!((own.requests, own.file, own.rows[2].file, own.rows[4].file), (5, 3, 2, 3));
+        let sums = |t: &Totals| {
+            let mut sums: Vec<f64> =
+                t.components.iter().chain(t.chains.values()).chain([&t.tools.spend]).flat_map(|v| [v.tokens, v.usd, v.avoidable]).collect();
+            sums.extend(t.work.activities().iter().map(|(_, s)| s.spend.usd));
+            sums.extend(t.profile.stacks.iter().map(|(_, v)| v.usd));
+            sums
+        };
+        let (a, b) = (sums(&own), sums(&turn));
+        assert!(a.len() == b.len() && a.iter().sum::<f64>() > 0.0);
+        assert!(a.iter().zip(&b).all(|(a, b)| (a - b).abs() <= 1e-9 * a.abs()), "{a:?} and {b:?}");
     }
 
     #[test]
