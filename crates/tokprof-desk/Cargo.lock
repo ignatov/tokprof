@@ -3362,7 +3362,7 @@ dependencies = [
 
 [[package]]
 name = "tokprof-browse"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "anyhow",
  "chrono",
@@ -3374,7 +3374,7 @@ dependencies = [
 
 [[package]]
 name = "tokprof-core"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "anyhow",
  "chrono",
@@ -3391,7 +3391,7 @@ dependencies = [
 
 [[package]]
 name = "tokprof-desk"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "anyhow",
  "clap",
@@ -3411,7 +3411,7 @@ dependencies = [
 
 [[package]]
 name = "tokprof-logio"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "anyhow",
  "bumpalo",
@@ -3426,7 +3426,7 @@ dependencies = [
 
 [[package]]
 name = "tokprof-source-claude-code"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "anyhow",
  "foldhash 0.2.0",
@@ -3439,7 +3439,7 @@ dependencies = [
 
 [[package]]
 name = "tokprof-source-codex"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "anyhow",
  "foldhash 0.2.0",
@@ -3450,7 +3450,7 @@ dependencies = [
 
 [[package]]
 name = "tokprof-source-copilot"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "anyhow",
  "serde_json",
@@ -3460,7 +3460,7 @@ dependencies = [
 
 [[package]]
 name = "tokprof-source-copilot-cloud"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "anyhow",
  "serde_json",
@@ -3470,7 +3470,7 @@ dependencies = [
 
 [[package]]
 name = "tokprof-source-junie"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "anyhow",
  "foldhash 0.2.0",
@@ -3480,7 +3480,7 @@ dependencies = [
 
 [[package]]
 name = "tokprof-source-opencode"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "anyhow",
  "rusqlite",
@@ -3491,7 +3491,7 @@ dependencies = [
 
 [[package]]
 name = "tokprof-source-pi"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "anyhow",
  "serde_json",
@@ -3501,7 +3501,7 @@ dependencies = [
 
 [[package]]
 name = "tokprof-sources"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "tokprof-core",
  "tokprof-source-claude-code",
