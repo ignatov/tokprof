@@ -22,11 +22,11 @@ use crate::source::{Decoder, Locator, LogSource, ReadOn, SessionRef};
 
 /// Logs last written longer ago than this are read whole and not kept: they hardly change, and
 /// they are read for reports over long periods, which would keep every log.
-const RECENT: Duration = Duration::from_secs(3 * 24 * 3600);
+pub(crate) const RECENT: Duration = Duration::from_secs(3 * 24 * 3600);
 /// A kept log that nothing read for this long is dropped.
-const UNUSED: Duration = Duration::from_secs(30 * 60);
+pub(crate) const UNUSED: Duration = Duration::from_secs(30 * 60);
 /// A kept log is read whole again after this long, changed or not.
-const WHOLE_AFTER: Duration = Duration::from_secs(10 * 60);
+pub(crate) const WHOLE_AFTER: Duration = Duration::from_secs(10 * 60);
 /// The most bytes of logs kept at once; a kept decoder takes about a quarter of its log's size,
 /// and much less of a huge one's (3 % of a 2.1 GB log). A log counts at most a quarter of the
 /// budget, so that one huge log is kept beside the others and never pushes them out.

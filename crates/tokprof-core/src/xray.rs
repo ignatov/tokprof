@@ -4,6 +4,8 @@
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
 use std::path::Path;
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use anyhow::{Result, bail};
 use rayon::prelude::*;
@@ -23,7 +25,7 @@ use crate::query::Query;
 pub use crate::query::id_starts_with;
 use crate::report::{DEFAULT_STACK, Profile, Spend, Work, dims};
 use crate::setup::{self, MeanStart, SetupSpend, SetupView, Start};
-use crate::source::{AgentId, SessionRef};
+use crate::source::{AgentId, Locator, SessionRef};
 use crate::tools::{BlockEntry, ToolShare, ToolTable};
 use crate::trigger::Trigger;
 
@@ -773,49 +775,206 @@ impl Glance {
 
 /// What a session costs and what its next request would cost now, with its counts. `temp` lists
 /// the temporary folders, whose sessions never wait for the user and never run.
-pub fn glance(catalog: &Catalog, row: &SessionRow, pricing: &Pricing, now_ms: i64, temp: &[String]) -> Glance {
-    // A log that cannot be read is left out; each is dropped once analyzed, but the main one.
-    let logs = row.files().enumerate().filter_map(|(k, file)| catalog.parse(file).ok().map(|s| (k == 0, s)));
-    let mut g = glance_of_logs(logs, pricing, now_ms, temp);
+///
+/// The logs are read and analyzed in parallel, each on its own. With `kept`, the part of a log
+/// that did not change since it was kept is taken from there, and the log is not read.
+pub fn glance(catalog: &Catalog, row: &SessionRow, pricing: &Pricing, now_ms: i64, temp: &[String], kept: Option<&GlanceParts>) -> Glance {
+    // Only a session whose main log was written lately is costed again and again.
+    let kept = kept.filter(|_| now_ms.saturating_sub(row.file.modified_ms()) < crate::kept::RECENT.as_millis() as i64);
+    let now = Instant::now();
+    let files: Vec<&SessionRef> = row.files().collect();
+    // A log that cannot be read is left out; each is dropped once analyzed, but the main one,
+    // which is read also when its part is kept.
+    let read: Vec<Option<(Arc<LogPart>, Option<Session>)>> = files
+        .par_iter()
+        .enumerate()
+        .map(|(k, file)| {
+            let part = kept.and_then(|kept| kept.get(file, now));
+            if k > 0
+                && let Some(part) = part
+            {
+                return Some((part, None));
+            }
+            let s = catalog.parse(file).ok()?;
+            let part = part.unwrap_or_else(|| {
+                let part = Arc::new(LogPart::of(&s, pricing));
+                if let Some(kept) = kept {
+                    kept.put(file, part.clone(), now);
+                }
+                part
+            });
+            Some((part, (k == 0).then_some(s)))
+        })
+        .collect();
+    if let Some(kept) = kept {
+        kept.trim(now);
+    }
+    let mut main = None;
+    let mut parts = Vec::with_capacity(read.len());
+    for (part, s) in read.into_iter().flatten() {
+        parts.push(part);
+        main = main.or(s);
+    }
+    let mut g = glance_of(main, &parts, pricing, now_ms, temp);
     if g.started_ms.is_none() {
         g.started_ms = catalog.first_active(&row.file);
     }
     g
 }
 
-/// The glance of a session from its logs, each with whether it is the main one, in one pass:
-/// the totals and the cold returns of all of them, the rest from the main log.
+/// What one log adds to the glance of its session.
+#[derive(Default)]
+struct LogPart {
+    /// The dollars of its shares of spend, per component in `Component::ALL` order, in the order
+    /// the analysis gave them; shares of $0 are left out. Added in this order, log after log,
+    /// they are the additions that one pass over the logs makes, as the X-ray's: the cost is
+    /// that sum, and not a sum of the logs' sums, which would round in another way.
+    usd: [Vec<f64>; 5],
+    /// The premiums of its unexpected misses, in the order they were found.
+    premiums: Vec<f64>,
+    requests: u64,
+    /// Its first and its last request with a time.
+    span: Option<(i64, i64)>,
+    /// Its models with their request counts.
+    models: BTreeMap<String, u64>,
+    cold_returns: u64,
+}
+
+impl LogPart {
+    fn of(s: &Session, pricing: &Pricing) -> LogPart {
+        let mut sink = (LogPart::default(), crate::pauses::Pauses::new(Filter::default()));
+        analysis::analyze(s, pricing, &Filter::default(), &mut sink);
+        let (mut part, mut pauses) = sink;
+        pauses.finish();
+        part.cold_returns = pauses.agents.values().map(|a| a.returns.len() as u64).sum();
+        part.usd.iter_mut().for_each(Vec::shrink_to_fit);
+        part.premiums.shrink_to_fit();
+        part
+    }
+}
+
+impl Sink for LogPart {
+    fn session(&mut self, _: &Session) {}
+
+    fn request(&mut self, r: &RequestRecord) {
+        self.requests += 1;
+        match self.models.get_mut(r.model) {
+            Some(n) => *n += 1,
+            None => {
+                self.models.insert(r.model.to_string(), 1);
+            }
+        }
+        if r.ts_ms > 0 {
+            self.span = Some(self.span.map_or((r.ts_ms, r.ts_ms), |(first, last)| (first.min(r.ts_ms), last.max(r.ts_ms))));
+        }
+    }
+
+    fn miss(&mut self, m: MissEvent) {
+        if !m.cause.expected() {
+            self.premiums.extend(m.premium_usd);
+        }
+    }
+
+    fn fact(&mut self, f: &Fact) {
+        // Adding $0 changes no sum.
+        if let Some(usd) = f.usd.filter(|usd| *usd != 0.0) {
+            self.usd[Component::ALL.iter().position(|c| *c == f.component).unwrap_or(0)].push(usd);
+        }
+    }
+}
+
+/// The parts of the glances of logs, kept by a reader that costs the same sessions again and
+/// again, as the session browser does while they grow: a log that was not written since its part
+/// was kept is not read again. The parts hold dollars, so they serve one set of prices.
+///
+/// A part is kept by the size and the last write its session's row gives for the log. It is
+/// computed anew after as long as a kept log is read whole again (see `crate::kept`), since a
+/// decoder may read files beside the log, and dropped once nothing asked for it for as long as
+/// a kept log is dropped.
+#[derive(Default)]
+pub struct GlanceParts {
+    logs: Mutex<HashMap<Locator, KeptPart>>,
+}
+
+struct KeptPart {
+    source: &'static str,
+    size: u64,
+    modified_ns: i128,
+    part: Arc<LogPart>,
+    /// When the part was computed, and when it was last asked for.
+    read: Instant,
+    used: Instant,
+}
+
+impl GlanceParts {
+    fn logs(&self) -> std::sync::MutexGuard<'_, HashMap<Locator, KeptPart>> {
+        self.logs.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The part kept for the log as `file` describes it.
+    fn get(&self, file: &SessionRef, now: Instant) -> Option<Arc<LogPart>> {
+        let mut logs = self.logs();
+        let kept = logs.get_mut(&file.locator)?;
+        let same = kept.source == file.source && kept.size == file.size && kept.modified_ns == file.modified_ns;
+        (same && now.duration_since(kept.read) < crate::kept::WHOLE_AFTER).then(|| {
+            kept.used = now;
+            kept.part.clone()
+        })
+    }
+
+    fn put(&self, file: &SessionRef, part: Arc<LogPart>, now: Instant) {
+        let kept = KeptPart { source: file.source, size: file.size, modified_ns: file.modified_ns, part, read: now, used: now };
+        self.logs().insert(file.locator.clone(), kept);
+    }
+
+    /// Drops the parts nothing asked for lately.
+    fn trim(&self, now: Instant) {
+        self.logs().retain(|_, kept| now.duration_since(kept.used) < crate::kept::UNUSED);
+    }
+}
+
+/// The glance of a session from its logs, each with whether it is the main one.
+#[cfg(test)]
 fn glance_of_logs(logs: impl Iterator<Item = (bool, Session)>, pricing: &Pricing, now_ms: i64, temp: &[String]) -> Glance {
-    let mut sink = (Totals::default(), crate::pauses::Pauses::new(Filter::default()));
     let mut main = None;
+    let mut parts = Vec::new();
     for (is_main, s) in logs {
-        analysis::analyze(&s, pricing, &Filter::default(), &mut sink);
+        parts.push(Arc::new(LogPart::of(&s, pricing)));
         if is_main {
             main = Some(s);
         }
     }
-    let (totals, mut pauses) = sink;
-    pauses.finish();
-    let mut g = glance_of(main, &totals, pricing, now_ms, temp);
-    g.cold_returns = pauses.agents.values().map(|a| a.returns.len() as u64).sum();
-    g
+    glance_of(main, &parts, pricing, now_ms, temp)
 }
 
-/// The glance of a session from its main log and the totals of all its logs; its cold returns
-/// and, without a request, its start are the caller's.
-fn glance_of(main: Option<Session>, totals: &Totals, pricing: &Pricing, now_ms: i64, temp: &[String]) -> Glance {
+/// The glance of a session from its main log and the parts of all its logs, the main one's
+/// first; without a request, its start is the caller's.
+fn glance_of(main: Option<Session>, parts: &[Arc<LogPart>], pricing: &Pricing, now_ms: i64, temp: &[String]) -> Glance {
+    // The sums the X-ray's one pass makes: a sum per component, to which the logs add in order.
+    let mut components = [0.0f64; 5];
+    let mut models: BTreeMap<&str, u64> = BTreeMap::new();
+    for part in parts {
+        for (sum, usd) in components.iter_mut().zip(&part.usd) {
+            usd.iter().for_each(|usd| *sum += usd);
+        }
+        for (model, n) in &part.models {
+            *models.entry(model).or_default() += n;
+        }
+    }
+    let spans = || parts.iter().filter_map(|part| part.span);
     let mut g = Glance {
-        cost: totals.components.iter().map(|v| v.usd).sum(),
+        cost: components.iter().copied().sum(),
         cold_at_ms: i64::MAX,
-        requests: totals.requests,
-        started_ms: totals.rows.iter().map(|r| r.ts_ms).filter(|&t| t > 0).min(),
-        ended_ms: totals.rows.iter().map(|r| r.ts_ms).filter(|&t| t > 0).max(),
-        avoidable: totals.misses.iter().filter(|m| !m.cause.expected()).filter_map(|m| m.premium_usd).sum(),
+        requests: parts.iter().map(|part| part.requests).sum(),
+        started_ms: spans().map(|(first, _)| first).min(),
+        ended_ms: spans().map(|(_, last)| last).max(),
+        avoidable: parts.iter().flat_map(|part| part.premiums.iter().copied()).sum(),
         models: {
-            let mut models: Vec<(String, u64)> = totals.models.iter().map(|(m, n)| (m.clone(), *n)).collect();
+            let mut models: Vec<(String, u64)> = models.into_iter().map(|(m, n)| (m.to_string(), n)).collect();
             models.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
             models
         },
+        cold_returns: parts.iter().map(|part| part.cold_returns).sum(),
         ..Glance::default()
     };
     if let Some((s, live)) = main.as_ref().and_then(|s| analysis::live_context(s).map(|l| (s, l))) {
@@ -846,7 +1005,7 @@ fn glance_of(main: Option<Session>, totals: &Totals, pricing: &Pricing, now_ms: 
 
 /// The glances of these rows, in parallel.
 pub fn glances(catalog: &Catalog, rows: &[SessionRow], pricing: &Pricing, now_ms: i64) -> Vec<Glance> {
-    rows.par_iter().map(|r| glance(catalog, r, pricing, now_ms, &[])).collect()
+    rows.par_iter().map(|r| glance(catalog, r, pricing, now_ms, &[], None)).collect()
 }
 
 /// What `export` wrote, like `27,370 samples (1 = $0.001) to ~/x.jfr`, and the same without
@@ -1131,7 +1290,7 @@ mod tests {
         for r in &mut s.chains[0].requests {
             r.api = crate::api::ApiId::Unknown;
         }
-        let g = glance_of(Some(s), &Totals::default(), &Pricing::defaults(), crate::TEST_NOW_MS, &[]);
+        let g = glance_of(Some(s), &[], &Pricing::defaults(), crate::TEST_NOW_MS, &[]);
         assert_eq!((g.last_ms, g.cold_at_ms), (60 * MIN, i64::MAX));
         assert!(!g.warm_at(crate::TEST_NOW_MS), "a cache without a lifetime has nothing to count down");
     }
@@ -1188,6 +1347,36 @@ mod tests {
         x.1.finish();
         assert_eq!(x.1.agents[&crate::testing::claude()].returns.len() as u64, g.cold_returns);
         assert!((g.cost - x.0.components.iter().map(|v| v.usd).sum::<f64>()).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_part_is_kept_for_a_log_until_the_log_is_written_or_the_part_is_old() {
+        use crate::kept::{UNUSED, WHOLE_AFTER};
+        use std::time::Duration;
+        let kept = GlanceParts::default();
+        let written = |size: u64, at: i128| SessionRef { size, modified_ns: at, ..log(crate::testing::claude(), "/r/agent-1.jsonl") };
+        let part = Arc::new(LogPart { requests: 7, ..LogPart::default() });
+        let start = Instant::now();
+        assert!(kept.get(&written(10, 1), start).is_none());
+        kept.put(&written(10, 1), part.clone(), start);
+        let got = |file: &SessionRef, at: Instant| kept.get(file, at).map(|part| part.requests);
+        assert_eq!(got(&written(10, 1), start), Some(7));
+        // Another size, another last write, another log or another source's log has none.
+        assert_eq!(got(&written(11, 1), start), None);
+        assert_eq!(got(&written(10, 2), start), None);
+        assert_eq!(got(&log(crate::testing::claude(), "/r/agent-2.jsonl"), start), None);
+        assert_eq!(got(&SessionRef { source: "other", ..written(10, 1) }, start), None);
+        // It is computed anew once a kept log would be read whole again.
+        let old = start + WHOLE_AFTER;
+        assert_eq!(got(&written(10, 1), old - Duration::from_secs(1)), Some(7));
+        assert_eq!(got(&written(10, 1), old), None);
+        kept.put(&written(10, 1), part, old);
+        assert_eq!(got(&written(10, 1), old + Duration::from_secs(1)), Some(7));
+        // Trimming keeps what was asked for lately.
+        kept.trim(old + UNUSED);
+        assert_eq!(kept.logs().len(), 1, "asked for a second after it was kept");
+        kept.trim(old + UNUSED + Duration::from_secs(1));
+        assert!(kept.logs().is_empty());
     }
 
     #[test]

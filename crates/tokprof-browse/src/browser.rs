@@ -509,6 +509,9 @@ pub struct Browser<T> {
     waiting: bool,
     /// The temporary folders, whose sessions never wait.
     temp: Arc<Vec<String>>,
+    /// What each log added to its session's cost, so that a session that grows is costed again
+    /// from the logs that changed only.
+    costed: Arc<xray::GlanceParts>,
 }
 
 impl<T> Browser<T> {
@@ -684,6 +687,7 @@ impl<T> Browser<T> {
             hold_reports: false,
             waiting: false,
             temp: Arc::new(crate::day::temp_folders()),
+            costed: Arc::default(),
         };
         browser.refilter();
         browser
@@ -1052,6 +1056,7 @@ impl<T> Browser<T> {
         }
         glance_order(&mut due, crate::day::window(None, now_ms(), &rhythm::local_offset).0);
         let (catalog, pricing, notify, temp) = (self.catalog.clone(), self.pricing.clone(), self.notify.clone(), self.temp.clone());
+        let costed = self.costed.clone();
         std::thread::spawn(move || {
             let _ = crate::contain::run(|| {
                 // Each glance starts in the order of `due` as soon as a worker is free: a parallel
@@ -1059,12 +1064,12 @@ impl<T> Browser<T> {
                 // another, so today's would be costed among the last.
                 rayon::scope_fifo(|scope| {
                     for (i, version, row) in due {
-                        let (catalog, pricing, notify, temp) = (&catalog, &pricing, notify.clone(), &temp);
+                        let (catalog, pricing, notify, temp, costed) = (&catalog, &pricing, notify.clone(), &temp, &costed);
                         scope.spawn_fifo(move |_| {
                             let started = Instant::now();
                             // A glance that panicked counts as one whose logs could not be read,
                             // and the others of the batch go on.
-                            let g = crate::contain::run(|| xray::glance(catalog, &row, pricing, now_ms(), temp))
+                            let g = crate::contain::run(|| xray::glance(catalog, &row, pricing, now_ms(), temp, Some(costed)))
                                 .unwrap_or_else(|_| Glance { cold_at_ms: i64::MAX, ..Glance::default() });
                             notify.send(Note::Glance(i, version, g, started.elapsed()));
                         });
@@ -3101,6 +3106,48 @@ mod tests {
         let text = shown(&app).expect("the healthy X-ray arrived");
         assert!(!text.starts_with("error"), "{text}");
         assert!(app.xray().is_some());
+    }
+
+    #[test]
+    fn a_session_is_costed_again_from_the_logs_that_changed() {
+        use crate::contain::testing::{self, HEALTHY};
+        let (catalog, armed, _) = testing::catalog("costed-again");
+        armed.store(false, std::sync::atomic::Ordering::SeqCst);
+        let select = Query { agents: catalog.agents(), ..Query::default() };
+        let row = xray::rows(&catalog, &select, usize::MAX).into_iter().find(|r| r.session_id == HEALTHY).unwrap();
+        assert_eq!(row.subagents.len(), 1, "the fixture has a subagent");
+        let pricing = Pricing::defaults();
+        let kept = xray::GlanceParts::default();
+        let costed = |row: &SessionRow, kept: Option<&xray::GlanceParts>| xray::glance(&catalog, row, &pricing, now_ms(), &[], kept);
+        // What a glance tells, with its cost to the cent: the sums of two analyses of a log
+        // differ in their last bits.
+        let told = |g: &Glance| format!("{:?}", Glance { cost: (g.cost * 100.0).round(), ..g.clone() });
+        let whole = costed(&row, None);
+        assert!(whole.cost > 0.0 && whole.requests > 1);
+        assert_eq!(told(&costed(&row, Some(&kept))), told(&whole), "the first costing reads every log");
+        assert_eq!(told(&costed(&row, Some(&kept))), told(&whole), "and the next takes their parts");
+        // The subagent's log is gone, but its row says it was not written since: it is not read.
+        let sub = row.subagents[0].path().to_path_buf();
+        let text = std::fs::read(&sub).unwrap();
+        std::fs::remove_file(&sub).unwrap();
+        assert_eq!(told(&costed(&row, Some(&kept))), told(&whole));
+        let main_only = costed(&row, None);
+        assert!(main_only.requests < whole.requests && main_only.cost < whole.cost, "a costing that keeps nothing leaves the log out");
+        // Its row says it was written: it is read, and left out as a log that cannot be read.
+        let mut grown = row.clone();
+        grown.subagents[0].size += 1;
+        assert_eq!(told(&costed(&grown, Some(&kept))), told(&main_only));
+        // The log is back as its first row says: read again, since the part of the other row took
+        // its place.
+        std::fs::write(&sub, text).unwrap();
+        assert_eq!(told(&costed(&row, Some(&kept))), told(&whole));
+        // A session whose main log was last written long ago keeps nothing.
+        let mut old = row.clone();
+        old.file.modified_ns -= 4 * 24 * 3600 * 1_000_000_000;
+        let fresh = xray::GlanceParts::default();
+        assert_eq!(told(&costed(&old, Some(&fresh))), told(&whole));
+        std::fs::remove_file(&sub).unwrap();
+        assert_eq!(told(&costed(&old, Some(&fresh))), told(&main_only));
     }
 
     #[test]
