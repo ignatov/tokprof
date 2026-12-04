@@ -82,7 +82,7 @@ In time order, newest first, the table SHALL put the rows (see Rows of a day) un
 
 #### Scenario: A header is not the sum of its rows
 - **WHEN** the day store is being filled, and a session spent $90 on Monday and $28 today
-- **THEN** its one row sits under `Today` and reads `$118`, its whole-life cost, while the headers read `…`; once the store is filled, it has its two rows and each header is the sum of its rows
+- **THEN** its one row sits under `Today` and reads `$118`, its whole-life cost, while the headers read `…`, but for `Today`'s once today's logs are in the store; once the store is filled, it has its two rows and each header is the sum of its rows
 
 #### Scenario: The nights of every entry
 - **WHEN** a session's own actions would start Thursday at 07:40, and the actions of every session start it at 04:21
@@ -110,7 +110,7 @@ In time order, newest first, the table SHALL put the rows (see Rows of a day) un
 
 #### Scenario: The store being filled
 - **WHEN** the day store is being filled
-- **THEN** each header gives its count and reads `…` for the day's spend until the store is filled, and the rows go by the local date of their last activity five hours earlier, as desk-window's The selected session's day finds a day
+- **THEN** each header gives its count and reads `…` for the day's spend until the store is filled, except `Today`'s, which reads its spend once today's logs are in the store (desk-window, Day summary computation), and the rows go by the local date of their last activity five hours earlier, as desk-window's The selected session's day finds a day
 
 #### Scenario: Sorted by cost
 - **WHEN** the user sorts the table by `Cost`

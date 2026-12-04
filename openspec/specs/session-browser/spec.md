@@ -104,11 +104,15 @@ The next-request cell, in `tokprof ui` and `tokprof sessions --cost`, SHALL show
 - **THEN** `tokprof ui` fails with `no session logs found`
 
 ### Requirement: Background work
-`tokprof ui` SHALL stay responsive while it parses logs: it costs every listed session in the background, in parallel, and computes X-rays one at a time for the session selected last, keeping each finished X-ray to show again when its session is selected.
+`tokprof ui` SHALL stay responsive while it parses logs: it costs every listed session in the background, in parallel, each started in turn as a worker gets free: first the sessions active since 18:00 two days before today, the latest first, then the others, the largest logs first; and it computes X-rays one at a time for the session selected last, keeping each finished X-ray to show again when its session is selected.
 
 #### Scenario: Costs fill in
 - **WHEN** the ui starts
 - **THEN** cost cells read `…` and the list title counts `costing <n>…` until every cost is known
+
+#### Scenario: Today's costs first
+- **WHEN** the ui starts with 9 sessions active today among 1,597
+- **THEN** today's sessions are costed before the older ones, each as soon as its own logs are read
 
 #### Scenario: An X-ray being computed
 - **WHEN** the selected session's X-ray is not ready

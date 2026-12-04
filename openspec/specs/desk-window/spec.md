@@ -1717,11 +1717,15 @@ While the day summary has the keyboard, ↑ and ↓ (`k`, `j`) SHALL move a curs
 - **THEN** the session of the first cold return is selected and shown in the inspector
 
 ### Requirement: Day summary computation
-The day summary SHALL come from the day the lanes show and from the day store (activity-calendar). Day refreshes the store on a worker when a day is shown, and on the current day again when the logs change, once 4 times its last refresh and at least 20 seconds have passed. No frame waits for it. While the store is being filled, the Spend card and the top sessions read `reading the logs into the store… <n> of <m> logs`.
+The day summary SHALL come from the day the lanes show and from the day store (activity-calendar). Day refreshes the store on a worker when a day is shown, and on the current day again when the logs change, once 4 times its last refresh and at least 20 seconds have passed. No frame waits for it. While the store is being filled, the Spend card and the top sessions read `reading the logs into the store… <n> of <m> logs`; on today's day they show once the first logs are read.
 
 #### Scenario: No store yet
 - **WHEN** the window starts with no store on disk
-- **THEN** the lanes and the rhythm cards show as soon as the day is computed, and the Spend card and the top sessions show once the store is filled
+- **THEN** the lanes and the rhythm cards show as soon as the day is computed; on today's day the Spend card and the top sessions show once today's logs are in the store, before the older logs are read, with the numbers they keep once the store is filled; on another day they show once the store is filled
+
+#### Scenario: Recent logs first
+- **WHEN** the store is refreshed
+- **THEN** the refresh reads first the logs written since 18:00 two days before today, then the older ones
 
 #### Scenario: At rest
 - **WHEN** the summary has arrived and the logs do not change
