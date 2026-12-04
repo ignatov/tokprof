@@ -1059,20 +1059,23 @@ impl<T> Browser<T> {
         let costed = self.costed.clone();
         std::thread::spawn(move || {
             let _ = crate::contain::run(|| {
-                // Each glance starts in the order of `due` as soon as a worker is free: a parallel
-                // iterator would give the first sessions of the list to one worker, one after
-                // another, so today's would be costed among the last.
+                let costings: Vec<LogByLog> = due.iter().map(|(i, version, row)| LogByLog::new(*i, *version, &catalog, row, &pricing, &costed)).collect();
+                // Each log is a job of its own, and the jobs start in the order of `due` as soon
+                // as a worker is free: a parallel iterator would give the first sessions of the
+                // list to one worker, one after another, so today's would be costed among the
+                // last. A session that read its logs in parallel inside one job would wait for
+                // the worker that started it, which takes other whole sessions while it waits
+                // for a log another worker reads.
                 rayon::scope_fifo(|scope| {
-                    for (i, version, row) in due {
-                        let (catalog, pricing, notify, temp, costed) = (&catalog, &pricing, notify.clone(), &temp, &costed);
-                        scope.spawn_fifo(move |_| {
-                            let started = Instant::now();
-                            // A glance that panicked counts as one whose logs could not be read,
-                            // and the others of the batch go on.
-                            let g = crate::contain::run(|| xray::glance(catalog, &row, pricing, now_ms(), temp, Some(costed)))
-                                .unwrap_or_else(|_| Glance { cold_at_ms: i64::MAX, ..Glance::default() });
-                            notify.send(Note::Glance(i, version, g, started.elapsed()));
-                        });
+                    for costing in &costings {
+                        for k in 0..costing.logs.logs() {
+                            let (notify, temp) = (notify.clone(), &temp);
+                            scope.spawn_fifo(move |_| {
+                                if let Some((g, took)) = costing.read(k, temp) {
+                                    notify.send(Note::Glance(costing.i, costing.version, g, took));
+                                }
+                            });
+                        }
                     }
                 });
             });
@@ -2033,6 +2036,43 @@ fn order(keys: &[(SortKey, i64)], reversed: bool, a: usize, b: usize) -> Orderin
     let known = !matches!(ka, SortKey::Unknown) && !matches!(kb, SortKey::Unknown);
     let by_value = if reversed && known { by_value.reverse() } else { by_value };
     by_value.then(tb.cmp(ta)).then(a.cmp(&b))
+}
+
+/// The costing of entry `i` at `version`, a job per log.
+struct LogByLog<'a> {
+    i: usize,
+    version: u32,
+    logs: xray::Costing<'a>,
+    /// The logs not read yet.
+    left: std::sync::atomic::AtomicUsize,
+    /// Whether the reading of a log panicked.
+    failed: std::sync::atomic::AtomicBool,
+    /// When its first log's job started.
+    started: std::sync::OnceLock<Instant>,
+}
+
+impl<'a> LogByLog<'a> {
+    fn new(i: usize, version: u32, catalog: &'a Catalog, row: &'a SessionRow, pricing: &'a Pricing, kept: &'a xray::GlanceParts) -> LogByLog<'a> {
+        let logs = xray::Costing::new(catalog, row, pricing, now_ms(), Some(kept));
+        let left = std::sync::atomic::AtomicUsize::new(logs.logs());
+        LogByLog { i, version, logs, left, failed: Default::default(), started: Default::default() }
+    }
+
+    /// Reads log `k`; after the session's last log, gives its glance and the time since its
+    /// first log's job started, once. A session with a log whose reading panicked counts as one
+    /// whose logs could not be read, and the others of the batch go on.
+    fn read(&self, k: usize, temp: &[String]) -> Option<(Glance, Duration)> {
+        use std::sync::atomic::Ordering::{AcqRel, Relaxed};
+        let started = *self.started.get_or_init(Instant::now);
+        if crate::contain::run(|| self.logs.read(k)).is_err() {
+            self.failed.store(true, Relaxed);
+        }
+        if self.left.fetch_sub(1, AcqRel) != 1 {
+            return None;
+        }
+        let glance = if self.failed.load(Relaxed) { None } else { crate::contain::run(|| self.logs.finish(now_ms(), temp)).ok() };
+        Some((glance.unwrap_or_else(|| Glance { cold_at_ms: i64::MAX, ..Glance::default() }), started.elapsed()))
+    }
 }
 
 /// The order sessions are costed in: those active since `recent_ms`, the latest first, so that
@@ -3148,6 +3188,34 @@ mod tests {
         assert_eq!(told(&costed(&old, Some(&fresh))), told(&whole));
         std::fs::remove_file(&sub).unwrap();
         assert_eq!(told(&costed(&old, Some(&fresh))), told(&main_only));
+    }
+
+    #[test]
+    fn a_session_costed_log_by_log_gives_one_glance_after_its_last_log() {
+        use crate::contain::testing::{self, BROKEN, HEALTHY};
+        let (catalog, armed, _) = testing::catalog("log-by-log");
+        armed.store(false, std::sync::atomic::Ordering::SeqCst);
+        let select = Query { agents: catalog.agents(), ..Query::default() };
+        let rows = xray::rows(&catalog, &select, usize::MAX);
+        let row = rows.iter().find(|r| r.session_id == HEALTHY).unwrap();
+        assert_eq!(row.subagents.len(), 1, "the fixture has a subagent");
+        let (pricing, kept) = (Pricing::defaults(), xray::GlanceParts::default());
+        let told = |g: &Glance| format!("{:?}", Glance { cost: (g.cost * 100.0).round(), ..g.clone() });
+        let whole = xray::glance(&catalog, row, &pricing, now_ms(), &[], None);
+        // The subagent's log first, then the main one: the glance comes after the last, and is
+        // the one of the logs in their order.
+        let costing = LogByLog::new(7, 3, &catalog, row, &pricing, &kept);
+        assert!(costing.read(1, &[]).is_none(), "a log is left");
+        let (g, _) = costing.read(0, &[]).expect("the last log gives the glance");
+        assert_eq!(told(&g), told(&whole));
+        assert_eq!((costing.i, costing.version, g.requests > 1), (7, 3, true));
+        // A log whose reading panics: still one glance, of a session that could not be read.
+        armed.store(true, std::sync::atomic::Ordering::SeqCst);
+        let broken = rows.iter().find(|r| r.session_id == BROKEN).unwrap();
+        let costing = LogByLog::new(0, 1, &catalog, broken, &pricing, &kept);
+        let glances: Vec<Glance> = (0..costing.logs.logs()).filter_map(|k| costing.read(k, &[])).map(|(g, _)| g).collect();
+        assert_eq!(glances.len(), 1);
+        assert_eq!((glances[0].cold_at_ms, glances[0].requests), (i64::MAX, 0));
     }
 
     #[test]

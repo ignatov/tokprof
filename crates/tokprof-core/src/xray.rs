@@ -823,47 +823,85 @@ impl Glance {
 /// The logs are read and analyzed in parallel, each on its own. With `kept`, the part of a log
 /// that did not change since it was kept is taken from there, and the log is not read.
 pub fn glance(catalog: &Catalog, row: &SessionRow, pricing: &Pricing, now_ms: i64, temp: &[String], kept: Option<&GlanceParts>) -> Glance {
-    // Only a session whose main log was written lately is costed again and again.
-    let kept = kept.filter(|_| now_ms.saturating_sub(row.file.modified_ms()) < crate::kept::RECENT.as_millis() as i64);
-    let now = Instant::now();
-    let files: Vec<&SessionRef> = row.files().collect();
-    // A log that cannot be read is left out; each is dropped once analyzed, but the main one,
-    // which is read also when its part is kept.
-    let read: Vec<Option<(Arc<LogPart>, Option<Session>)>> = files
-        .par_iter()
-        .enumerate()
-        .map(|(k, file)| {
-            let part = kept.and_then(|kept| kept.get(file, now));
-            if k > 0
-                && let Some(part) = part
-            {
-                return Some((part, None));
-            }
-            let s = catalog.parse(file).ok()?;
-            let part = part.unwrap_or_else(|| {
-                let part = Arc::new(LogPart::of(&s, pricing));
-                if let Some(kept) = kept {
-                    kept.put(file, part.clone(), now);
+    let costing = Costing::new(catalog, row, pricing, now_ms, kept);
+    (0..costing.logs()).into_par_iter().for_each(|k| costing.read(k));
+    costing.finish(now_ms, temp)
+}
+
+/// The costing of a session log by log, for a caller that reads the logs as jobs of its own:
+/// `read` for every log, in any order and on any threads, then `finish`. `glance` is this with
+/// the logs read in parallel.
+pub struct Costing<'a> {
+    catalog: &'a Catalog,
+    row: &'a SessionRow,
+    pricing: &'a Pricing,
+    kept: Option<&'a GlanceParts>,
+    now: Instant,
+    /// What was read: the part of each log by its place among the logs, and the main log itself.
+    read: Mutex<Read>,
+}
+
+#[derive(Default)]
+struct Read {
+    parts: Vec<Option<Arc<LogPart>>>,
+    main: Option<Session>,
+}
+
+impl<'a> Costing<'a> {
+    pub fn new(catalog: &'a Catalog, row: &'a SessionRow, pricing: &'a Pricing, now_ms: i64, kept: Option<&'a GlanceParts>) -> Costing<'a> {
+        // Only a session whose main log was written lately is costed again and again.
+        let kept = kept.filter(|_| now_ms.saturating_sub(row.file.modified_ms()) < crate::kept::RECENT.as_millis() as i64);
+        let read = Mutex::new(Read { parts: row.files().map(|_| None).collect(), main: None });
+        Costing { catalog, row, pricing, kept, now: Instant::now(), read }
+    }
+
+    /// How many logs the session has: its main log, which is log 0, and its subagents'.
+    pub fn logs(&self) -> usize {
+        self.row.files().count()
+    }
+
+    /// Reads and analyzes log `k`, or takes its kept part. A log that cannot be read is left
+    /// out; each is dropped once analyzed, but the main one, which is read also when its part is
+    /// kept.
+    pub fn read(&self, k: usize) {
+        let Some(file) = self.row.files().nth(k) else { return };
+        let part = self.kept.and_then(|kept| kept.get(file, self.now));
+        let (part, main) = match part {
+            Some(part) if k > 0 => (Some(part), None),
+            part => match self.catalog.parse(file) {
+                Ok(s) => {
+                    let part = part.unwrap_or_else(|| {
+                        let part = Arc::new(LogPart::of(&s, self.pricing));
+                        if let Some(kept) = self.kept {
+                            kept.put(file, part.clone(), self.now);
+                        }
+                        part
+                    });
+                    (Some(part), (k == 0).then_some(s))
                 }
-                part
-            });
-            Some((part, (k == 0).then_some(s)))
-        })
-        .collect();
-    if let Some(kept) = kept {
-        kept.trim(now);
+                Err(_) => (None, None),
+            },
+        };
+        let mut read = self.read.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        read.parts[k] = part;
+        if k == 0 {
+            read.main = main;
+        }
     }
-    let mut main = None;
-    let mut parts = Vec::with_capacity(read.len());
-    for (part, s) in read.into_iter().flatten() {
-        parts.push(part);
-        main = main.or(s);
+
+    /// The glance from the logs read, in the order of the logs.
+    pub fn finish(&self, now_ms: i64, temp: &[String]) -> Glance {
+        if let Some(kept) = self.kept {
+            kept.trim(self.now);
+        }
+        let read = std::mem::take(&mut *self.read.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
+        let parts: Vec<Arc<LogPart>> = read.parts.into_iter().flatten().collect();
+        let mut g = glance_of(read.main, &parts, self.pricing, now_ms, temp);
+        if g.started_ms.is_none() {
+            g.started_ms = self.catalog.first_active(&self.row.file);
+        }
+        g
     }
-    let mut g = glance_of(main, &parts, pricing, now_ms, temp);
-    if g.started_ms.is_none() {
-        g.started_ms = catalog.first_active(&row.file);
-    }
-    g
 }
 
 /// What one log adds to the glance of its session.
