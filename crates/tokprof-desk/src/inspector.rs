@@ -774,6 +774,7 @@ fn next_box(s: &Desk, x: &XRay, p: &Pal) -> El {
     let (cold, aside) = match s.browser.cache_life(&session) {
         Some((_, cold_at)) if now >= cold_at => (true, format!("cold for {}", human_duration((now - cold_at) as f64 / 1000.0))),
         Some((_, cold_at)) => (false, format!("warm, cold in {} min", (cold_at - now + 59_999) / 60_000)),
+        None if !c.cache.known_ttl() => (false, "unknown TTL".to_string()),
         None if c.cache.cold() => (true, format!("cold for {}", human_duration((c.cache.idle_ms - c.cache.ttl_ms) as f64 / 1000.0))),
         None => (false, format!("warm, cold in {}", human_duration(c.cache.ttl_ms.saturating_sub(c.cache.idle_ms) as f64 / 1000.0))),
     };

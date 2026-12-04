@@ -67,5 +67,7 @@ pub fn catalog_at(home: &Path) -> Catalog {
     sources.push(Box::new(tokprof_source_copilot::Copilot::from_env(home)));
     #[cfg(feature = "copilot-cloud")]
     sources.push(Box::new(tokprof_source_copilot_cloud::CopilotCloud::from_env(home)));
+    #[cfg(feature = "junie")]
+    sources.push(Box::new(tokprof_source_junie::Junie::from_env(home)));
     Catalog::new(sources, home.to_path_buf())
 }

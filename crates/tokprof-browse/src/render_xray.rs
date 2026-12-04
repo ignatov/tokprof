@@ -176,7 +176,9 @@ fn context_lines(out: &mut String, c: &ContextNow, style: &Style) {
     let cache = &c.cache;
     let label = style.dim(&format!("{:<9}", "cache"));
     let ttl = cache.ttl_name;
-    if !cache.cold() {
+    if !cache.known_ttl() {
+        let _ = writeln!(out, "{label} {ttl} TTL");
+    } else if !cache.cold() {
         let left = human_duration(cache.ttl_ms.saturating_sub(cache.idle_ms) as f64 / 1000.0);
         let _ = writeln!(out, "{label} {} · {ttl} TTL · cold in {left}", style.paint("32", "warm"));
     } else {

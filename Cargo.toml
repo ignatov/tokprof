@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/tokprof-core", "crates/tokprof-logio", "crates/tokprof-sources", "crates/tokprof-browse", "crates/tokprof", "sources/claude-code", "sources/codex", "sources/pi", "sources/opencode", "sources/copilot", "sources/copilot-cloud"]
+members = ["crates/tokprof-core", "crates/tokprof-logio", "crates/tokprof-sources", "crates/tokprof-browse", "crates/tokprof", "sources/claude-code", "sources/codex", "sources/pi", "sources/opencode", "sources/copilot", "sources/copilot-cloud", "sources/junie"]
 # The window builds in a workspace of its own, so that this one never fetches Rune.
 exclude = ["crates/tokprof-desk"]
 
@@ -22,6 +22,7 @@ tokprof-source-pi = { path = "sources/pi" }
 tokprof-source-opencode = { path = "sources/opencode" }
 tokprof-source-copilot = { path = "sources/copilot" }
 tokprof-source-copilot-cloud = { path = "sources/copilot-cloud" }
+tokprof-source-junie = { path = "sources/junie" }
 ansi-to-tui = "8"
 anyhow = "1"
 # The arena the values of a log line live in, so that a line costs no allocation of its own.

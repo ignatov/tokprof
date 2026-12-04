@@ -1645,3 +1645,65 @@ A `user.message` line without an `agentId` and without a `data.source` SHALL be 
 #### Scenario: A message the CLI sent
 - **WHEN** a `user.message` line has `source` `autopilot` and `isAutopilotContinuation` `true`
 - **THEN** it is a reminder and starts no turn
+
+### Requirement: Junie CLI log discovery
+tokprof SHALL read Junie CLI session logs as the agent `junie`, in the default agent list: `<session id>/events.jsonl` in `$JUNIE_HOME/sessions`, by default `~/.junie/sessions` (seen in Junie CLI 3659.7–4231.4). A session folder without `events.jsonl` is no session. An `events.jsonl` file outside that folder is claimed when given as a target if its first non-empty line is a known Junie event object carrying `kind` and `timestampMs`.
+
+#### Scenario: Session folders
+- **WHEN** `$JUNIE_HOME/sessions` holds two folders with `events.jsonl` and one with only `settings.json`
+- **THEN** tokprof discovers two `junie` sessions and ignores the third folder
+
+#### Scenario: A Copilot CLI log is not claimed
+- **WHEN** tokprof inspects an `events.jsonl` file whose first line is a Copilot CLI `session.start` event (`type`, not `kind`)
+- **THEN** the `junie` source does not claim it
+
+### Requirement: Junie CLI session id, project, title and effort
+A Junie CLI session's id SHALL come from `summary.json`'s `sessionId`, else the session folder's name; its short id is 26 characters. Its project folder comes from `summary.json`'s `projectDir`, else the first `CurrentDirectoryUpdatedEvent.currentDirectory`. Its title comes from `session_metadata.json`'s `explicitTitle`, else the last `AgentTaskNameUpdatedEvent.name`, else `summary.json`'s `taskName`. Effort comes from `settings.json` and `SessionModelEffortSetEvent`.
+
+#### Scenario: Metadata overrides auto title
+- **WHEN** a session has `session_metadata.json` with `explicitTitle` `Check local model` and an `AgentTaskNameUpdatedEvent` with `Auto generated title`
+- **THEN** the session's title is `Check local model`
+
+#### Scenario: No summary sidecar
+- **WHEN** a session has no `summary.json` and logs `CurrentDirectoryUpdatedEvent` `/Users/me/notes`
+- **THEN** the session's id is its folder name and its project is `~/notes`
+
+### Requirement: Junie CLI requests, usage and own cost
+Each `LlmResponseMetadataEvent` entry in `modelUsage` with non-zero tokens SHALL be one request: `inputTokens` uncached, `cacheInputTokens` read, `cacheCreateTokens` short-lifetime write and `outputTokens` output, normalizing dots in `claude-` ids to dashes. `claude-*` uses Anthropic rules, `gpt-*`/`o1*`/`o3*`/`o4*` OpenAI rules, others no TTL. `Junie's reported cost` sums `modelUsage[].cost`. Retry statuses record retries and errors.
+
+#### Scenario: Normalized Claude model name and own cost
+- **WHEN** a `modelUsage` entry names `claude-sonnet-5.5` with `cost` `0.053`
+- **THEN** the request's model is `claude-sonnet-5-5` under Anthropic cache rules, and `0.053` adds to `Junie's reported cost`
+
+#### Scenario: Retried LLM request
+- **WHEN** an `AgentCurrentStatusUpdatedEvent` reports `Connection to the model service failed. Retry 1/3 scheduled in 372 ms.` and `Retrying 1/3…` between `Sending LLM request` and `LlmResponseMetadataEvent`
+- **THEN** the request records 1 retry, the error text, `first_sent_ms` at the first send and `sent_ms` at `Retrying 1/3…`
+
+### Requirement: Junie CLI chains, context window and setup shape
+Each `MainAgent` `ContextWindowReportEvent` SHALL pair with the nearest `MainAgent` `LlmResponseMetadataEvent` (within 12 main calls on either side, after first) matching `used` and `snapshot.model` when present. Paired calls form `main` with `size` as `context_window`; the first `snapshot.categories` sets the setup shape at 4 chars per token. Unpaired main calls become one-request `side` chains; other agents form one `subagent: <name>` chain per `agent.id`.
+
+#### Scenario: Main, side and subagent chains
+- **WHEN** a session logs one unpaired `MainAgent` call, three `MainAgent` calls paired with `ContextWindowReportEvent`, and two `CustomAgent` calls for `review`
+- **THEN** the session has a `main` chain of 3 requests, a `subagent: review` chain of 2 requests, and a `side` chain of 1 request
+
+#### Scenario: Older post-response context window report
+- **WHEN** a `ContextWindowReportEvent` without `snapshot` appears after its `LlmResponseMetadataEvent` with an auxiliary call between them
+- **THEN** the report pairs with the earlier call whose prompt size matches `used`, and the auxiliary call becomes a `side` chain
+
+### Requirement: Junie CLI tool calls and outcomes
+Tool block events sharing `(agent, stepId)` SHALL merge into one call spanning from its first event's `timestampMs` to its terminal event's `timestampMs`, with specific block kinds overriding generic `ToolBlockUpdatedEvent` updates. A `TerminalBlockUpdatedEvent` with `status` `FAILED` or non-zero `exitCode` fails; `CANCELED` or `REJECTED` is refused; `DENIED` is denied.
+
+#### Scenario: Refined tool block
+- **WHEN** a `ToolBlockUpdatedEvent` (`IN_PROGRESS`) and a `ViewFilesBlockUpdatedEvent` (`COMPLETED`) share one `stepId`
+- **THEN** they merge into one `open` call starting at the first event and ending at the second
+
+#### Scenario: Failed terminal command
+- **WHEN** a `TerminalBlockUpdatedEvent` finishes with `status` `FAILED` and `exitCode` `101`
+- **THEN** the `bash` call is marked failed with its error line
+
+### Requirement: Junie CLI prompts and turns
+`UserPromptEvent` SHALL record a typed prompt (and `TypedWhileWorking` if sent mid-task). `ResultBlockUpdatedEvent` ends the turn (or interrupts it when `cancelled` is true), `TaskState` `CANCELED` and `TaskContinueStopped` interrupt it, and ask/choice blocks with user responses record questions and answers.
+
+#### Scenario: Interrupt on stop
+- **WHEN** a log records `TaskContinueStopped`
+- **THEN** the session records an interrupt handoff at its `timestampMs`

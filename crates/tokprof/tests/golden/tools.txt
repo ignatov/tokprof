@@ -3,42 +3,47 @@ $ tokprof --prices tests/golden/prices.toml tools
 Spend by tool: calls, sizes, what keeping them cost (rent) and what they made the agent do (trips)
 
 group                  calls  failed  time  med time  tokens
-shell                     12       5  3.3m      8.5s   46.1k
-files                      4          3.6s      0.1s    3.1k
-subagents                  2          8.1s      8.1s    6.4k
-agent                      2             –         –       0
-search                     1          0.2s      0.2s    6.7k
+shell                     14       6  3.4m      4.5s   46.1k
+files                      8          4.0s      0.1s    4.1k
+agent                      4          0.0s      0.0s       4
+subagents                  3           11s      5.3s    6.4k
+search                     2          0.2s      0.1s    6.7k
 web                        1             –         –       0
+mcp docs                   1          0.5s      0.5s       6
 mcp github-mcp-server      1          1.4s      1.4s    4.1k
 mcp idea                   1             –         –       0
 other                      1          0.1s      0.1s     386
-all                       25       5  3.5m      3.2s   66.7k
+all                       36       6  3.7m      0.6s   67.7k
 mcp linear                 0                                  never called
 
 tool                          calls  time  med time  avg result  avg input   rent  trips  single  failed  after  hint
-bash cargo test                   1   12s       12s       24.1k      48.2k  $0.02  $0.03      0%       1  $0.25
+bash cargo test                   2   15s      7.3s       12.1k      24.1k  $0.02  $0.03      0%       2  $0.35
 bash cargo watch                  1     –         –        9.1k       9.3k  $0.02  $0.03      0%
 Agent                             1     –         –           –          –  $0.01  $0.01    100%
 grep                              1  0.2s      0.2s        6.7k       9.3k  $0.01  $0.01    100%
 task                              1  8.1s      8.1s        6.4k      25.3k  $0.01  $0.03      0%
 bash git status                   1  0.2s      0.2s        7.3k      24.6k  $0.01  $0.03      0%
+edit                              2  0.2s      0.1s           5       4.7k  $0.01  $0.05      0%
 mcp__idea__search_symbol          1     –         –           –          –  $0.01  $0.00      0%
 report_tool                       1  0.1s      0.1s         386       2.3k  $0.00  $0.03      0%
 github-mcp-server-web_search      1  1.4s      1.4s        4.1k       7.9k  $0.00  $0.03      0%
+ask_user                          2     –         –           0       3.2k  $0.00  $0.05      0%
 view                              2  0.2s      0.1s        3.1k       8.1k  $0.00  $0.03     50%
-edit                              1  0.0s      0.0s           0       9.5k  $0.00  $0.03      0%
 Bash rm -rf                       1   50s       50s           –          –  $0.00  $0.00      0%
 Bash cargo clippy                 1   50s       50s           –          –  $0.00  $0.00      0%
 exec_command cargo test           2   49s       25s        5.6k       1.3k  $0.00  $0.00    100%       1  $0.00
-ask_user                          1     –         –           0       6.4k  $0.00  $0.03      0%
+open                              2  0.2s      0.1s         504        807  $0.00  $0.01     50%
 AskUserQuestion                   1     –         –           –          –  $0.00  $0.00    100%
 read_bash                         2  5.0s      2.5s           0       5.2k  $0.00  $0.03      0%       1  $0.26
+create                            1  0.0s      0.0s          11         30  $0.00  $0.02      0%
+bash git commit                   1  0.7s      0.7s           –          –  $0.00  $0.00    100%
+spawn_subagent                    1  2.6s      2.6s          19         28  $0.00  $0.00      0%
 Bash cargo bench                  1     –         –           –          –  $0.00  $0.00      0%
+docs/search                       1  0.5s      0.5s           6         13  $0.00  $0.00      0%
+search                            1  0.0s      0.0s          12         10  $0.00  $0.00      0%
 Bash cargo test                   1   30s       30s           –          –  $0.00  $0.00      0%       1  $0.03
-web_search_call                   1     –         –           –          –  $0.00  $0.00      0%
-apply_patch                       1  3.4s      3.4s           –          –  $0.00  $0.00      0%
-exec_command python3 x.py         1  3.0s      3.0s           –          –  $0.00  $0.00      0%       1  $0.01
-spend $1.83 · rent of these tools $0.12 · trips of these tools $0.34 (two views of the same money; do not add them)
-failed 5 calls, after them $0.55 until the tool worked again · you refused 3 · rules denied 2
+4 more
+spend $1.99 · rent of these tools $0.13 · trips of these tools $0.45 (two views of the same money; do not add them)
+failed 6 calls, after them $0.65 until the tool worked again · you refused 3 · rules denied 2
 --- stderr
-read claude 2 files (0.0 GB), codex 3 files (0.0 GB), pi 3 files (0.0 GB), opencode 4 files (0.0 GB), copilot 2 files (0.0 GB) in <time>
+read claude 2 files (0.0 GB), codex 3 files (0.0 GB), pi 3 files (0.0 GB), opencode 4 files (0.0 GB), copilot 2 files (0.0 GB), junie 2 files (0.0 GB) in <time>

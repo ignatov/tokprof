@@ -1,0 +1,27 @@
+$ tokprof --prices tests/golden/prices.toml --agent junie scan session-261102-110000-aa01 --calls
+--- stdout
+tokprof · tool calls of the main conversation
+session   junie  /Users/me/src/app  session-261102-110000-aa01
+calls     10 in the main conversation, 11 with the subagents' · 1 failed · 6.6s in calls, median 0.2s
+
+group      calls  failed  time  med time  tokens
+files          4          0.4s      0.1s    1.0k
+shell          2       1  3.2s      1.6s      13
+agent          2          0.0s      0.0s       4
+search         1          0.0s      0.0s      12
+subagents      1          2.6s      2.6s      19
+mcp docs       1          0.5s      0.5s       6
+all           11       1  6.6s      0.2s    1.1k
+
+ #  started         req  group      tool            input                                          status     took  tokens
+ 1  MM-DD hh:mm:ss    1  files      open            src/parser.rs                                  done       0.2s       9
+ 2  MM-DD hh:mm:ss    1  search     search          Found "fn parse" in src                        done       0.0s      12
+ 3  MM-DD hh:mm:ss    1  agent      skill           rust-style                                     done       0.0s       4
+ 4  MM-DD hh:mm:ss    1  mcp docs   docs/search     recursive descent                              done       0.5s       6
+ 5  MM-DD hh:mm:ss    1  shell      bash            cargo test                                     failed     2.5s      13
+ 6  MM-DD hh:mm:ss    1  subagents  spawn_subagent  review                                         done       2.6s      19
+ 7  MM-DD hh:mm:ss    2  agent      ask_user        Keep legacy parser behavior for empty groups?  asked you  4.0s       0
+ 8  MM-DD hh:mm:ss    2  files      edit            src/parser.rs                                  done       0.2s      10
+ 9  MM-DD hh:mm:ss    2  files      create          tests/nested.rs                                done       0.0s      11
+10  MM-DD hh:mm:ss    3  shell      bash            git commit -m "Fix nested parser"              done       0.7s       –
+--- stderr

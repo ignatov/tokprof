@@ -3469,6 +3469,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "tokprof-source-junie"
+version = "0.1.11"
+dependencies = [
+ "anyhow",
+ "foldhash 0.2.0",
+ "tokprof-core",
+ "tokprof-logio",
+]
+
+[[package]]
 name = "tokprof-source-opencode"
 version = "0.1.11"
 dependencies = [
@@ -3498,6 +3508,7 @@ dependencies = [
  "tokprof-source-codex",
  "tokprof-source-copilot",
  "tokprof-source-copilot-cloud",
+ "tokprof-source-junie",
  "tokprof-source-opencode",
  "tokprof-source-pi",
 ]

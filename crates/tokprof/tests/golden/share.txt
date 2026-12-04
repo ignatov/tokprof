@@ -3,91 +3,95 @@ $ tokprof --prices tests/golden/prices.toml --since 2026-10-01 --until 2026-11-1
 wrote ~/s.json
 
 share   2026-10-09 – 2026-11-02
-spend   $1.83
-activity  5 active days · 8 active hours · 0h at the keyboard · busy 2.0h · $0.23 per active hour · $11.32 per hour at the keyboard
+spend   $1.99
+activity  5 active days · 10 active hours · 0h at the keyboard · busy 2.0h · $0.20 per active hour · $10.20 per hour at the keyboard
 
 At a glance
 
-spend     $1.83 · $0.23 per active hour · $11.32 per hour at the keyboard
-cache     $0.35 could have been saved (19.1%): cache lifetime: main $0.21, cache lifetime: subagents $0.10
-problems  5 failed calls, $0.55 after them; 1 requests waited 5s for retries, 1 of them for server errors
-you       0h at the keyboard in 7 sittings; you answered in a median 9.0m; the agents stood still a median 11s after you left
-made      no commits by the agents
+spend     $1.99 · $0.20 per active hour · $10.20 per hour at the keyboard
+cache     $0.40 could have been saved (20.1%): cache lifetime: main $0.21, cache lifetime: subagents $0.10
+problems  6 failed calls, $0.65 after them; 1 requests waited 5s for retries, 1 of them for server errors
+you       0h at the keyboard in 9 sittings; you answered in a median 9.0m; the agents stood still a median 11s after you left
+made      the agents made 1 commits, 0 pushes and 0 pull requests: $1.99 of spend per commit
 
 Where the money went
 what the spend paid for: model, content, origin, activity, prompt size, session length and client
 
 agent     model               cost  share
-copilot   claude-fable-5-2   $1.25  68.7%
-claude    claude-opus-5-5    $0.25  13.9%
-copilot   claude-sonnet-5-5  $0.12   6.3%
-opencode  claude-sonnet-4-5  $0.09   5.0%
-pi        claude-sonnet-4-5  $0.07   3.9%
-codex     gpt-6-astra        $0.04   2.0%
-opencode  claude-haiku-4-5   $0.00   0.2%
-pi        Qwen3.8-27B-Q6_K   $0.00   0.0%
-          1 more             $0.00
-models without a price: Qwen3.8-27B-Q6_K (1.6k tokens); their tokens count as $0
+copilot   claude-fable-5-2   $1.25  63.2%
+claude    claude-opus-5-5    $0.25  12.8%
+copilot   claude-sonnet-5-5  $0.12   5.8%
+opencode  claude-sonnet-4-5  $0.09   4.6%
+junie     claude-sonnet-5-5  $0.08   4.0%
+pi        claude-sonnet-4-5  $0.07   3.6%
+junie     gpt-6-astra        $0.07   3.5%
+codex     gpt-6-astra        $0.04   1.8%
+          5 more             $0.01
+models without a price: Qwen3.8-27B-Q6_K (8.6k tokens), Qwen3.8-27B-Q6_K (1.6k tokens); their tokens count as $0
 
 cost component       cost  share
-rewrite after miss  $0.55  30.2%
-output              $0.54  29.4%
-cache write         $0.51  28.2%
-cache read          $0.17   9.4%
-uncached input      $0.05   2.9%
+rewrite after miss  $0.61  30.6%
+cache write         $0.58  29.0%
+output              $0.55  27.9%
+cache read          $0.17   8.7%
+uncached input      $0.08   3.8%
 
 content of the context   cost  share
-assistant text          $0.78  42.6%
-user prompt             $0.39  21.2%
-unknown                 $0.32  17.5%
-thinking                $0.20  10.7%
-tool calls              $0.09   4.7%
-tool results            $0.04   1.9%
-reminders               $0.02   1.0%
-system prompt           $0.01   0.4%
-prompts the logs hold: 77.0% of the spend; the rest is unknown
+assistant text          $0.78  39.4%
+user prompt             $0.39  19.8%
+unknown                 $0.32  16.2%
+thinking                $0.20   9.9%
+tool calls              $0.10   4.9%
+tool schemas            $0.07   3.4%
+system prompt           $0.05   2.6%
+reminders               $0.04   2.0%
+1 more                  $0.04
+prompts the logs hold: 78.8% of the spend; the rest is unknown
 
 origin            cost  share
-prompt           $1.70  93.2%
-agent            $0.06   3.5%
-  agent:Explore  $0.06   3.3%
-notification     $0.06   3.3%
+prompt           $1.86  93.7%
+agent            $0.06   3.2%
+  agent:Explore  $0.06   3.0%
+notification     $0.06   3.0%
 
 what the agent was doing   cost  share
-compaction                $0.83  45.6%
-prompt                    $0.72  39.7%
-unknown                   $0.14   7.8%
-building and testing      $0.03   1.8%
-continuation              $0.03   1.5%
-reading                   $0.02   1.3%
-subagents                 $0.02   1.2%
-other tools               $0.02   1.1%
+compaction                $0.83  41.9%
+prompt                    $0.78  39.5%
+unknown                   $0.14   7.3%
+editing                   $0.07   3.5%
+subagents                 $0.05   2.5%
+building and testing      $0.03   1.6%
+continuation              $0.03   1.4%
+reading                   $0.03   1.3%
+1 more                    $0.02
 
 prompt size   cost  share
-under 50k    $1.32  72.2%
-100–200k     $0.51  27.8%
+under 50k    $1.48  74.5%
+100–200k     $0.51  25.5%
 
 session ran for   cost  share
-under 1h         $1.50  82.2%
-1–4h             $0.32  17.8%
+under 1h         $1.66  83.6%
+1–4h             $0.32  16.4%
 
 agent     client          cost  share
-copilot   unknown        $1.37  75.0%
-claude    sdk-ts         $0.19  10.6%
-opencode  unknown        $0.09   5.2%
-pi        unknown        $0.07   3.9%
-claude    unknown        $0.06   3.3%
-codex     codex-tui      $0.03   1.4%
+copilot   unknown        $1.37  69.0%
+claude    sdk-ts         $0.19   9.7%
+junie     unknown        $0.16   8.0%
+opencode  unknown        $0.09   4.8%
+pi        unknown        $0.07   3.6%
+claude    unknown        $0.06   3.0%
+codex     codex-tui      $0.03   1.3%
 codex     Codex Desktop  $0.01   0.3%
-codex     unknown        $0.00   0.2%
+          1 more         $0.00
 
 What could have been saved
 dollars the prompt cache lost to misses, by cause, and what the cheaper cache lifetime would have kept
 
 item                       avoidable  share  per active hour
-cache lifetime: main           $0.21  11.6%            $0.03
-cache lifetime: subagents      $0.10   5.7%            $0.01
-compaction call                $0.03   1.8%            $0.00
+cache lifetime: main           $0.21  10.7%            $0.02
+cache lifetime: subagents      $0.10   5.2%            $0.01
+model switch                   $0.05   2.5%            $0.01
+compaction call                $0.03   1.7%            $0.00
 
 Cold returns by client
 returns to a session after its cache expired, per active hour
@@ -95,6 +99,7 @@ returns to a session after its cache expired, per active hour
 agent     client         active hours  cold returns  per active hour  avoidable per active hour
 claude    sdk-ts                    2             0             0.00                      $0.00
 copilot   unknown                   2             0             0.00                      $0.00
+junie     unknown                   2             0             0.00                      $0.00
 pi        unknown                   2             0             0.00                      $0.00
 codex     Codex Desktop             1             0             0.00                      $0.00
 codex     codex-tui                 1             0             0.00                      $0.00
@@ -104,35 +109,35 @@ Problems
 calls that failed, requests that waited for retries, and slow requests, per active hour
 
 measure                              value  per active hour
-failed tool calls                        5             0.62
-spend after failures                 $0.55            $0.07
-calls the user refused                   3             0.38
-calls a rule denied                      2             0.25
-requests that waited for retries         1             0.12
-  server errors                          1             0.12
-time waiting for retries                5s               1s
-requests of a minute or more      1 (2.5%)             0.12
+failed tool calls                        6             0.60
+spend after failures                 $0.65            $0.06
+calls the user refused                   3             0.30
+calls a rule denied                      2             0.20
+requests that waited for retries         1             0.10
+  server errors                          1             0.10
+time waiting for retries                5s               0s
+requests of a minute or more      1 (2.1%)             0.10
 
 How often it happens
 the active days and main sessions in which each happened at least once
 
-item                                 count          of  share
-days with a cold return                  0      5 days   0.0%
-days a request waited for retries        1      5 days  20.0%
-days you stopped the agent               2      5 days  40.0%
-sessions with a cold return              0  9 sessions   0.0%
-sessions with spend after a failure      3  9 sessions  33.3%
-sessions with a context of 400k+         0  9 sessions   0.0%
-sessions longer than a day               0  9 sessions   0.0%
-sessions where the agent asked           2  9 sessions  22.2%
+item                                 count           of  share
+days with a cold return                  0       5 days   0.0%
+days a request waited for retries        1       5 days  20.0%
+days you stopped the agent               3       5 days  60.0%
+sessions with a cold return              0  11 sessions   0.0%
+sessions with spend after a failure      4  11 sessions  36.4%
+sessions with a context of 400k+         0  11 sessions   0.0%
+sessions longer than a day               0  11 sessions   0.0%
+sessions where the agent asked           3  11 sessions  27.3%
 
 Habits that cost the most
 where to look, not what could be saved; the rows overlap
 
 habit                        cost  share
-thinking                    $0.20  10.7%
-setup                       $0.03   1.4%
-single lookups              $0.02   1.3%
+thinking                    $0.20   9.9%
+setup                       $0.16   8.0%
+single lookups              $0.03   1.3%
 effort max or xhigh         $0.00   0.0%
 prompts of 400k+            $0.00   0.0%
 sessions longer than a day  $0.00   0.0%
@@ -141,12 +146,13 @@ Where the agent's time went
 what the agents waited on while busy; after turns: while their own background work ran on
 
 kind                  time  share  after turns
-compaction            1.1h  55.9%         1.0h
-model                  34m  28.7%          16s
+compaction            1.1h  55.7%         1.0h
+model                  35m  28.7%          16s
 nothing                17m  14.1%            –
-subagents              54s   0.8%            –
+subagents             1.0m   0.9%            –
 building and testing   34s   0.5%            –
 API retries             5s   0.1%            –
+editing                 1s   0.0%            –
 reading                 0s   0.0%            –
 
 Your time with the agents
@@ -154,14 +160,14 @@ your sittings and answers, and what the agents did after you left
 
 item                                   value
 time at the keyboard                    0.2h
-sittings                                   7
+sittings                                   9
 you answered an end of turn in          9.0m
 … within 5 minutes                       50%
 you answered a question in              1.8m
 … within 5 minutes                      100%
-the agent's turn took                   1.0m
-ends of turn while you were there       6.20
-turns the agent started itself            7%
+the agent's turn took                    30s
+ends of turn while you were there       5.14
+turns the agent started itself            6%
 the agents stood still after you left    11s
 the agents worked through a break         0%
 
@@ -169,14 +175,14 @@ Working with the agent
 hand-offs per hour at the keyboard, and per 100 typed messages for those a message starts
 
 hand-off                      value  per hour at the keyboard  per 100 typed messages
-typed messages                    2                     12.39                       –
-ends of turn                      7                     43.37                       –
-interrupts                        2                     12.39                  100.00
-typed while the agent worked      2                     12.39                  100.00
-questions                         2                     12.39                  100.00
-answers                           1                      6.20                   50.00
-wakes: subagent                   1                      6.20                       –
-wakes: command                    1                      6.20                       –
+typed messages                    2                     10.27                       –
+ends of turn                      8                     41.08                       –
+interrupts                        3                     15.41                  150.00
+typed while the agent worked      2                     10.27                  100.00
+questions                         3                     15.41                  150.00
+answers                           2                     10.27                  100.00
+wakes: subagent                   1                      5.14                       –
+wakes: command                    1                      5.14                       –
 wakes: other                      0                      0.00                       –
 
 Working with the agent by client
@@ -186,34 +192,35 @@ agent    client         at the keyboard  messages  interrupts  questions  commit
 claude   sdk-ts                    0.1h     38.43       12.81      12.81     0.00            –
 codex    codex-tui                 0.0h     60.00       30.00       0.00     0.00         9.0m
 copilot  unknown                   0.0h    120.00        0.00      30.00     0.00            –
+junie    unknown                   0.0h     60.00       30.00      30.00    30.00            –
 codex    Codex Desktop             0.0h     60.00        0.00       0.00     0.00            –
 
 Commits and pull requests
 what the agents committed, pushed and opened, from their shell calls that did not fail
 
 action         value  per hour at the keyboard
-commits            0                      0.00
+commits            1                      5.14
 pushes             0                      0.00
 pull requests      0                      0.00
-no commits by the agents
+$1.99 of spend per commit
 
 Tools and commands
 rent: what keeping a tool's results in the context cost; trips: the requests its calls made the agent send
 
-tool                calls  failed   rent  trips
-bash cargo              2       1  $0.04  $0.06
-Agent                   1       0  $0.01  $0.01
-grep                    1       0  $0.01  $0.01
-task                    1       0  $0.01  $0.03
-bash git                1       0  $0.01  $0.03
-other                   3       0  $0.01  $0.06
-mcp                     1       0  $0.01  $0.00
-Bash cargo              3       1  $0.01  $0.01
-view                    2       0  $0.00  $0.03
-edit                    1       0  $0.00  $0.03
-Bash rm                 1       0  $0.00  $0.00
-exec_command cargo      2       1  $0.00  $0.00
-5 more                             $0.01
+tool        calls  failed   rent  trips
+bash cargo      3       2  $0.04  $0.06
+Agent           1       0  $0.01  $0.01
+grep            1       0  $0.01  $0.01
+task            1       0  $0.01  $0.03
+bash git        2       0  $0.01  $0.04
+other           4       0  $0.01  $0.06
+edit            2       0  $0.01  $0.05
+mcp             1       0  $0.01  $0.00
+Bash cargo      3       1  $0.01  $0.01
+ask_user        2       0  $0.00  $0.05
+view            2       0  $0.00  $0.03
+Bash rm         1       0  $0.00  $0.00
+10 more                    $0.01
 
 Highest effort by client
 the share of each client's spend and requests at max or xhigh
@@ -221,6 +228,7 @@ the share of each client's spend and requests at max or xhigh
 agent     client      cost  of spend  of requests
 copilot   unknown    $1.37      0.0%         0.0%
 claude    sdk-ts     $0.19      0.0%         0.0%
+junie     unknown    $0.16      0.0%         0.0%
 opencode  unknown    $0.09      0.0%         0.0%
 pi        unknown    $0.07      0.0%         0.0%
 claude    unknown    $0.06      0.0%         0.0%
@@ -236,18 +244,19 @@ codex     unknown                   5
 codex     0.166.0-alpha.5.1         1
 copilot   1.0.116                   7
 copilot   1.0.85                    2
+junie     unknown                   8
 opencode  unknown                  12
 pi        unknown                   7
-the file holds shares of $1.83 and 779.6k tokens, not dollars; these two totals stay on this machine
+the file holds shares of $1.99 and 879.3k tokens, not dollars; these two totals stay on this machine
 Nothing was sent anywhere: review the file, then send it yourself.
 --- stderr
-read claude 2 files (0.0 GB), codex 3 files (0.0 GB), pi 3 files (0.0 GB), opencode 4 files (0.0 GB), copilot 2 files (0.0 GB) in <time>
+read claude 2 files (0.0 GB), codex 3 files (0.0 GB), pi 3 files (0.0 GB), opencode 4 files (0.0 GB), copilot 2 files (0.0 GB), junie 2 files (0.0 GB) in <time>
 --- s.json
 {
-  "activity": {"active_days":5,"active_hours":8,"busy_ms":7188484},
+  "activity": {"active_days":5,"active_hours":10,"busy_ms":7210584},
   "agents": {
     "claude": {
-      "activities": {"building and testing":{"requests":1,"tokens":0.03156959,"usd":0.01642755},"compaction":{"requests":1,"tokens":0.03003036,"usd":0.03290987},"other tools":{"requests":1,"tokens":0.03074867,"usd":0.01138977},"prompt":{"requests":2,"tokens":0.06006072,"usd":0.06576498},"subagents":{"requests":1,"tokens":0.03026125,"usd":0.01221115}},
+      "activities": {"building and testing":{"requests":1,"tokens":0.02799137,"usd":0.01510726},"compaction":{"requests":1,"tokens":0.0266266,"usd":0.03026488},"other tools":{"requests":1,"tokens":0.02726349,"usd":0.01047437},"prompt":{"requests":2,"tokens":0.05325321,"usd":0.0604794},"subagents":{"requests":1,"tokens":0.02683132,"usd":0.01122973}},
       "activity": {"active_days":1,"active_hours":2,"busy_ms":3880000},
       "bench": {"keep_warm_ms":21600000,"min_context":100000,"requests":60,"returns":0},
       "cache_writes": {"main":{"long":7200,"short":0},"subagents":{"long":3000,"short":0}},
@@ -258,12 +267,12 @@ read claude 2 files (0.0 GB), codex 3 files (0.0 GB), pi 3 files (0.0 GB), openc
           "cache_writes": {"long":7200,"short":0},
           "cold_returns": 0,
           "cold_returns_avoidable_usd": 0.0,
-          "effort": {"unknown":{"requests":5,"usd":0.1057935}},
+          "effort": {"unknown":{"requests":5,"usd":0.09729076}},
           "main_sessions": 1,
           "outcomes": {"commits":0,"pull_requests":0,"pushes":0},
           "requests": 5,
           "rhythm": {"answers":{"count":0,"median_ms":null},"ends":{"count":3,"present":0},"interrupts":1,"keyboard_ms":281000,"messages":3,"question_answers":{"count":1,"median_ms":110000},"questions":1,"sittings":2,"typed_while_working":1},
-          "usd": 0.1057935
+          "usd": 0.09729076
         },
         "unknown": {
           "active_hours": 0,
@@ -271,59 +280,59 @@ read claude 2 files (0.0 GB), codex 3 files (0.0 GB), pi 3 files (0.0 GB), openc
           "cache_writes": {"long":3000,"short":0},
           "cold_returns": 0,
           "cold_returns_avoidable_usd": 0.0,
-          "effort": {"unknown":{"requests":1,"usd":0.03290987}},
+          "effort": {"unknown":{"requests":1,"usd":0.03026488}},
           "main_sessions": 1,
           "outcomes": {"commits":0,"pull_requests":0,"pushes":0},
           "requests": 1,
-          "usd": 0.03290987
+          "usd": 0.03026488
         }
       },
       "compactions": {"auto":1},
-      "content": {"assistant text":{"tokens":0.0006067128,"usd":0.007775709},"thinking":{"tokens":0.00041944,"usd":0.005366334},"tool calls":{"tokens":0.00120573,"usd":0.0154419},"unknown":{"tokens":0.1804387,"usd":0.1101194}},
+      "content": {"assistant text":{"tokens":0.0005379456,"usd":0.00715077},"thinking":{"tokens":0.000371899,"usd":0.004935039},"tool calls":{"tokens":0.001069067,"usd":0.01420083},"unknown":{"tokens":0.1599871,"usd":0.101269}},
       "distributions": {"answer_ms":{"n":0},"cold_return_usd":{"n":0},"largest_context":{"n":1},"left_out_sessions":0,"session_usd":{"n":1},"turn_ms":{"n":2},"typed_per_session":{"n":1}},
       "effort": {
-        "main": {"unknown":{"output_tokens":0.001718806,"requests":5,"usd":0.1057935}},
-        "subagents": {"unknown":{"output_tokens":0.0005130764,"requests":1,"usd":0.03290987}}
+        "main": {"unknown":{"output_tokens":0.00152399,"requests":5,"usd":0.09729076}},
+        "subagents": {"unknown":{"output_tokens":0.0004549223,"requests":1,"usd":0.03026488}}
       },
-      "failures": {"after":{"tokens":0.03156959,"usd":0.01642755},"denied":1,"failed":1,"refused":1},
+      "failures": {"after":{"tokens":0.02799137,"usd":0.01510726},"denied":1,"failed":1,"refused":1},
       "handoffs": {"answers":1,"interrupts":1,"questions":1,"turn_ends":2,"typed_while_working":1,"wakes":{"command":1,"other":0,"subagent":1}},
       "main_sessions": 1,
       "misses": {},
       "origins": {
         "agent": {
-          "names": {"Explore":{"requests":1,"tokens":0.03003036,"usd":0.03290987}},
+          "names": {"Explore":{"requests":1,"tokens":0.0266266,"usd":0.03026488}},
           "requests": 1,
-          "tokens": 0.03003036,
-          "usd": 0.03290987
+          "tokens": 0.0266266,
+          "usd": 0.03026488
         },
-        "notification": {"requests":1,"tokens":0.03003036,"usd":0.03290987},
-        "prompt": {"requests":4,"tokens":0.1226099,"usd":0.07288358}
+        "notification": {"requests":1,"tokens":0.0266266,"usd":0.03026488},
+        "prompt": {"requests":4,"tokens":0.1087128,"usd":0.06702588}
       },
       "outcomes": {"commits":0,"pull_requests":0,"pushes":0},
       "pauses": {
         "after_cold_return": null,
         "cold_returns_by_pause": {},
         "cold_returns_started_by": {"background tasks":0,"other":0,"tool results":0,"typed messages":0},
-        "sessions_by_largest_context": {"under 100k":{"cold_returns":0,"sessions":1,"tokens":0.1826706,"usd":0.1387033}},
+        "sessions_by_largest_context": {"under 100k":{"cold_returns":0,"sessions":1,"tokens":0.161966,"usd":0.1275556}},
         "typed_after_lifetime": {"1h":0,"5m":0},
         "typed_by_pause": {"15–30m":{"median_context":null,"messages":0},"1–2h":{"median_context":null,"messages":0},"1–5m":{"median_context":null,"messages":0},"2–4h":{"median_context":null,"messages":0},"30–60m":{"median_context":null,"messages":0},"4–8h":{"median_context":null,"messages":0},"5–15m":{"median_context":null,"messages":0},"8–24h":{"median_context":null,"messages":0},"over 1d":{"median_context":null,"messages":0},"under 1m":{"median_context":null,"messages":0}},
         "typed_messages": 0
       },
       "prevalence": {"days_with_cold_return":0,"days_with_interrupt":1,"days_with_retry_wait":1,"left_out_sessions":0,"sessions_over_1d":0,"sessions_over_400k":0,"sessions_with_cold_return":0,"sessions_with_failure_window":1,"sessions_with_question":1},
       "prompt_sizes": {
-        "main": {"under 50k":{"requests":5,"tokens":0.1526402,"usd":0.1057935}},
-        "subagents": {"under 50k":{"requests":1,"tokens":0.03003036,"usd":0.03290987}}
+        "main": {"under 50k":{"requests":5,"tokens":0.1353394,"usd":0.09729076}},
+        "subagents": {"under 50k":{"requests":1,"tokens":0.0266266,"usd":0.03026488}}
       },
-      "prompts": {"all":{"requests":6,"tokens":0.1826706,"usd":0.1387033},"held":{"requests":0,"tokens":0.0,"usd":0.0}},
-      "session_spans": {"1–4h":{"cold_returns":0,"sessions":1,"tokens":0.1826706,"usd":0.1387033}},
+      "prompts": {"all":{"requests":6,"tokens":0.161966,"usd":0.1275556},"held":{"requests":0,"tokens":0.0,"usd":0.0}},
+      "session_spans": {"1–4h":{"cold_returns":0,"sessions":1,"tokens":0.161966,"usd":0.1275556}},
       "sessions": 2,
       "setup": {},
       "spend": {
         "claude-opus-5-5": {
-          "components": {"cache read":{"tokens":0.1672629,"usd":0.04282116},"cache write":{"tokens":0.009235375,"usd":0.04731136},"output":{"tokens":0.002231882,"usd":0.02858394},"rewrite after miss":{"tokens":0.003863465,"usd":0.01976782},"uncached input":{"tokens":0.00007696146,"usd":0.0002190341}},
+          "components": {"cache read":{"tokens":0.1483047,"usd":0.0393796},"cache write":{"tokens":0.008188602,"usd":0.04350891},"output":{"tokens":0.001978912,"usd":0.02628664},"rewrite after miss":{"tokens":0.003425565,"usd":0.01817907},"uncached input":{"tokens":0.00006823835,"usd":0.0002014302}},
           "priced": true,
           "requests": 6,
-          "total": {"tokens":0.1826706,"usd":0.1387033}
+          "total": {"tokens":0.161966,"usd":0.1275556}
         }
       },
       "time": {
@@ -337,32 +346,32 @@ read claude 2 files (0.0 GB), codex 3 files (0.0 GB), pi 3 files (0.0 GB), openc
       },
       "tool_hints": {},
       "tools": {
-        "Agent": {"after":{"tokens":0.0,"usd":0.0},"calls":1,"failed":0,"input_tokens":0.0,"inputs":0,"rent":{"tokens":0.0005130764,"usd":0.006571022},"result_tokens":0.0,"results":0,"single":1,"trips":{"tokens":0.0005130764,"usd":0.006571022}},
-        "AskUserQuestion": {"after":{"tokens":0.0,"usd":0.0},"calls":1,"failed":0,"input_tokens":0.0,"inputs":0,"rent":{"tokens":0.0001026153,"usd":0.001314204},"result_tokens":0.0,"results":0,"single":1,"trips":{"tokens":0.0001026153,"usd":0.001314204}},
+        "Agent": {"after":{"tokens":0.0,"usd":0.0},"calls":1,"failed":0,"input_tokens":0.0,"inputs":0,"rent":{"tokens":0.0004549223,"usd":0.006042905},"result_tokens":0.0,"results":0,"single":1,"trips":{"tokens":0.0004549223,"usd":0.006042905}},
+        "AskUserQuestion": {"after":{"tokens":0.0,"usd":0.0},"calls":1,"failed":0,"input_tokens":0.0,"inputs":0,"rent":{"tokens":0.00009098446,"usd":0.001208581},"result_tokens":0.0,"results":0,"single":1,"trips":{"tokens":0.00009098446,"usd":0.001208581}},
         "Bash": {
-          "after": {"tokens":0.03156959,"usd":0.01642755},
+          "after": {"tokens":0.02799137,"usd":0.01510726},
           "calls": 4,
           "failed": 1,
           "input_tokens": 0.0,
           "inputs": 0,
           "programs": {
-            "cargo": {"after":{"tokens":0.03156959,"usd":0.01642755},"calls":3,"failed":1,"input_tokens":0.0,"inputs":0,"rent":{"tokens":0.0002129267,"usd":0.002737926},"result_tokens":0.0,"results":0,"single":0,"trips":{"tokens":0.0002475594,"usd":0.003175994}},
-            "rm": {"after":{"tokens":0.0,"usd":0.0},"calls":1,"failed":0,"input_tokens":0.0,"inputs":0,"rent":{"tokens":0.000141096,"usd":0.001807031},"result_tokens":0.0,"results":0,"single":0,"trips":{"tokens":0.0001705979,"usd":0.002190341}}
+            "cargo": {"after":{"tokens":0.02799137,"usd":0.01510726},"calls":3,"failed":1,"input_tokens":0.0,"inputs":0,"rent":{"tokens":0.0001887928,"usd":0.002517877},"result_tokens":0.0,"results":0,"single":0,"trips":{"tokens":0.0002195,"usd":0.002920737}},
+            "rm": {"after":{"tokens":0.0,"usd":0.0},"calls":1,"failed":0,"input_tokens":0.0,"inputs":0,"rent":{"tokens":0.0001251036,"usd":0.001661799},"result_tokens":0.0,"results":0,"single":0,"trips":{"tokens":0.0001512617,"usd":0.002014302}}
           },
-          "rent": {"tokens":0.0003540227,"usd":0.004544957},
+          "rent": {"tokens":0.0003138964,"usd":0.004179676},
           "result_tokens": 0.0,
           "results": 0,
           "single": 0,
-          "trips": {"tokens":0.00041944,"usd":0.005366334}
+          "trips": {"tokens":0.000371899,"usd":0.004935039}
         },
-        "mcp": {"after":{"tokens":0.0,"usd":0.0},"calls":1,"failed":0,"input_tokens":0.0,"inputs":0,"rent":{"tokens":0.0002360151,"usd":0.003011718},"result_tokens":0.0,"results":0,"single":0,"trips":{"tokens":0.0001705979,"usd":0.002190341}}
+        "mcp": {"after":{"tokens":0.0,"usd":0.0},"calls":1,"failed":0,"input_tokens":0.0,"inputs":0,"rent":{"tokens":0.0002092643,"usd":0.002769665},"result_tokens":0.0,"results":0,"single":0,"trips":{"tokens":0.0001512617,"usd":0.002014302}}
       },
-      "triggers": {"compaction":{"requests":1,"tokens":0.03003036,"usd":0.03290987},"prompt":{"requests":2,"tokens":0.06006072,"usd":0.06576498},"run":{"requests":2,"tokens":0.06231826,"usd":0.02781733},"subagent":{"requests":1,"tokens":0.03026125,"usd":0.01221115}},
-      "versions": {"unknown":{"held":0,"requests":6,"usd":0.1387033}},
-      "whatif": {"main":{"actual_usd":0.08378053,"requests":5,"simulated_1h_usd":0.3334246,"simulated_5m_usd":0.2170628},"subagents":{"actual_usd":0.02633885,"requests":1,"simulated_1h_usd":0.1511883,"simulated_5m_usd":0.0945132}}
+      "triggers": {"compaction":{"requests":1,"tokens":0.0266266,"usd":0.03026488},"prompt":{"requests":2,"tokens":0.05325321,"usd":0.0604794},"run":{"requests":2,"tokens":0.05525486,"usd":0.02558163},"subagent":{"requests":1,"tokens":0.02683132,"usd":0.01122973}},
+      "versions": {"unknown":{"held":0,"requests":6,"usd":0.1275556}},
+      "whatif": {"main":{"actual_usd":0.07704703,"requests":5,"simulated_1h_usd":0.3066271,"simulated_5m_usd":0.1996173},"subagents":{"actual_usd":0.02422198,"requests":1,"simulated_1h_usd":0.1390372,"simulated_5m_usd":0.08691711}}
     },
     "codex": {
-      "activities": {"building and testing":{"requests":1,"tokens":0.01042828,"usd":0.001259446},"compaction":{"requests":1,"tokens":0.01160835,"usd":0.005859161},"prompt":{"requests":4,"tokens":0.03034847,"usd":0.01286825}},
+      "activities": {"building and testing":{"requests":1,"tokens":0.009246296,"usd":0.001158223},"compaction":{"requests":1,"tokens":0.01029262,"usd":0.005388257},"prompt":{"requests":4,"tokens":0.02690866,"usd":0.01183402}},
       "activity": {"active_days":2,"active_hours":2,"busy_ms":1925000},
       "bench": {"keep_warm_ms":21600000,"min_context":100000,"requests":60,"returns":0},
       "cache_writes": {"main":{"long":0,"short":0},"subagents":{"long":0,"short":0}},
@@ -373,12 +382,12 @@ read claude 2 files (0.0 GB), codex 3 files (0.0 GB), pi 3 files (0.0 GB), openc
           "cache_writes": {"long":0,"short":0},
           "cold_returns": 0,
           "cold_returns_avoidable_usd": 0.0,
-          "effort": {"medium":{"requests":1,"usd":0.003449786}},
+          "effort": {"medium":{"requests":1,"usd":0.003172525}},
           "main_sessions": 1,
           "outcomes": {"commits":0,"pull_requests":0,"pushes":0},
           "requests": 1,
           "rhythm": {"answers":{"count":0,"median_ms":null},"ends":{"count":1,"present":0},"interrupts":0,"keyboard_ms":60000,"messages":1,"question_answers":{"count":0,"median_ms":null},"questions":0,"sittings":1,"typed_while_working":0},
-          "usd": 0.003449786
+          "usd": 0.003172525
         },
         "codex-tui": {
           "active_hours": 1,
@@ -386,12 +395,12 @@ read claude 2 files (0.0 GB), codex 3 files (0.0 GB), pi 3 files (0.0 GB), openc
           "cache_writes": {"long":0,"short":0},
           "cold_returns": 0,
           "cold_returns_avoidable_usd": 0.0,
-          "effort": {"high":{"requests":4,"usd":0.01423721}},
+          "effort": {"high":{"requests":4,"usd":0.01309296}},
           "main_sessions": 1,
           "outcomes": {"commits":0,"pull_requests":0,"pushes":0},
           "requests": 4,
           "rhythm": {"answers":{"count":1,"median_ms":538000},"ends":{"count":1,"present":0},"interrupts":1,"keyboard_ms":120000,"messages":2,"question_answers":{"count":0,"median_ms":null},"questions":0,"sittings":2,"typed_while_working":0},
-          "usd": 0.01423721
+          "usd": 0.01309296
         },
         "unknown": {
           "active_hours": 0,
@@ -399,50 +408,50 @@ read claude 2 files (0.0 GB), codex 3 files (0.0 GB), pi 3 files (0.0 GB), openc
           "cache_writes": {"long":0,"short":0},
           "cold_returns": 0,
           "cold_returns_avoidable_usd": 0.0,
-          "effort": {"unknown":{"requests":1,"usd":0.002245099}},
+          "effort": {"unknown":{"requests":1,"usd":0.002064659}},
           "main_sessions": 1,
           "outcomes": {"commits":0,"pull_requests":0,"pushes":0},
           "requests": 1,
-          "usd": 0.002245099
+          "usd": 0.002064659
         }
       },
       "compactions": {"unknown":1},
-      "content": {"assistant text":{"tokens":0.001815008,"usd":0.001204687},"system prompt":{"tokens":0.01850282,"usd":0.004380681},"tool calls":{"tokens":0.001809877,"usd":0.001204687},"tool results":{"tokens":0.007127914,"usd":0.0007118607},"user prompt":{"tokens":0.0231282,"usd":0.01248494}},
+      "content": {"assistant text":{"tokens":0.001609288,"usd":0.001107866},"system prompt":{"tokens":0.01640564,"usd":0.004028603},"tool calls":{"tokens":0.001604738,"usd":0.001107866},"tool results":{"tokens":0.006320008,"usd":0.000654648},"user prompt":{"tokens":0.02050676,"usd":0.01148152}},
       "distributions": {"answer_ms":{"n":1},"cold_return_usd":{"n":0},"largest_context":{"n":2},"left_out_sessions":0,"session_usd":{"n":2},"turn_ms":{"n":3},"typed_per_session":{"n":2}},
       "effort": {
-        "main": {"high":{"output_tokens":0.0002180575,"requests":4,"usd":0.01423721},"medium":{"output_tokens":0.00002565382,"requests":1,"usd":0.003449786}},
-        "subagents": {"unknown":{"output_tokens":0.00006413455,"requests":1,"usd":0.002245099}}
+        "main": {"high":{"output_tokens":0.000193342,"requests":4,"usd":0.01309296},"medium":{"output_tokens":0.00002274612,"requests":1,"usd":0.003172525}},
+        "subagents": {"unknown":{"output_tokens":0.00005686529,"requests":1,"usd":0.002064659}}
       },
-      "failures": {"after":{"tokens":0.02203663,"usd":0.007118607},"denied":0,"failed":2,"refused":1},
+      "failures": {"after":{"tokens":0.01953891,"usd":0.00654648},"denied":0,"failed":2,"refused":1},
       "handoffs": {"answers":0,"interrupts":1,"questions":0,"turn_ends":2,"typed_while_working":0,"wakes":{"command":0,"other":0,"subagent":0}},
       "main_sessions": 2,
       "misses": {},
-      "origins": {"agent":{"requests":1,"tokens":0.003912207,"usd":0.002245099},"prompt":{"requests":5,"tokens":0.04847289,"usd":0.017687}},
+      "origins": {"agent":{"requests":1,"tokens":0.003468783,"usd":0.002064659},"prompt":{"requests":5,"tokens":0.04297879,"usd":0.01626548}},
       "outcomes": {"commits":0,"pull_requests":0,"pushes":0},
       "pauses": {
         "after_cold_return": null,
         "cold_returns_by_pause": {},
         "cold_returns_started_by": {"background tasks":0,"other":0,"tool results":0,"typed messages":0},
-        "sessions_by_largest_context": {"under 100k":{"cold_returns":0,"sessions":2,"tokens":0.0523851,"usd":0.0199321}},
+        "sessions_by_largest_context": {"under 100k":{"cold_returns":0,"sessions":2,"tokens":0.04644757,"usd":0.01833014}},
         "typed_after_lifetime": {"30m":0},
         "typed_by_pause": {"15–30m":{"median_context":null,"messages":0},"1–2h":{"median_context":null,"messages":0},"1–5m":{"median_context":null,"messages":0},"2–4h":{"median_context":null,"messages":0},"30–60m":{"median_context":null,"messages":0},"4–8h":{"median_context":null,"messages":0},"5–15m":{"median_context":9500,"messages":1},"8–24h":{"median_context":null,"messages":0},"over 1d":{"median_context":null,"messages":0},"under 1m":{"median_context":null,"messages":0}},
         "typed_messages": 1
       },
       "prevalence": {"days_with_cold_return":0,"days_with_interrupt":1,"days_with_retry_wait":0,"left_out_sessions":0,"sessions_over_1d":0,"sessions_over_400k":0,"sessions_with_cold_return":0,"sessions_with_failure_window":1,"sessions_with_question":0},
       "prompt_sizes": {
-        "main": {"under 50k":{"requests":5,"tokens":0.04847289,"usd":0.017687}},
-        "subagents": {"under 50k":{"requests":1,"tokens":0.003912207,"usd":0.002245099}}
+        "main": {"under 50k":{"requests":5,"tokens":0.04297879,"usd":0.01626548}},
+        "subagents": {"under 50k":{"requests":1,"tokens":0.003468783,"usd":0.002064659}}
       },
-      "prompts": {"all":{"requests":6,"tokens":0.0523851,"usd":0.0199321},"held":{"requests":6,"tokens":0.0523851,"usd":0.0199321}},
-      "session_spans": {"under 1h":{"cold_returns":0,"sessions":2,"tokens":0.0523851,"usd":0.0199321}},
+      "prompts": {"all":{"requests":6,"tokens":0.04644757,"usd":0.01833014},"held":{"requests":6,"tokens":0.04644757,"usd":0.01833014}},
+      "session_spans": {"under 1h":{"cold_returns":0,"sessions":2,"tokens":0.04644757,"usd":0.01833014}},
       "sessions": 3,
-      "setup": {"system prompt":{"subagents_usd":0.0,"tokens":0.01850282,"usd":0.004380681}},
+      "setup": {"system prompt":{"subagents_usd":0.0,"tokens":0.01640564,"usd":0.004028603}},
       "spend": {
         "gpt-6-astra": {
-          "components": {"cache read":{"tokens":0.03463266,"usd":0.00295696},"cache write":{"tokens":0.0,"usd":0.0},"output":{"tokens":0.0003078458,"usd":0.002080824},"rewrite after miss":{"tokens":0.004617688,"usd":0.003942613},"uncached input":{"tokens":0.01282691,"usd":0.0109517}},
+          "components": {"cache read":{"tokens":0.03070726,"usd":0.002719307},"cache write":{"tokens":0.0,"usd":0.0},"output":{"tokens":0.0002729534,"usd":0.001913586},"rewrite after miss":{"tokens":0.004094301,"usd":0.003625743},"uncached input":{"tokens":0.01137306,"usd":0.01007151}},
           "priced": true,
           "requests": 6,
-          "total": {"tokens":0.0523851,"usd":0.0199321}
+          "total": {"tokens":0.04644757,"usd":0.01833014}
         }
       },
       "time": {
@@ -456,30 +465,30 @@ read claude 2 files (0.0 GB), codex 3 files (0.0 GB), pi 3 files (0.0 GB), openc
       },
       "tool_hints": {},
       "tools": {
-        "apply_patch": {"after":{"tokens":0.0,"usd":0.0},"calls":1,"failed":0,"input_tokens":0.0,"inputs":0,"rent":{"tokens":0.0000141096,"usd":0.000109517},"result_tokens":0.0,"results":0,"single":0,"trips":{"tokens":0.00001282691,"usd":0.000109517}},
+        "apply_patch": {"after":{"tokens":0.0,"usd":0.0},"calls":1,"failed":0,"input_tokens":0.0,"inputs":0,"rent":{"tokens":0.00001251036,"usd":0.0001007151},"result_tokens":0.0,"results":0,"single":0,"trips":{"tokens":0.00001137306,"usd":0.0001007151}},
         "exec_command": {
-          "after": {"tokens":0.02203663,"usd":0.007118607},
+          "after": {"tokens":0.01953891,"usd":0.00654648},
           "calls": 3,
           "failed": 2,
-          "input_tokens": 0.001655954,
+          "input_tokens": 0.001468262,
           "inputs": 1,
           "programs": {
-            "cargo": {"after":{"tokens":0.01042828,"usd":0.001259446},"calls":2,"failed":1,"input_tokens":0.001655954,"inputs":1,"rent":{"tokens":0.00889931,"usd":0.001642755},"result_tokens":0.007127914,"results":1,"single":2,"trips":{"tokens":0.01050524,"usd":0.001752272}},
-            "python3": {"after":{"tokens":0.01160835,"usd":0.005859161},"calls":1,"failed":1,"input_tokens":0.0,"inputs":0,"rent":{"tokens":7.696146e-6,"usd":0.00005475851},"result_tokens":0.0,"results":0,"single":0,"trips":{"tokens":0.00001282691,"usd":0.000109517}}
+            "cargo": {"after":{"tokens":0.009246296,"usd":0.001158223},"calls":2,"failed":1,"input_tokens":0.001468262,"inputs":1,"rent":{"tokens":0.007890628,"usd":0.001510726},"result_tokens":0.006320008,"results":1,"single":2,"trips":{"tokens":0.009314534,"usd":0.001611441}},
+            "python3": {"after":{"tokens":0.01029262,"usd":0.005388257},"calls":1,"failed":1,"input_tokens":0.0,"inputs":0,"rent":{"tokens":6.823835e-6,"usd":0.00005035754},"result_tokens":0.0,"results":0,"single":0,"trips":{"tokens":0.00001137306,"usd":0.0001007151}}
           },
-          "rent": {"tokens":0.008907006,"usd":0.001697514},
-          "result_tokens": 0.007127914,
+          "rent": {"tokens":0.007897451,"usd":0.001561084},
+          "result_tokens": 0.006320008,
           "results": 1,
           "single": 2,
-          "trips": {"tokens":0.01051807,"usd":0.00186179}
+          "trips": {"tokens":0.009325907,"usd":0.001712156}
         },
-        "other": {"after":{"tokens":0.0,"usd":0.0},"calls":1,"failed":0,"input_tokens":0.0,"inputs":0,"rent":{"tokens":0.00001539229,"usd":0.000109517},"result_tokens":0.0,"results":0,"single":0,"trips":{"tokens":0.00001282691,"usd":0.000109517}}
+        "other": {"after":{"tokens":0.0,"usd":0.0},"calls":1,"failed":0,"input_tokens":0.0,"inputs":0,"rent":{"tokens":0.00001364767,"usd":0.0001007151},"result_tokens":0.0,"results":0,"single":0,"trips":{"tokens":0.00001137306,"usd":0.0001007151}}
       },
-      "triggers": {"compaction":{"requests":1,"tokens":0.01160835,"usd":0.005859161},"prompt":{"requests":4,"tokens":0.03034847,"usd":0.01286825},"run":{"requests":1,"tokens":0.01042828,"usd":0.001259446}},
-      "versions": {"0.166.0-alpha.5.1":{"held":1,"requests":1,"usd":0.003449786},"unknown":{"held":5,"requests":5,"usd":0.01648231}}
+      "triggers": {"compaction":{"requests":1,"tokens":0.01029262,"usd":0.005388257},"prompt":{"requests":4,"tokens":0.02690866,"usd":0.01183402},"run":{"requests":1,"tokens":0.009246296,"usd":0.001158223}},
+      "versions": {"0.166.0-alpha.5.1":{"held":1,"requests":1,"usd":0.003172525},"unknown":{"held":5,"requests":5,"usd":0.01515762}}
     },
     "copilot": {
-      "activities": {"compaction":{"requests":2,"tokens":0.2750898,"usd":0.4041178},"continuation":{"requests":1,"tokens":0.06164613,"usd":0.01527763},"prompt":{"requests":4,"tokens":0.3186474,"usd":0.3180922},"reading":{"requests":2,"tokens":0.02783439,"usd":0.01275873}},
+      "activities": {"compaction":{"requests":2,"tokens":0.24391,"usd":0.3716386},"continuation":{"requests":1,"tokens":0.05465892,"usd":0.01404975},"prompt":{"requests":4,"tokens":0.2825306,"usd":0.2925269},"reading":{"requests":2,"tokens":0.02467954,"usd":0.01173331}},
       "activity": {"active_days":2,"active_hours":2,"busy_ms":117104},
       "bench": {"keep_warm_ms":21600000,"min_context":100000,"requests":60,"returns":0},
       "cache_writes": {"main":{"long":1000,"short":96899},"subagents":{"long":0,"short":21290}},
@@ -490,45 +499,45 @@ read claude 2 files (0.0 GB), codex 3 files (0.0 GB), pi 3 files (0.0 GB), openc
           "cache_writes": {"long":1000,"short":118189},
           "cold_returns": 0,
           "cold_returns_avoidable_usd": 0.0,
-          "effort": {"unknown":{"requests":9,"usd":0.7502464}},
+          "effort": {"unknown":{"requests":9,"usd":0.6899486}},
           "main_sessions": 2,
           "outcomes": {"commits":0,"pull_requests":0,"pushes":0},
           "requests": 9,
           "rhythm": {"answers":{"count":0,"median_ms":null},"ends":{"count":4,"present":1},"interrupts":0,"keyboard_ms":120000,"messages":4,"question_answers":{"count":0,"median_ms":null},"questions":1,"sittings":2,"typed_while_working":1},
-          "usd": 0.7502464
+          "usd": 0.6899486
         }
       },
       "compactions": {"unknown":1},
-      "content": {"assistant text":{"tokens":0.1390424,"usd":0.3914139},"reminders":{"tokens":0.009636857,"usd":0.009527982},"thinking":{"tokens":0.0252177,"usd":0.101358},"tool calls":{"tokens":0.2353379,"usd":0.03011718},"tool results":{"tokens":0.09322726,"usd":0.0186179},"user prompt":{"tokens":0.1807555,"usd":0.1992662}},
+      "content": {"assistant text":{"tokens":0.1232828,"usd":0.3599557},"reminders":{"tokens":0.008544578,"usd":0.008762212},"thinking":{"tokens":0.02235943,"usd":0.0932118},"tool calls":{"tokens":0.2086638,"usd":0.02769665},"tool results":{"tokens":0.08266052,"usd":0.01712156},"user prompt":{"tokens":0.160268,"usd":0.1832511}},
       "distributions": {"answer_ms":{"n":1},"cold_return_usd":{"n":0},"largest_context":{"n":2},"left_out_sessions":0,"session_usd":{"n":2},"turn_ms":{"n":3},"typed_per_session":{"n":2}},
       "effort": {
-        "main": {"unknown":{"output_tokens":0.01333357,"requests":7,"usd":0.6199211}},
-        "subagents": {"unknown":{"output_tokens":0.0006669993,"requests":2,"usd":0.13038}}
+        "main": {"unknown":{"output_tokens":0.01182229,"requests":7,"usd":0.5700977}},
+        "subagents": {"unknown":{"output_tokens":0.000591399,"requests":2,"usd":0.1199013}}
       },
-      "failures": {"after":{"tokens":0.4472346,"usd":0.2776804},"denied":1,"failed":2,"refused":1},
+      "failures": {"after":{"tokens":0.3965433,"usd":0.2553631},"denied":1,"failed":2,"refused":1},
       "handoffs": {"answers":0,"interrupts":0,"questions":1,"turn_ends":3,"typed_while_working":1,"wakes":{"command":0,"other":0,"subagent":0}},
       "main_sessions": 2,
       "misses": {},
-      "origins": {"prompt":{"requests":9,"tokens":0.6832177,"usd":0.7502464}},
+      "origins": {"prompt":{"requests":9,"tokens":0.6057791,"usd":0.6899486}},
       "outcomes": {"commits":0,"pull_requests":0,"pushes":0},
       "pauses": {
         "after_cold_return": null,
         "cold_returns_by_pause": {},
         "cold_returns_started_by": {"background tasks":0,"other":0,"tool results":0,"typed messages":0},
-        "sessions_by_largest_context": {"100–200k":{"cold_returns":0,"sessions":1,"tokens":0.6832177,"usd":0.7502464},"under 100k":{"cold_returns":0,"sessions":1,"tokens":0.0,"usd":0.0}},
+        "sessions_by_largest_context": {"100–200k":{"cold_returns":0,"sessions":1,"tokens":0.6057791,"usd":0.6899486},"under 100k":{"cold_returns":0,"sessions":1,"tokens":0.0,"usd":0.0}},
         "typed_after_lifetime": {"1h":0,"5m":0},
         "typed_by_pause": {"15–30m":{"median_context":null,"messages":0},"1–2h":{"median_context":null,"messages":0},"1–5m":{"median_context":176733,"messages":1},"2–4h":{"median_context":null,"messages":0},"30–60m":{"median_context":null,"messages":0},"4–8h":{"median_context":null,"messages":0},"5–15m":{"median_context":null,"messages":0},"8–24h":{"median_context":null,"messages":0},"over 1d":{"median_context":null,"messages":0},"under 1m":{"median_context":null,"messages":0}},
         "typed_messages": 1
       },
       "prevalence": {"days_with_cold_return":0,"days_with_interrupt":0,"days_with_retry_wait":0,"left_out_sessions":0,"sessions_over_1d":0,"sessions_over_400k":0,"sessions_with_cold_return":0,"sessions_with_failure_window":1,"sessions_with_question":1},
       "prompt_sizes": {
-        "main": {"100–200k":{"requests":2,"tokens":0.4472346,"usd":0.2776804},"under 50k":{"requests":5,"tokens":0.1810582,"usd":0.3422407}},
-        "subagents": {"under 50k":{"requests":2,"tokens":0.05492483,"usd":0.13038}}
+        "main": {"100–200k":{"requests":2,"tokens":0.3965433,"usd":0.2553631},"under 50k":{"requests":5,"tokens":0.1605364,"usd":0.3147346}},
+        "subagents": {"under 50k":{"requests":2,"tokens":0.04869943,"usd":0.1199013}}
       },
-      "prompts": {"all":{"requests":9,"tokens":0.6832177,"usd":0.7502464},"held":{"requests":9,"tokens":0.6832177,"usd":0.7502464}},
-      "session_spans": {"under 1h":{"cold_returns":0,"sessions":2,"tokens":0.6832177,"usd":0.7502464}},
+      "prompts": {"all":{"requests":9,"tokens":0.6057791,"usd":0.6899486},"held":{"requests":9,"tokens":0.6057791,"usd":0.6899486}},
+      "session_spans": {"under 1h":{"cold_returns":0,"sessions":2,"tokens":0.6057791,"usd":0.6899486}},
       "sessions": 2,
-      "setup": {"other":{"subagents_usd":0.0,"tokens":0.009636857,"usd":0.009527982}},
+      "setup": {"other":{"subagents_usd":0.0,"tokens":0.008544578,"usd":0.008762212}},
       "spend": {
         "claude-fable-5-1": {
           "components": {"cache read":{"tokens":0.0,"usd":0.0},"cache write":{"tokens":0.0,"usd":0.0},"output":{"tokens":0.0,"usd":0.0},"rewrite after miss":{"tokens":0.0,"usd":0.0},"uncached input":{"tokens":0.0,"usd":0.0}},
@@ -537,16 +546,16 @@ read claude 2 files (0.0 GB), codex 3 files (0.0 GB), pi 3 files (0.0 GB), openc
           "total": {"tokens":0.0,"usd":0.0}
         },
         "claude-fable-5-2": {
-          "components": {"cache read":{"tokens":0.5162703,"usd":0.0440806},"cache write":{"tokens":0.0339772,"usd":0.1483408},"output":{"tokens":0.01389667,"usd":0.2373234},"rewrite after miss":{"tokens":0.06028648,"usd":0.257365},"uncached input":{"tokens":0.00004617688,"usd":0.0001642755}},
+          "components": {"cache read":{"tokens":0.4577542,"usd":0.04053782},"cache write":{"tokens":0.03012609,"usd":0.1364186},"output":{"tokens":0.01232157,"usd":0.2182496},"rewrite after miss":{"tokens":0.05345337,"usd":0.2366804},"uncached input":{"tokens":0.00004094301,"usd":0.0001510726}},
           "priced": true,
           "requests": 6,
-          "total": {"tokens":0.6244768,"usd":0.6872194}
+          "total": {"tokens":0.5536962,"usd":0.6319871}
         },
         "claude-sonnet-5-5": {
-          "components": {"cache read":{"tokens":0.0,"usd":0.0},"cache write":{"tokens":0.0586318,"usd":0.06258898},"output":{"tokens":0.000103898,"usd":0.0004380681},"rewrite after miss":{"tokens":0.0,"usd":0.0},"uncached input":{"tokens":5.130764e-6,"usd":0.0}},
+          "components": {"cache read":{"tokens":0.0,"usd":0.0},"cache write":{"tokens":0.05198625,"usd":0.05755867},"output":{"tokens":0.00009212177,"usd":0.0004028603},"rewrite after miss":{"tokens":0.0,"usd":0.0},"uncached input":{"tokens":4.549223e-6,"usd":0.0}},
           "priced": true,
           "requests": 1,
-          "total": {"tokens":0.05874083,"usd":0.06302705}
+          "total": {"tokens":0.05208292,"usd":0.05796153}
         }
       },
       "time": {
@@ -560,97 +569,214 @@ read claude 2 files (0.0 GB), codex 3 files (0.0 GB), pi 3 files (0.0 GB), openc
       },
       "tool_hints": {},
       "tools": {
-        "ask_user": {"after":{"tokens":0.0,"usd":0.0},"calls":1,"failed":0,"input_tokens":0.008172024,"inputs":1,"rent":{"tokens":0.008209222,"usd":0.001314204},"result_tokens":0.0,"results":1,"single":0,"trips":{"tokens":0.02673641,"usd":0.01642755}},
+        "ask_user": {"after":{"tokens":0.0,"usd":0.0},"calls":1,"failed":0,"input_tokens":0.007245775,"inputs":1,"rent":{"tokens":0.007278757,"usd":0.001208581},"result_tokens":0.0,"results":1,"single":0,"trips":{"tokens":0.023706,"usd":0.01510726}},
         "bash": {
-          "after": {"tokens":0.2328161,"usd":0.1374986},
+          "after": {"tokens":0.2064278,"usd":0.1264478},
           "calls": 3,
           "failed": 1,
-          "input_tokens": 0.1053897,
+          "input_tokens": 0.09344446,
           "inputs": 3,
           "programs": {
-            "cargo": {"after":{"tokens":0.2328161,"usd":0.1374986},"calls":2,"failed":1,"input_tokens":0.07377397,"inputs":2,"rent":{"tokens":0.1506046,"usd":0.02075348},"result_tokens":0.04258278,"results":2,"single":0,"trips":{"tokens":0.1401353,"usd":0.03307414}},
-            "git": {"after":{"tokens":0.0,"usd":0.0},"calls":1,"failed":0,"input_tokens":0.03161577,"inputs":1,"rent":{"tokens":0.0561498,"usd":0.004818749},"result_tokens":0.009417517,"results":1,"single":0,"trips":{"tokens":0.1133989,"usd":0.01670135}}
+            "cargo": {"after":{"tokens":0.2064278,"usd":0.1264478},"calls":2,"failed":1,"input_tokens":0.06541214,"inputs":2,"rent":{"tokens":0.1335345,"usd":0.01908551},"result_tokens":0.03775628,"results":2,"single":0,"trips":{"tokens":0.1242518,"usd":0.03041595}},
+            "git": {"after":{"tokens":0.0,"usd":0.0},"calls":1,"failed":0,"input_tokens":0.02803231,"inputs":1,"rent":{"tokens":0.04978556,"usd":0.004431463},"result_tokens":0.008350099,"results":1,"single":0,"trips":{"tokens":0.1005458,"usd":0.01535905}}
           },
-          "rent": {"tokens":0.2067557,"usd":0.02562698},
-          "result_tokens": 0.05200029,
+          "rent": {"tokens":0.1833212,"usd":0.02356733},
+          "result_tokens": 0.04610638,
           "results": 3,
           "single": 0,
-          "trips": {"tokens":0.2535341,"usd":0.04977549}
+          "trips": {"tokens":0.2247976,"usd":0.045775}
         },
-        "edit": {"after":{"tokens":0.0,"usd":0.0},"calls":1,"failed":0,"input_tokens":0.01213426,"inputs":1,"rent":{"tokens":0.01218941,"usd":0.001971307},"result_tokens":0.0,"results":1,"single":0,"trips":{"tokens":0.02673641,"usd":0.01642755}},
-        "grep": {"after":{"tokens":0.0,"usd":0.0},"calls":1,"failed":0,"input_tokens":0.0119534,"inputs":1,"rent":{"tokens":0.02064491,"usd":0.006023437},"result_tokens":0.008537591,"results":1,"single":1,"trips":{"tokens":0.02747524,"usd":0.00662578}},
-        "other": {"after":{"tokens":0.0,"usd":0.0},"calls":2,"failed":0,"input_tokens":0.01312449,"inputs":2,"rent":{"tokens":0.01887993,"usd":0.004709232},"result_tokens":0.005696431,"results":2,"single":0,"trips":{"tokens":0.0534741,"usd":0.03280035}},
-        "read_bash": {"after":{"tokens":0.2144185,"usd":0.1401818},"calls":1,"failed":1,"input_tokens":0.006686668,"inputs":1,"rent":{"tokens":0.00671617,"usd":0.00109517},"result_tokens":0.0,"results":1,"single":0,"trips":{"tokens":0.02673641,"usd":0.01642755}},
-        "task": {"after":{"tokens":0.0,"usd":0.0},"calls":1,"failed":0,"input_tokens":0.03244182,"inputs":1,"rent":{"tokens":0.04076007,"usd":0.005968678},"result_tokens":0.008172024,"results":1,"single":0,"trips":{"tokens":0.02673641,"usd":0.01642755}},
-        "view": {"after":{"tokens":0.0,"usd":0.0},"calls":2,"failed":0,"input_tokens":0.01040134,"inputs":1,"rent":{"tokens":0.01440975,"usd":0.002026065},"result_tokens":0.003962232,"results":1,"single":1,"trips":{"tokens":0.02673641,"usd":0.01642755}}
+        "edit": {"after":{"tokens":0.0,"usd":0.0},"calls":1,"failed":0,"input_tokens":0.01075891,"inputs":1,"rent":{"tokens":0.01080782,"usd":0.001812871},"result_tokens":0.0,"results":1,"single":0,"trips":{"tokens":0.023706,"usd":0.01510726}},
+        "grep": {"after":{"tokens":0.0,"usd":0.0},"calls":1,"failed":0,"input_tokens":0.01059855,"inputs":1,"rent":{"tokens":0.01830494,"usd":0.005539329},"result_tokens":0.007569907,"results":1,"single":1,"trips":{"tokens":0.02436109,"usd":0.006093262}},
+        "other": {"after":{"tokens":0.0,"usd":0.0},"calls":2,"failed":0,"input_tokens":0.01163691,"inputs":2,"rent":{"tokens":0.01674,"usd":0.004330748},"result_tokens":0.005050775,"results":2,"single":0,"trips":{"tokens":0.04741314,"usd":0.03016417}},
+        "read_bash": {"after":{"tokens":0.1901154,"usd":0.1289153},"calls":1,"failed":1,"input_tokens":0.005928775,"inputs":1,"rent":{"tokens":0.005954933,"usd":0.001007151},"result_tokens":0.0,"results":1,"single":0,"trips":{"tokens":0.023706,"usd":0.01510726}},
+        "task": {"after":{"tokens":0.0,"usd":0.0},"calls":1,"failed":0,"input_tokens":0.02876474,"inputs":1,"rent":{"tokens":0.03614017,"usd":0.005488972},"result_tokens":0.007245775,"results":1,"single":0,"trips":{"tokens":0.023706,"usd":0.01510726}},
+        "view": {"after":{"tokens":0.0,"usd":0.0},"calls":2,"failed":0,"input_tokens":0.009222413,"inputs":1,"rent":{"tokens":0.01277649,"usd":0.001863229},"result_tokens":0.003513138,"results":1,"single":1,"trips":{"tokens":0.023706,"usd":0.01510726}}
       },
-      "triggers": {"compaction":{"requests":2,"tokens":0.2750898,"usd":0.4041178},"continuation":{"requests":1,"tokens":0.06164613,"usd":0.01527763},"lookup":{"requests":2,"tokens":0.02783439,"usd":0.01275873},"prompt":{"requests":4,"tokens":0.3186474,"usd":0.3180922}},
-      "versions": {"1.0.116":{"held":7,"requests":7,"usd":0.7502464},"1.0.85":{"held":2,"requests":2,"usd":0.0}},
-      "whatif": {"main":{"actual_usd":0.3935494,"requests":5,"simulated_1h_usd":1.289837,"simulated_5m_usd":0.8185303},"subagents":{"actual_usd":0.1189903,"requests":2,"simulated_1h_usd":0.1889169,"simulated_5m_usd":0.1189355}}
+      "triggers": {"compaction":{"requests":2,"tokens":0.24391,"usd":0.3716386},"continuation":{"requests":1,"tokens":0.05465892,"usd":0.01404975},"lookup":{"requests":2,"tokens":0.02467954,"usd":0.01173331},"prompt":{"requests":4,"tokens":0.2825306,"usd":0.2925269}},
+      "versions": {"1.0.116":{"held":7,"requests":7,"usd":0.6899486},"1.0.85":{"held":2,"requests":2,"usd":0.0}},
+      "whatif": {"main":{"actual_usd":0.3619196,"requests":5,"simulated_1h_usd":1.186172,"simulated_5m_usd":0.7527445},"subagents":{"actual_usd":0.1094269,"requests":2,"simulated_1h_usd":0.1737335,"simulated_5m_usd":0.1093766}}
+    },
+    "junie": {
+      "activities": {"editing":{"requests":1,"tokens":0.03673498,"usd":0.03464599},"prompt":{"requests":3,"tokens":0.03709891,"usd":0.03011381},"reading":{"requests":1,"tokens":0.005345337,"usd":0.001460369},"subagents":{"requests":1,"tokens":0.03241322,"usd":0.01334475},"unknown":{"requests":2,"tokens":0.001751451,"usd":0.0008560782}},
+      "activity": {"active_days":1,"active_hours":2,"busy_ms":22100},
+      "bench": {"keep_warm_ms":21600000,"min_context":100000,"requests":60,"returns":0},
+      "cache_writes": {"main":{"long":0,"short":25000},"subagents":{"long":0,"short":0}},
+      "clients": {
+        "unknown": {
+          "active_hours": 2,
+          "avoidable_usd": 0.0253802,
+          "cache_writes": {"long":0,"short":25000},
+          "cold_returns": 0,
+          "cold_returns_avoidable_usd": 0.0,
+          "effort": {"high":{"requests":2,"usd":0.04003424},"medium":{"requests":1,"usd":0.03464599},"unknown":{"requests":5,"usd":0.005690402}},
+          "main_sessions": 2,
+          "outcomes": {"commits":1,"pull_requests":0,"pushes":0},
+          "requests": 8,
+          "rhythm": {"answers":{"count":0,"median_ms":null},"ends":{"count":1,"present":0},"interrupts":1,"keyboard_ms":120000,"messages":2,"question_answers":{"count":1,"median_ms":3900},"questions":1,"sittings":2,"typed_while_working":0},
+          "usd": 0.08037063
+        }
+      },
+      "compactions": {},
+      "content": {"assistant text":{"tokens":0.0006186944,"usd":0.002316447},"reminders":{"tokens":0.01130141,"usd":0.01082687},"system prompt":{"tokens":0.03390422,"usd":0.02190553},"thinking":{"tokens":0.0001569482,"usd":0.0005035754},"tool calls":{"tokens":0.003258381,"usd":0.005740759},"tool results":{"tokens":0.001315863,"usd":0.0005539329},"tool schemas":{"tokens":0.04520563,"usd":0.03449491},"unknown":{"tokens":0.001705959,"usd":0.0007553631},"user prompt":{"tokens":0.01587679,"usd":0.003222882}},
+      "distributions": {"answer_ms":{"n":0},"cold_return_usd":{"n":0},"largest_context":{"n":2},"left_out_sessions":0,"session_usd":{"n":2},"turn_ms":{"n":2},"typed_per_session":{"n":2}},
+      "effort": {
+        "main": {"high":{"output_tokens":0.001023575,"requests":2,"usd":0.04003424},"medium":{"output_tokens":0.0003411917,"requests":1,"usd":0.03464599},"unknown":{"output_tokens":0.0001364767,"requests":1,"usd":0.0}},
+        "subagents": {"unknown":{"output_tokens":0.000386684,"requests":4,"usd":0.005690402}}
+      },
+      "failures": {"after":{"tokens":0.06914819,"usd":0.04799073},"denied":0,"failed":1,"refused":0},
+      "handoffs": {"answers":1,"interrupts":1,"questions":1,"turn_ends":1,"typed_while_working":0,"wakes":{"command":0,"other":0,"subagent":0}},
+      "main_sessions": 2,
+      "misses": {"model switch":{"avoidable_usd":0.0253802,"misses":1,"tokens":0.03184456}},
+      "origins": {"prompt":{"requests":8,"tokens":0.1133439,"usd":0.08037063}},
+      "outcomes": {"commits":1,"pull_requests":0,"pushes":0},
+      "pauses": {
+        "after_cold_return": null,
+        "cold_returns_by_pause": {},
+        "cold_returns_started_by": {"background tasks":0,"other":0,"tool results":0,"typed messages":0},
+        "sessions_by_largest_context": {"under 100k":{"cold_returns":0,"sessions":2,"tokens":0.1133439,"usd":0.08037063}},
+        "typed_after_lifetime": {"1h":0,"30m":0,"5m":0},
+        "typed_by_pause": {"15–30m":{"median_context":null,"messages":0},"1–2h":{"median_context":null,"messages":0},"1–5m":{"median_context":null,"messages":0},"2–4h":{"median_context":null,"messages":0},"30–60m":{"median_context":null,"messages":0},"4–8h":{"median_context":null,"messages":0},"5–15m":{"median_context":null,"messages":0},"8–24h":{"median_context":null,"messages":0},"over 1d":{"median_context":null,"messages":0},"under 1m":{"median_context":null,"messages":0}},
+        "typed_messages": 0
+      },
+      "prevalence": {"days_with_cold_return":0,"days_with_interrupt":1,"days_with_retry_wait":0,"left_out_sessions":0,"sessions_over_1d":0,"sessions_over_400k":0,"sessions_with_cold_return":0,"sessions_with_failure_window":1,"sessions_with_question":1},
+      "prompt_sizes": {
+        "main": {"under 50k":{"requests":4,"tokens":0.1015842,"usd":0.07468023}},
+        "subagents": {"under 50k":{"requests":4,"tokens":0.01175974,"usd":0.005690402}}
+      },
+      "prompts": {"all":{"requests":8,"tokens":0.1133439,"usd":0.08037063},"held":{"requests":6,"tokens":0.1115924,"usd":0.07951455}},
+      "session_spans": {"under 1h":{"cold_returns":0,"sessions":2,"tokens":0.1133439,"usd":0.08037063}},
+      "sessions": 2,
+      "setup": {"instructions":{"subagents_usd":0.0,"tokens":0.006780617,"usd":0.006647195},"other":{"subagents_usd":0.0,"tokens":0.001130482,"usd":0.001007151},"skills":{"subagents_usd":0.0,"tokens":0.003390309,"usd":0.003122167},"system prompt":{"subagents_usd":0.0,"tokens":0.03390422,"usd":0.02190553},"tool schemas":{"subagents_usd":0.0,"tokens":0.04520563,"usd":0.03449491}},
+      "spend": {
+        "Qwen3.8-27B-Q6_K": {
+          "components": {"cache read":{"tokens":0.0,"usd":0.0},"cache write":{"tokens":0.0,"usd":0.0},"output":{"tokens":0.0001592228,"usd":0.0},"rewrite after miss":{"tokens":0.0,"usd":0.0},"uncached input":{"tokens":0.009667099,"usd":0.0}},
+          "priced": false,
+          "requests": 2,
+          "total": {"tokens":0.009826322,"usd":0.0}
+        },
+        "claude-haiku-4-5": {
+          "components": {"cache read":{"tokens":0.004549223,"usd":0.0003021452},"cache write":{"tokens":0.0,"usd":0.0},"output":{"tokens":0.0003639379,"usd":0.001208581},"rewrite after miss":{"tokens":0.0,"usd":0.0},"uncached input":{"tokens":0.006255182,"usd":0.004129318}},
+          "priced": true,
+          "requests": 3,
+          "total": {"tokens":0.01116834,"usd":0.005690402}
+        },
+        "claude-sonnet-5-5": {
+          "components": {"cache read":{"tokens":0.02274612,"usd":0.001007151},"cache write":{"tokens":0.02843264,"usd":0.03147346},"output":{"tokens":0.001023575,"usd":0.004532178},"rewrite after miss":{"tokens":0.0,"usd":0.0},"uncached input":{"tokens":0.003411917,"usd":0.003021452}},
+          "priced": true,
+          "requests": 2,
+          "total": {"tokens":0.05561425,"usd":0.04003424}
+        },
+        "gpt-6-astra": {
+          "components": {"cache read":{"tokens":0.0,"usd":0.0},"cache write":{"tokens":0.0,"usd":0.0},"output":{"tokens":0.0003411917,"usd":0.002417162},"rewrite after miss":{"tokens":0.03184456,"usd":0.02820022},"uncached input":{"tokens":0.004549223,"usd":0.004028603}},
+          "priced": true,
+          "requests": 1,
+          "total": {"tokens":0.03673498,"usd":0.03464599}
+        }
+      },
+      "time": {
+        "kinds": {"editing":{"after_turns_ms":0,"ms":1200},"model":{"after_turns_ms":0,"ms":11100},"nothing":{"after_turns_ms":0,"ms":2800},"subagents":{"after_turns_ms":0,"ms":7000}},
+        "longest_ms": 3900,
+        "requests": 8,
+        "retried": 0,
+        "retried_by_error": {"auth":0,"connection":0,"other":0,"rate_limit":0,"server":0,"sleep":0,"timeout":0},
+        "slow": 0,
+        "slow_main": 0
+      },
+      "tool_hints": {},
+      "tools": {
+        "ask_user": {"after":{"tokens":0.0,"usd":0.0},"calls":1,"failed":0,"input_tokens":0.00002502073,"inputs":1,"rent":{"tokens":0.0001762824,"usd":0.0007050055},"result_tokens":0.0,"results":1,"single":0,"trips":{"tokens":0.01232043,"usd":0.01158223}},
+        "bash": {
+          "after": {"tokens":0.06914819,"usd":0.04799073},
+          "calls": 2,
+          "failed": 1,
+          "input_tokens": 4.549223e-6,
+          "inputs": 1,
+          "programs": {
+            "cargo": {"after":{"tokens":0.06914819,"usd":0.04799073},"calls":1,"failed":1,"input_tokens":4.549223e-6,"inputs":1,"rent":{"tokens":0.00006368912,"usd":0.0001510726},"result_tokens":0.00001478498,"results":1,"single":0,"trips":{"tokens":0.005382868,"usd":0.002115017}},
+            "git": {"after":{"tokens":0.0,"usd":0.0},"calls":1,"failed":0,"input_tokens":0.0,"inputs":0,"rent":{"tokens":0.0001319275,"usd":0.0009567932},"result_tokens":0.0,"results":0,"single":1,"trips":{"tokens":0.0003411917,"usd":0.002417162}}
+          },
+          "rent": {"tokens":0.0001967539,"usd":0.001057508},
+          "result_tokens": 0.00001478498,
+          "results": 1,
+          "single": 1,
+          "trips": {"tokens":0.00572406,"usd":0.004532178}
+        },
+        "create": {"after":{"tokens":0.0,"usd":0.0},"calls":1,"failed":0,"input_tokens":0.00003411917,"inputs":1,"rent":{"tokens":0.0002513446,"usd":0.0009567932},"result_tokens":0.00001251036,"results":1,"single":0,"trips":{"tokens":0.01232043,"usd":0.01158223}},
+        "edit": {"after":{"tokens":0.0,"usd":0.0},"calls":1,"failed":0,"input_tokens":0.00003639379,"inputs":1,"rent":{"tokens":0.0002615803,"usd":0.001007151},"result_tokens":0.00001137306,"results":1,"single":0,"trips":{"tokens":0.01232043,"usd":0.01158223}},
+        "open": {"after":{"tokens":0.0,"usd":0.0},"calls":2,"failed":0,"input_tokens":0.001835612,"inputs":2,"rent":{"tokens":0.003192417,"usd":0.001258938},"result_tokens":0.001147542,"results":2,"single":1,"trips":{"tokens":0.01061447,"usd":0.003222882}},
+        "other": {"after":{"tokens":0.0,"usd":0.0},"calls":1,"failed":0,"input_tokens":0.00001478498,"inputs":1,"rent":{"tokens":0.0001046321,"usd":0.0003021452},"result_tokens":6.823835e-6,"results":1,"single":0,"trips":{"tokens":0.005382868,"usd":0.002115017}},
+        "search": {"after":{"tokens":0.0,"usd":0.0},"calls":1,"failed":0,"input_tokens":0.00001137306,"inputs":1,"rent":{"tokens":0.0001012202,"usd":0.0002517877},"result_tokens":0.00001364767,"results":1,"single":0,"trips":{"tokens":0.005382868,"usd":0.002115017}},
+        "skill": {"after":{"tokens":0.0,"usd":0.0},"calls":1,"failed":0,"input_tokens":4.549223e-6,"inputs":1,"rent":{"tokens":0.00004208031,"usd":0.0001007151},"result_tokens":4.549223e-6,"results":1,"single":0,"trips":{"tokens":0.005382868,"usd":0.002115017}},
+        "spawn_subagent": {"after":{"tokens":0.0,"usd":0.0},"calls":1,"failed":0,"input_tokens":0.00003184456,"inputs":1,"rent":{"tokens":0.0002479327,"usd":0.0007050055},"result_tokens":0.00002160881,"results":1,"single":0,"trips":{"tokens":0.005382868,"usd":0.002115017}}
+      },
+      "triggers": {"edit":{"requests":1,"tokens":0.03673498,"usd":0.03464599},"lookup":{"requests":1,"tokens":0.005345337,"usd":0.001460369},"prompt":{"requests":3,"tokens":0.03709891,"usd":0.03011381},"subagent":{"requests":1,"tokens":0.03241322,"usd":0.01334475},"unknown":{"requests":2,"tokens":0.001751451,"usd":0.0008560782}},
+      "versions": {"unknown":{"held":6,"requests":8,"usd":0.08037063}},
+      "whatif": {"main":{"actual_usd":0.03550206,"requests":2,"simulated_1h_usd":0.05740759,"simulated_5m_usd":0.03625743},"subagents":{"actual_usd":0.004481821,"requests":3,"simulated_1h_usd":0.008611139,"simulated_5m_usd":0.005488972}}
     },
     "opencode": {
-      "activities": {"compaction":{"requests":3,"tokens":0.005246206,"usd":0.005859161},"unknown":{"requests":9,"tokens":0.03992376,"usd":0.04610667}},
+      "activities": {"compaction":{"requests":3,"tokens":0.004651581,"usd":0.005388257},"unknown":{"requests":9,"tokens":0.03539864,"usd":0.04240105}},
       "activity": {"active_days":1,"active_hours":1,"busy_ms":604880},
       "bench": {"keep_warm_ms":21600000,"min_context":100000,"requests":60,"returns":0},
       "cache_writes": {"main":{"long":0,"short":5300},"subagents":{"long":0,"short":0}},
       "clients": {
         "unknown": {
           "active_hours": 1,
-          "avoidable_usd": 0.01160881,
+          "avoidable_usd": 0.0106758,
           "cache_writes": {"long":0,"short":5300},
           "cold_returns": 0,
           "cold_returns_avoidable_usd": 0.0,
-          "effort": {"unknown":{"requests":12,"usd":0.05196583}},
+          "effort": {"unknown":{"requests":12,"usd":0.0477893}},
           "main_sessions": 3,
           "outcomes": {"commits":0,"pull_requests":0,"pushes":0},
           "requests": 12,
           "rhythm": {"answers":{"count":0,"median_ms":null},"ends":{"count":3,"present":0},"interrupts":0,"keyboard_ms":0,"messages":0,"question_answers":{"count":0,"median_ms":null},"questions":0,"sittings":0,"typed_while_working":0},
-          "usd": 0.05196583
+          "usd": 0.0477893
         }
       },
       "compactions": {"auto":2,"manual":1},
-      "content": {"assistant text":{"tokens":0.001661085,"usd":0.01045888},"thinking":{"tokens":0.00002565382,"usd":0.0001642755},"unknown":{"tokens":0.04348322,"usd":0.04139744}},
+      "content": {"assistant text":{"tokens":0.001472811,"usd":0.00961829},"thinking":{"tokens":0.00002274612,"usd":0.0001510726},"unknown":{"tokens":0.03855467,"usd":0.0380703}},
       "distributions": {"answer_ms":{"n":0},"cold_return_usd":{"n":0},"largest_context":{"n":3},"left_out_sessions":0,"session_usd":{"n":3},"turn_ms":{"n":0},"typed_per_session":{"n":3}},
       "effort": {
-        "main": {"unknown":{"output_tokens":0.001622604,"requests":10,"usd":0.04993977}},
-        "subagents": {"unknown":{"output_tokens":0.00006413455,"requests":2,"usd":0.002026065}}
+        "main": {"unknown":{"output_tokens":0.001438692,"requests":10,"usd":0.04592608}},
+        "subagents": {"unknown":{"output_tokens":0.00005686529,"requests":2,"usd":0.001863229}}
       },
       "failures": {"after":{"tokens":0.0,"usd":0.0},"denied":0,"failed":0,"refused":0},
       "handoffs": {"answers":0,"interrupts":0,"questions":0,"turn_ends":0,"typed_while_working":0,"wakes":{"command":0,"other":0,"subagent":0}},
       "main_sessions": 3,
-      "misses": {"compaction call":{"avoidable_usd":0.01160881,"misses":2,"tokens":0.01006912}},
-      "origins": {"prompt":{"requests":12,"tokens":0.04516996,"usd":0.05196583}},
+      "misses": {"compaction call":{"avoidable_usd":0.0106758,"misses":2,"tokens":0.00892785}},
+      "origins": {"prompt":{"requests":12,"tokens":0.04005022,"usd":0.0477893}},
       "outcomes": {"commits":0,"pull_requests":0,"pushes":0},
       "pauses": {
         "after_cold_return": null,
         "cold_returns_by_pause": {},
         "cold_returns_started_by": {"background tasks":0,"other":0,"tool results":0,"typed messages":0},
-        "sessions_by_largest_context": {"under 100k":{"cold_returns":0,"sessions":3,"tokens":0.04516996,"usd":0.05196583}},
+        "sessions_by_largest_context": {"under 100k":{"cold_returns":0,"sessions":3,"tokens":0.04005022,"usd":0.0477893}},
         "typed_after_lifetime": {"1h":0,"5m":0},
         "typed_by_pause": {"15–30m":{"median_context":null,"messages":0},"1–2h":{"median_context":null,"messages":0},"1–5m":{"median_context":null,"messages":0},"2–4h":{"median_context":null,"messages":0},"30–60m":{"median_context":null,"messages":0},"4–8h":{"median_context":null,"messages":0},"5–15m":{"median_context":null,"messages":0},"8–24h":{"median_context":null,"messages":0},"over 1d":{"median_context":null,"messages":0},"under 1m":{"median_context":null,"messages":0}},
         "typed_messages": 0
       },
       "prevalence": {"days_with_cold_return":0,"days_with_interrupt":0,"days_with_retry_wait":0,"left_out_sessions":0,"sessions_over_1d":0,"sessions_over_400k":0,"sessions_with_cold_return":0,"sessions_with_failure_window":0,"sessions_with_question":0},
       "prompt_sizes": {
-        "main": {"under 50k":{"requests":10,"tokens":0.03992376,"usd":0.04993977}},
-        "subagents": {"under 50k":{"requests":2,"tokens":0.005246206,"usd":0.002026065}}
+        "main": {"under 50k":{"requests":10,"tokens":0.03539864,"usd":0.04592608}},
+        "subagents": {"under 50k":{"requests":2,"tokens":0.004651581,"usd":0.001863229}}
       },
-      "prompts": {"all":{"requests":12,"tokens":0.04516996,"usd":0.05196583},"held":{"requests":0,"tokens":0.0,"usd":0.0}},
-      "session_spans": {"under 1h":{"cold_returns":0,"sessions":3,"tokens":0.04516996,"usd":0.05196583}},
+      "prompts": {"all":{"requests":12,"tokens":0.04005022,"usd":0.0477893},"held":{"requests":0,"tokens":0.0,"usd":0.0}},
+      "session_spans": {"under 1h":{"cold_returns":0,"sessions":3,"tokens":0.04005022,"usd":0.0477893}},
       "sessions": 4,
       "setup": {},
       "spend": {
         "claude-haiku-4-5": {
-          "components": {"cache read":{"tokens":0.002565382,"usd":0.0001642755},"cache write":{"tokens":0.0,"usd":0.0},"output":{"tokens":0.00006413455,"usd":0.0002190341},"rewrite after miss":{"tokens":0.0,"usd":0.0},"uncached input":{"tokens":0.00261669,"usd":0.001697514}},
+          "components": {"cache read":{"tokens":0.002274612,"usd":0.0001510726},"cache write":{"tokens":0.0,"usd":0.0},"output":{"tokens":0.00005686529,"usd":0.0002014302},"rewrite after miss":{"tokens":0.0,"usd":0.0},"uncached input":{"tokens":0.002320104,"usd":0.001561084}},
           "priced": true,
           "requests": 2,
-          "total": {"tokens":0.005246206,"usd":0.002026065}
+          "total": {"tokens":0.004651581,"usd":0.001863229}
         },
         "claude-sonnet-4-5": {
-          "components": {"cache read":{"tokens":0.01013326,"usd":0.001314204},"cache write":{"tokens":0.006798262,"usd":0.01089694},"output":{"tokens":0.001622604,"usd":0.01040412},"rewrite after miss":{"tokens":0.01006912,"usd":0.01292301},"uncached input":{"tokens":0.01130051,"usd":0.01445625}},
+          "components": {"cache read":{"tokens":0.008984716,"usd":0.001208581},"cache write":{"tokens":0.006027721,"usd":0.01002115},"output":{"tokens":0.001438692,"usd":0.009567932},"rewrite after miss":{"tokens":0.00892785,"usd":0.01188438},"uncached input":{"tokens":0.01001966,"usd":0.01329439}},
           "priced": true,
           "requests": 10,
-          "total": {"tokens":0.03992376,"usd":0.04993977}
+          "total": {"tokens":0.03539864,"usd":0.04592608}
         }
       },
       "time": {
@@ -664,73 +790,73 @@ read claude 2 files (0.0 GB), codex 3 files (0.0 GB), pi 3 files (0.0 GB), openc
       },
       "tool_hints": {},
       "tools": {},
-      "triggers": {"compaction":{"requests":3,"tokens":0.005246206,"usd":0.005859161},"unknown":{"requests":9,"tokens":0.03992376,"usd":0.04610667}},
-      "versions": {"unknown":{"held":0,"requests":12,"usd":0.05196583}},
-      "whatif": {"main":{"actual_usd":0.03953565,"requests":10,"simulated_1h_usd":0.04084985,"simulated_5m_usd":0.0266674},"subagents":{"actual_usd":0.00186179,"requests":2,"simulated_1h_usd":0.003504545,"simulated_5m_usd":0.002245099}}
+      "triggers": {"compaction":{"requests":3,"tokens":0.004651581,"usd":0.005388257},"unknown":{"requests":9,"tokens":0.03539864,"usd":0.04240105}},
+      "versions": {"unknown":{"held":0,"requests":12,"usd":0.0477893}},
+      "whatif": {"main":{"actual_usd":0.03635814,"requests":10,"simulated_1h_usd":0.03756672,"simulated_5m_usd":0.02452412},"subagents":{"actual_usd":0.001712156,"requests":2,"simulated_1h_usd":0.003222882,"simulated_5m_usd":0.002064659}}
     },
     "pi": {
-      "activities": {"compaction":{"requests":1,"tokens":0.003039978,"usd":0.007282882},"unknown":{"requests":6,"tokens":0.03351672,"usd":0.0318147}},
+      "activities": {"compaction":{"requests":1,"tokens":0.002695415,"usd":0.006697553},"unknown":{"requests":6,"tokens":0.0297178,"usd":0.02925773}},
       "activity": {"active_days":1,"active_hours":2,"busy_ms":661500},
       "bench": {"keep_warm_ms":21600000,"min_context":100000,"requests":60,"returns":0},
       "cache_writes": {"main":{"long":0,"short":6030},"subagents":{"long":0,"short":0}},
       "clients": {
         "unknown": {
           "active_hours": 2,
-          "avoidable_usd": 0.006844814,
+          "avoidable_usd": 0.006294692,
           "cache_writes": {"long":0,"short":6030},
           "cold_returns": 0,
           "cold_returns_avoidable_usd": 0.0,
-          "effort": {"unknown":{"requests":7,"usd":0.03915234}},
+          "effort": {"unknown":{"requests":7,"usd":0.03600564}},
           "main_sessions": 1,
           "outcomes": {"commits":0,"pull_requests":0,"pushes":0},
           "requests": 7,
           "rhythm": {"answers":{"count":0,"median_ms":null},"ends":{"count":3,"present":0},"interrupts":0,"keyboard_ms":0,"messages":0,"question_answers":{"count":0,"median_ms":null},"questions":0,"sittings":0,"typed_while_working":0},
-          "usd": 0.03915234
+          "usd": 0.03600564
         }
       },
       "compactions": {"unknown":1},
-      "content": {"assistant text":{"tokens":0.002452505,"usd":0.01538714},"thinking":{"tokens":0.00005130764,"usd":0.0},"unknown":{"tokens":0.03405288,"usd":0.02371044}},
+      "content": {"assistant text":{"tokens":0.002174529,"usd":0.01415047},"thinking":{"tokens":0.00004549223,"usd":0.0},"unknown":{"tokens":0.03019319,"usd":0.02180481}},
       "distributions": {"answer_ms":{"n":0},"cold_return_usd":{"n":0},"largest_context":{"n":1},"left_out_sessions":0,"session_usd":{"n":1},"turn_ms":{"n":0},"typed_per_session":{"n":1}},
       "effort": {
-        "main": {"unknown":{"output_tokens":0.002503813,"requests":7,"usd":0.03915234}},
+        "main": {"unknown":{"output_tokens":0.002220021,"requests":7,"usd":0.03600564}},
         "subagents": {}
       },
       "failures": {"after":{"tokens":0.0,"usd":0.0},"denied":0,"failed":0,"refused":0},
       "handoffs": {"answers":0,"interrupts":0,"questions":0,"turn_ends":0,"typed_while_working":0,"wakes":{"command":0,"other":0,"subagent":0}},
       "main_sessions": 1,
-      "misses": {"compaction call":{"avoidable_usd":0.006844814,"misses":1,"tokens":0.005945273}},
-      "origins": {"prompt":{"requests":7,"tokens":0.03655669,"usd":0.03915234}},
+      "misses": {"compaction call":{"avoidable_usd":0.006294692,"misses":1,"tokens":0.005271412}},
+      "origins": {"prompt":{"requests":7,"tokens":0.03241322,"usd":0.03600564}},
       "outcomes": {"commits":0,"pull_requests":0,"pushes":0},
       "pauses": {
         "after_cold_return": null,
         "cold_returns_by_pause": {},
         "cold_returns_started_by": {"background tasks":0,"other":0,"tool results":0,"typed messages":0},
-        "sessions_by_largest_context": {"under 100k":{"cold_returns":0,"sessions":1,"tokens":0.03655669,"usd":0.03915234}},
+        "sessions_by_largest_context": {"under 100k":{"cold_returns":0,"sessions":1,"tokens":0.03241322,"usd":0.03600564}},
         "typed_after_lifetime": {"1h":0,"5m":0},
         "typed_by_pause": {"15–30m":{"median_context":null,"messages":0},"1–2h":{"median_context":null,"messages":0},"1–5m":{"median_context":null,"messages":0},"2–4h":{"median_context":null,"messages":0},"30–60m":{"median_context":null,"messages":0},"4–8h":{"median_context":null,"messages":0},"5–15m":{"median_context":null,"messages":0},"8–24h":{"median_context":null,"messages":0},"over 1d":{"median_context":null,"messages":0},"under 1m":{"median_context":null,"messages":0}},
         "typed_messages": 0
       },
       "prevalence": {"days_with_cold_return":0,"days_with_interrupt":0,"days_with_retry_wait":0,"left_out_sessions":0,"sessions_over_1d":0,"sessions_over_400k":0,"sessions_with_cold_return":0,"sessions_with_failure_window":0,"sessions_with_question":0},
       "prompt_sizes": {
-        "main": {"under 50k":{"requests":7,"tokens":0.03655669,"usd":0.03915234}},
+        "main": {"under 50k":{"requests":7,"tokens":0.03241322,"usd":0.03600564}},
         "subagents": {}
       },
-      "prompts": {"all":{"requests":7,"tokens":0.03655669,"usd":0.03915234},"held":{"requests":0,"tokens":0.0,"usd":0.0}},
-      "session_spans": {"1–4h":{"cold_returns":0,"sessions":1,"tokens":0.03655669,"usd":0.03915234}},
+      "prompts": {"all":{"requests":7,"tokens":0.03241322,"usd":0.03600564},"held":{"requests":0,"tokens":0.0,"usd":0.0}},
+      "session_spans": {"1–4h":{"cold_returns":0,"sessions":1,"tokens":0.03241322,"usd":0.03600564}},
       "sessions": 3,
       "setup": {},
       "spend": {
         "Qwen3.8-27B-Q6_K": {
-          "components": {"cache read":{"tokens":0.001980475,"usd":0.0},"cache write":{"tokens":0.0,"usd":0.0},"output":{"tokens":0.00009876721,"usd":0.0},"rewrite after miss":{"tokens":0.0,"usd":0.0},"uncached input":{"tokens":0.00001667498,"usd":0.0}},
+          "components": {"cache read":{"tokens":0.001756,"usd":0.0},"cache write":{"tokens":0.0,"usd":0.0},"output":{"tokens":0.00008757255,"usd":0.0},"rewrite after miss":{"tokens":0.0,"usd":0.0},"uncached input":{"tokens":0.00001478498,"usd":0.0}},
           "priced": false,
           "requests": 1,
-          "total": {"tokens":0.002095917,"usd":0.0}
+          "total": {"tokens":0.001858358,"usd":0.0}
         },
         "claude-sonnet-4-5": {
-          "components": {"cache read":{"tokens":0.01717523,"usd":0.002190341},"cache write":{"tokens":0.007734627,"usd":0.01237542},"output":{"tokens":0.002405046,"usd":0.01538714},"rewrite after miss":{"tokens":0.005945273,"usd":0.007611434},"uncached input":{"tokens":0.001200599,"usd":0.001533238}},
+          "components": {"cache read":{"tokens":0.01522852,"usd":0.002014302},"cache write":{"tokens":0.006857954,"usd":0.0113808},"output":{"tokens":0.002132448,"usd":0.01415047},"rewrite after miss":{"tokens":0.005271412,"usd":0.006999698},"uncached input":{"tokens":0.001064518,"usd":0.001410011}},
           "priced": true,
           "requests": 6,
-          "total": {"tokens":0.03446078,"usd":0.03915234}
+          "total": {"tokens":0.03055486,"usd":0.03600564}
         }
       },
       "time": {
@@ -744,27 +870,27 @@ read claude 2 files (0.0 GB), codex 3 files (0.0 GB), pi 3 files (0.0 GB), openc
       },
       "tool_hints": {},
       "tools": {},
-      "triggers": {"compaction":{"requests":1,"tokens":0.003039978,"usd":0.007282882},"unknown":{"requests":6,"tokens":0.03351672,"usd":0.0318147}},
-      "versions": {"unknown":{"held":0,"requests":7,"usd":0.03915234}},
-      "whatif": {"main":{"actual_usd":0.02371044,"requests":6,"simulated_1h_usd":0.03416931,"simulated_5m_usd":0.03104808},"subagents":{"actual_usd":0.0,"requests":0,"simulated_1h_usd":0.0,"simulated_5m_usd":0.0}}
+      "triggers": {"compaction":{"requests":1,"tokens":0.002695415,"usd":0.006697553},"unknown":{"requests":6,"tokens":0.0297178,"usd":0.02925773}},
+      "versions": {"unknown":{"held":0,"requests":7,"usd":0.03600564}},
+      "whatif": {"main":{"actual_usd":0.02180481,"requests":6,"simulated_1h_usd":0.0314231,"simulated_5m_usd":0.02855272},"subagents":{"actual_usd":0.0,"requests":0,"simulated_1h_usd":0.0,"simulated_5m_usd":0.0}}
     }
   },
   "format": 3,
   "platform": "<platform>",
-  "prevalence": {"days_with_cold_return":0,"days_with_interrupt":2,"days_with_retry_wait":1},
+  "prevalence": {"days_with_cold_return":0,"days_with_interrupt":3,"days_with_retry_wait":1},
   "rhythm": {
     "answers": {"by_pause":{"5–15m":1,"under 1m":1},"count":2,"median_ms":538000},
-    "breaks": 1,
-    "ends": {"count":15,"present":1,"started_by_agent":1},
-    "interrupts": 2,
-    "keyboard_ms": 581000,
-    "messages": 10,
-    "question_answers": {"by_pause":{"1–5m":1},"count":1,"median_ms":110000},
-    "questions": 2,
-    "sessions": 5,
-    "sittings": 7,
-    "stood_still": {"by_pause":{"under 1m":1},"count":1,"median_ms":11000},
-    "turns": {"by_pause":{"1–5m":3,"30–60m":1,"under 1m":4},"count":8,"median_ms":60000},
+    "breaks": 3,
+    "ends": {"count":16,"present":1,"started_by_agent":1},
+    "interrupts": 3,
+    "keyboard_ms": 701000,
+    "messages": 12,
+    "question_answers": {"by_pause":{"1–5m":1,"under 1m":1},"count":2,"median_ms":110000},
+    "questions": 3,
+    "sessions": 7,
+    "sittings": 9,
+    "stood_still": {"by_pause":{"1–5m":1,"under 1m":2},"count":3,"median_ms":11000},
+    "turns": {"by_pause":{"1–5m":3,"30–60m":1,"under 1m":6},"count":10,"median_ms":30000},
     "typed_while_working": 2,
     "worked_share_median": 0.005
   },

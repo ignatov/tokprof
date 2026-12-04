@@ -44,6 +44,7 @@ pub fn tokprof(home: &Path) -> Command {
         .env("COPILOT_HOME", home.join(".copilot"))
         // The saved Copilot logs, in the profile directory of the home.
         .env_remove("TOKPROF_COPILOT_DIR")
+        .env("JUNIE_HOME", home.join(".junie"))
         .env("NO_COLOR", "1")
         // A Windows binary ignores TZ.
         .env("TZ", "UTC");
@@ -63,6 +64,7 @@ pub fn tokprof_fixtures(home: &Path, all: bool) -> Command {
         opencode_stores(&home.join(".local").join("share").join("opencode"));
         c.env("COPILOT_HOME", root.join("sources").join("copilot").join("tests").join("fixtures"));
         c.env("TOKPROF_COPILOT_DIR", root.join("sources").join("copilot-cloud").join("tests").join("fixtures"));
+        c.env("JUNIE_HOME", root.join("sources").join("junie").join("tests").join("fixtures"));
     }
     c
 }

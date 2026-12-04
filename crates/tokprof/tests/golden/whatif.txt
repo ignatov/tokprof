@@ -4,10 +4,10 @@ Claude input cost under each cache TTL, replaying the same requests.
 The model counts only TTL expiry, so compare the simulated columns with each other.
 
 requests                       bucket  actual  simulated 5m  simulated 1h
-      26            main conversation   $0.99         $2.00         $3.10
-       5  subagents and side requests   $0.27         $0.39         $0.63
+      28            main conversation   $1.06         $2.07         $3.22
+       8  subagents and side requests   $0.28         $0.40         $0.64
 
-Cheapest: main conversation 5m (saves $1.10 over the other), subagents 5m (saves $0.23).
+Cheapest: main conversation 5m (saves $1.15 over the other), subagents 5m (saves $0.24).
 Claude Code settings: promptCacheTtl and subagentPromptCacheTtl ("5m" or "1h").
 --- stderr
-read claude 2 files (0.0 GB), codex 3 files (0.0 GB), pi 3 files (0.0 GB), opencode 4 files (0.0 GB), copilot 2 files (0.0 GB) in <time>
+read claude 2 files (0.0 GB), codex 3 files (0.0 GB), pi 3 files (0.0 GB), opencode 4 files (0.0 GB), copilot 2 files (0.0 GB), junie 2 files (0.0 GB) in <time>

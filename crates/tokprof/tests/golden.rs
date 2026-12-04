@@ -88,6 +88,11 @@ goldens! {
     tools_copilot: ["--agent", "copilot", "tools"] View::Out;
     misses_copilot: ["--agent", "copilot", "misses", "--top", "0", "--expected"] View::Out;
     scan_calls_copilot: ["--agent", "copilot", "scan", "c0de0001", "--calls"] View::Masked;
+    // Junie CLI's logs: main/side/subagent chains, context-window snapshots and reported cost.
+    summary_junie: ["--agent", "junie", "summary"] View::Out;
+    tools_junie: ["--agent", "junie", "tools"] View::Out;
+    misses_junie: ["--agent", "junie", "misses", "--top", "0", "--expected"] View::Out;
+    scan_calls_junie: ["--agent", "junie", "scan", "session-261102-110000-aa01", "--calls"] View::Masked;
 }
 
 const PRICES: &str = "tests/golden/prices.toml";

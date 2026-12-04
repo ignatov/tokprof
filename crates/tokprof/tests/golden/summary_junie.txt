@@ -1,0 +1,65 @@
+$ tokprof --prices tests/golden/prices.toml --agent junie summary
+--- stdout
+Spend by model (API-equivalent USD; token counts where no price is known)
+
+agent  model              requests  prompt known  cache read  cache write  rewrite after miss  uncached input  output     total
+junie  claude-sonnet-5-5         2          100%       $0.00        $0.06               $0.00           $0.01   $0.01     $0.08
+junie  gpt-6-astra               1          100%       $0.00        $0.00               $0.06           $0.01   $0.00     $0.07
+junie  claude-haiku-4-5          3           67%       $0.00        $0.00               $0.00           $0.01   $0.00     $0.01
+junie  Qwen3.8-27B-Q6_K          2           50%           0            0                   0            8.5k     140  8.6k tok
+
+Total priced: $0.16   avoidable on cache misses: $0.05 (31.6%)
+No price for Qwen3.8-27B-Q6_K (8.6k tokens). Add them to <home>/.config/tokprof/prices.toml
+Junie's reported cost for 2 sessions: $0.16; tokprof for the same sessions: $0.16
+
+Spend by client: the program that ran the agent, as its log names it
+
+agent  client   sessions  requests   cost   share  avoidable
+junie  unknown         2         8  $0.16  100.0%      $0.05
+
+Spend by origin: the kind of work each request was part of
+
+origin  requests  tokens   cost   share
+prompt         8   99.7k  $0.16  100.0%
+
+Most expensive tasks: session titles, and what subagents were asked to do
+
+task                  origin  requests   cost   share
+Fix parser edge case  prompt         6  $0.16  100.0%
+Check local model     prompt         2  $0.00    0.0%
+
+Spend by trigger: what made the agent send each request
+
+trigger   requests  avg prompt   cost  per request  share
+edit             1       32.0k  $0.07        $0.07  43.1%
+prompt           3       10.7k  $0.06        $0.02  37.4%
+subagent         1       28.0k  $0.03        $0.03  16.6%
+lookup           1        4.5k  $0.00        $0.00   1.8%
+unknown          2         750  $0.00        $0.00   1.0%
+
+Spend by activity: what the agent was doing before each request
+
+activity   requests  avg prompt   cost  per request  share
+editing           1       32.0k  $0.07        $0.07  43.1%
+prompt            3       10.7k  $0.06        $0.02  37.4%
+subagents         1       28.0k  $0.03        $0.03  16.6%
+reading           1        4.5k  $0.00        $0.00   1.8%
+unknown           2         750  $0.00        $0.00   1.0%
+
+Setup: what every request carries before the work
+
+agent  source          cost  subagents  share  hint
+junie  tool schemas   $0.07      $0.00  42.9%
+junie  system prompt  $0.04      $0.00  27.3%
+junie  instructions   $0.01      $0.00   8.3%
+junie  skills         $0.01      $0.00   3.9%
+junie  agents         $0.00      $0.00   1.2%
+
+Junie setup: $0.13, 83.7% of its spend
+
+Cache misses by cause
+
+agent  cause         misses  re-processed  avoidable
+junie  model switch       1         28.0k      $0.05
+--- stderr
+read junie 2 files (0.0 GB) in <time>

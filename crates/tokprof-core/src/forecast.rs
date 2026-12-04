@@ -27,6 +27,11 @@ impl CacheState {
     pub fn cold(&self) -> bool {
         self.idle_ms >= self.ttl_ms
     }
+
+    /// Whether the conversation's API has a known cache lifetime.
+    pub fn known_ttl(&self) -> bool {
+        self.ttl_ms != i64::MAX
+    }
 }
 
 /// A request writes about this much summary when the conversation is compacted.

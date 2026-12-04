@@ -50,7 +50,7 @@ pub struct Pal {
     /// The rewrite after a miss as a part of the spend; `cold` is its text.
     pub miss: Color,
     /// The agents' colors, by the agent's place in the registry: [`AGENT_RGB`] in every theme.
-    pub agents: [Color; 6],
+    pub agents: [Color; 7],
     pub work: Color,
     pub wait: Color,
     /// The edge of a wait's bar, so that its shape shows where its color is close to work's.
@@ -67,7 +67,8 @@ pub struct Pal {
 /// The agents' colors as sRGB bytes, by the agent's place in the registry: each close to the icon
 /// of its product, and the same in every theme. `tokprof ui` colors the agents with the same
 /// values.
-pub const AGENT_RGB: [[u8; 3]; 6] = [[0xD9, 0x77, 0x57], [0x3B, 0x82, 0xF6], [0x06, 0xB6, 0xD4], [0xEA, 0xB3, 0x08], [0x89, 0x57, 0xE5], [0xDB, 0x61, 0xA2]];
+pub const AGENT_RGB: [[u8; 3]; 7] =
+    [[0xD9, 0x77, 0x57], [0x3B, 0x82, 0xF6], [0x06, 0xB6, 0xD4], [0xEA, 0xB3, 0x08], [0x89, 0x57, 0xE5], [0xDB, 0x61, 0xA2], [0x22, 0xC5, 0x5E]];
 
 /// An opaque color from sRGB bytes.
 fn srgb(r: u8, g: u8, b: u8) -> Color {

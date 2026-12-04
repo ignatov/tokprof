@@ -1,0 +1,32 @@
+# tokprof-source-junie
+
+tokprof's source of the session logs of Junie CLI. Its agent is `junie`, in the default list.
+
+- **Where:** `<session id>/events.jsonl` in `$JUNIE_HOME/sessions`, by default `~/.junie/sessions`. A session folder without `events.jsonl` is no session. A log elsewhere is read when given as the target and its first non-empty line is a known Junie event object carrying `kind` and `timestampMs`.
+- **Lines:** one JSON object per line with `kind` and `timestampMs` (epoch ms). Agent events live inside `SessionA2uxEvent` under `event.agentEvent` (`kind`, `agent`). Unneeded line kinds (`UserMessagesCommittedToHistory`, `SkillsStatusEvent`, `EnvironmentVariablesUpdatedEvent`, `AgentPatchCreatedEvent`, non-sending `AgentCurrentStatusUpdatedEvent`, etc.) are skipped on raw bytes before full JSON parsing; large diff payloads in `FileChangesBlockUpdatedEvent` and `ResultBlockUpdatedEvent` are skipped without building DOM nodes.
+- **Session:** `summary.json` beside the log gives the session id (`sessionId`, else the folder's name), the project folder (`projectDir`, else the first `CurrentDirectoryUpdatedEvent.currentDirectory` in `events.jsonl`) and the fallback title (`taskName`). `session_metadata.json`'s `explicitTitle` overrides the title, followed by the last `AgentTaskNameUpdatedEvent.name` in the log. `settings.json`'s `model.effortWireId` sets the initial reasoning effort, updated by `SessionModelEffortSetEvent`.
+- **Requests:** each `LlmResponseMetadataEvent` entry in `modelUsage` with non-zero tokens is one request: `inputTokens` is uncached input, `cacheInputTokens` is cache read, `cacheCreateTokens` is short-lifetime cache write, and `outputTokens` is output. `model` normalizes dots in `claude-` ids to dashes (`claude-sonnet-5.5` -> `claude-sonnet-5-5`). `claude-*` uses Anthropic's cache rules, `gpt-*` / `o1*` / `o3*` / `o4*` use OpenAI's, and other models use no assumed TTL. The send time is the latest `AgentCurrentStatusUpdatedEvent` whose `status` starts with `Sending ` and contains `LLM request` for that agent before the response; retry statuses (`<error> Retry N/M scheduled ...` and `Retrying N/M…`) record `retries`, `retry_error`, `first_sent_ms` and the answered attempt's `sent_ms`.
+- **Main vs side chains and context window:** `ContextWindowReportEvent` (`used`, `size`, and in newer builds `snapshot.categories`) pairs with the nearest `MainAgent` `LlmResponseMetadataEvent` whose prompt size (`inputTokens + cacheInputTokens + cacheCreateTokens`) equals `used` (and matches `snapshot.model` when present) — right after in 4231+ or right before in 3659–3959. Paired calls form the `main` chain and carry `size` as `context_window`; the first `snapshot.categories` builds the session's setup `Shape` (`system_instructions`, `built_in_tools`, `project_context`, `skill_listings`, `custom_agent_listings`). Unpaired `MainAgent` calls (routing, task naming, thought summaries) each become a one-request `side` chain so they count in spend and tokens without breaking the main conversation's cache lineage. When a log has no `ContextWindowReportEvent` at all, all `MainAgent` calls stay in `main`.
+- **Own cost:** each `modelUsage` entry's `cost` (in USD). A session's own cost is the sum over all requests (main, side and subagents), matching `summary.json`'s totals. `tokprof summary` compares it with tokprof's priced total as `Junie's reported cost`.
+- **Subagents:** `LlmResponseMetadataEvent` and block events whose `agent.kind` is not `MainAgent` (such as `CustomAgent` with `id` and `name`) belong to a `subagent: <name>` chain keyed by `agent.id`. `SubagentSpawnedEvent.task` supplies the subagent's brief.
+- **Calls and outcomes:** tool block events sharing `(agent, stepId)` are merged across their lifecycle (`IN_PROGRESS`/`STARTED` -> `COMPLETED`/`FAILED`/`FINISHED`/`CANCELED`) and block refinement (`ToolBlockUpdatedEvent` -> `ViewFilesBlockUpdatedEvent` or `FileChangesBlockUpdatedEvent`). A `TerminalBlockUpdatedEvent` with `status` `FAILED` or non-zero `exitCode` failed; `CANCELED`/`REJECTED` is refused; `DENIED` is denied.
+- **Prompts and turns:** `UserPromptEvent` is a typed message (and `TypedWhileWorking` when sent mid-task). `ResultBlockUpdatedEvent` ends the turn (or interrupts it when `cancelled` is `true`), `TaskState` `CANCELED` and `TaskContinueStopped` interrupt it, and `AskAsyncRequestUpdatedEvent` / `ChoiceRequestUpdatedEvent` with `UserAsyncResponseEvent` / `UserResponseEvent` record questions and answers.
+- **Kinds and input heads:**
+
+  | block / tool | normalized name | kind | input head |
+  |---|---|---|---|
+  | `ViewFilesBlockUpdatedEvent` | `open` | read | first `files[].relativePath` |
+  | `FileChangesBlockUpdatedEvent` (before + after) | `edit` | edit | first `changes[].afterRelativePath` |
+  | `FileChangesBlockUpdatedEvent` (after only) | `create` | write | first `changes[].afterRelativePath` |
+  | `FileChangesBlockUpdatedEvent` (before only) | `delete` | delete | first `changes[].beforeRelativePath` |
+  | `TerminalBlockUpdatedEvent` | `bash` | execute | `command` (first line); target is command head |
+  | `ToolBlockUpdatedEvent` (`toolType: "Search"`) | `search` | search | `text` (target is quoted pattern) |
+  | `ToolBlockUpdatedEvent` (`toolType: "Skill"`) | `skill` | manage | `skillName` |
+  | `McpBlockUpdatedEvent` | `<server>/<tool>` | other, in `mcp <server>` | first string value of `input` |
+  | `AskAsyncRequestUpdatedEvent`, `ChoiceRequestUpdatedEvent` | `ask_user` | manage (asks user) | `title` |
+  | `CustomAgentBlockUpdatedEvent` | `spawn_subagent` | subagent | `name` |
+  | any other `ToolBlockUpdatedEvent` | inferred or `tool` | inferred or other | `text` |
+
+- **Not read yet:** `SessionCostTrajectorySnapshotEvent`, `state.json`, `tasks.json`, `checkpoints/`, `sessions/index.jsonl`, and `~/.junie/logs/`. Junie does not log an explicit compaction marker in `events.jsonl`.
+
+The fields above were seen in Junie CLI 3659.7, 3813.9, 3893.5, 3959.5, 4231.3 and 4231.4. `tests/fixtures` holds synthetic logs: a 4231.4-style session with `summary.json`, `settings.json`, `ContextWindowReportEvent.snapshot`, main/side/subagent chains, merged `stepId` tool blocks, MCP, failed bash, VCS commit and `ask_user`; an older 3813.9-style session without `summary.json`, with `session_metadata.json`, post-response `ContextWindowReportEvent`, an unpriced model and an interrupt; and a session folder without `events.jsonl`.

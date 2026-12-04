@@ -1,8 +1,8 @@
 $ tokprof --prices tests/golden/prices.toml flame -o <home>/f.folded
 --- stdout
-wrote 119 stacks to ~/f.folded
+wrote 171 stacks to ~/f.folded
 --- stderr
-read claude 2 files (0.0 GB), codex 3 files (0.0 GB), pi 3 files (0.0 GB), opencode 4 files (0.0 GB), copilot 2 files (0.0 GB) in <time>
+read claude 2 files (0.0 GB), codex 3 files (0.0 GB), pi 3 files (0.0 GB), opencode 4 files (0.0 GB), copilot 2 files (0.0 GB), junie 2 files (0.0 GB) in <time>
 --- f.folded
 claude;/w/app;5e5510f0;main;turn 0;assistant text;output 2182
 claude;/w/app;5e5510f0;main;turn 0;thinking;output 9818
@@ -101,6 +101,58 @@ copilot;/Users/me/src/app;c0de0001;subagent: review-parser;turn 1;tool results;g
 copilot;/Users/me/src/app;c0de0001;subagent: review-parser;turn 1;user prompt;cache read 1065
 copilot;/Users/me/src/app;c0de0001;subagent: review-parser;turn 1;user prompt;cache write 209900
 copilot;/Users/me/src/app;c0de0001;subagent: review-parser;turn 1;user prompt;uncached input 80
+junie;/Users/me/src/app;session-261102-110000-aa01;main;reminders;agents;uncached input 1987
+junie;/Users/me/src/app;session-261102-110000-aa01;main;reminders;instructions;cache write 6499
+junie;/Users/me/src/app;session-261102-110000-aa01;main;reminders;instructions;rewrite after miss 542
+junie;/Users/me/src/app;session-261102-110000-aa01;main;reminders;instructions;uncached input 6184
+junie;/Users/me/src/app;session-261102-110000-aa01;main;reminders;skills;cache write 1424
+junie;/Users/me/src/app;session-261102-110000-aa01;main;reminders;skills;uncached input 4823
+junie;/Users/me/src/app;session-261102-110000-aa01;main;setup;system prompt;cache read 1043
+junie;/Users/me/src/app;session-261102-110000-aa01;main;setup;system prompt;cache write 18736
+junie;/Users/me/src/app;session-261102-110000-aa01;main;setup;system prompt;rewrite after miss 23768
+junie;/Users/me/src/app;session-261102-110000-aa01;main;setup;tool schemas;cache read 957
+junie;/Users/me/src/app;session-261102-110000-aa01;main;setup;tool schemas;cache write 35840
+junie;/Users/me/src/app;session-261102-110000-aa01;main;setup;tool schemas;rewrite after miss 31691
+junie;/Users/me/src/app;session-261102-110000-aa01;main;turn 1;assistant text;output 2936
+junie;/Users/me/src/app;session-261102-110000-aa01;main;turn 1;thinking;output 917
+junie;/Users/me/src/app;session-261102-110000-aa01;main;turn 1;thinking;uncached input 93
+junie;/Users/me/src/app;session-261102-110000-aa01;main;turn 1;tool calls;ask_user;output 1324
+junie;/Users/me/src/app;session-261102-110000-aa01;main;turn 1;tool calls;ask_user;uncached input 45
+junie;/Users/me/src/app;session-261102-110000-aa01;main;turn 1;tool calls;bash;cargo test;output 183
+junie;/Users/me/src/app;session-261102-110000-aa01;main;turn 1;tool calls;bash;cargo test;uncached input 19
+junie;/Users/me/src/app;session-261102-110000-aa01;main;turn 1;tool calls;bash;git commit;output 1864
+junie;/Users/me/src/app;session-261102-110000-aa01;main;turn 1;tool calls;create;tests/nested.rs;output 1794
+junie;/Users/me/src/app;session-261102-110000-aa01;main;turn 1;tool calls;create;tests/nested.rs;uncached input 60
+junie;/Users/me/src/app;session-261102-110000-aa01;main;turn 1;tool calls;docs/search;mcp:docs;output 532
+junie;/Users/me/src/app;session-261102-110000-aa01;main;turn 1;tool calls;docs/search;mcp:docs;uncached input 54
+junie;/Users/me/src/app;session-261102-110000-aa01;main;turn 1;tool calls;edit;src/parser.rs;output 1882
+junie;/Users/me/src/app;session-261102-110000-aa01;main;turn 1;tool calls;edit;src/parser.rs;uncached input 63
+junie;/Users/me/src/app;session-261102-110000-aa01;main;turn 1;tool calls;open;src/parser.rs;output 587
+junie;/Users/me/src/app;session-261102-110000-aa01;main;turn 1;tool calls;open;src/parser.rs;uncached input 60
+junie;/Users/me/src/app;session-261102-110000-aa01;main;turn 1;tool calls;search;fn parse;output 422
+junie;/Users/me/src/app;session-261102-110000-aa01;main;turn 1;tool calls;search;fn parse;uncached input 43
+junie;/Users/me/src/app;session-261102-110000-aa01;main;turn 1;tool calls;skill;rust-style;output 183
+junie;/Users/me/src/app;session-261102-110000-aa01;main;turn 1;tool calls;skill;rust-style;uncached input 19
+junie;/Users/me/src/app;session-261102-110000-aa01;main;turn 1;tool calls;spawn_subagent;review;output 1174
+junie;/Users/me/src/app;session-261102-110000-aa01;main;turn 1;tool calls;spawn_subagent;review;uncached input 119
+junie;/Users/me/src/app;session-261102-110000-aa01;main;turn 1;tool results;bash;cargo test;uncached input 58
+junie;/Users/me/src/app;session-261102-110000-aa01;main;turn 1;tool results;create;tests/nested.rs;uncached input 23
+junie;/Users/me/src/app;session-261102-110000-aa01;main;turn 1;tool results;docs/search;mcp:docs;uncached input 24
+junie;/Users/me/src/app;session-261102-110000-aa01;main;turn 1;tool results;edit;src/parser.rs;uncached input 21
+junie;/Users/me/src/app;session-261102-110000-aa01;main;turn 1;tool results;open;src/parser.rs;uncached input 37
+junie;/Users/me/src/app;session-261102-110000-aa01;main;turn 1;tool results;search;fn parse;uncached input 50
+junie;/Users/me/src/app;session-261102-110000-aa01;main;turn 1;tool results;skill;rust-style;uncached input 19
+junie;/Users/me/src/app;session-261102-110000-aa01;main;turn 1;tool results;spawn_subagent;review;uncached input 82
+junie;/Users/me/src/app;session-261102-110000-aa01;main;turn 1;user prompt;uncached input 119
+junie;/Users/me/src/app;session-261102-110000-aa01;side;assistant text;output 150
+junie;/Users/me/src/app;session-261102-110000-aa01;side;unknown;uncached input 1500
+junie;/Users/me/src/app;session-261102-110000-aa01;subagent: review;assistant text;output 1500
+junie;/Users/me/src/app;session-261102-110000-aa01;subagent: review;turn 1;tool calls;open;src/parser.rs;cache read 240
+junie;/Users/me/src/app;session-261102-110000-aa01;subagent: review;turn 1;tool calls;open;src/parser.rs;output 750
+junie;/Users/me/src/app;session-261102-110000-aa01;subagent: review;turn 1;tool results;open;src/parser.rs;cache read 75
+junie;/Users/me/src/app;session-261102-110000-aa01;subagent: review;turn 1;tool results;open;src/parser.rs;uncached input 750
+junie;/Users/me/src/app;session-261102-110000-aa01;subagent: review;turn 1;user prompt;cache read 285
+junie;/Users/me/src/app;session-261102-110000-aa01;subagent: review;turn 1;user prompt;uncached input 6000
 opencode;/h/src/api;ses_f00000000003cccc;main;assistant text;output 8100
 opencode;/h/src/api;ses_f00000000003cccc;main;unknown;cache read 420
 opencode;/h/src/api;ses_f00000000003cccc;main;unknown;cache write 7875

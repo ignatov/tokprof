@@ -6,76 +6,91 @@ agent     model              requests  prompt known  cache read  cache write  re
 copilot   claude-fable-5-2          6          100%       $0.08        $0.27               $0.47           $0.00   $0.43  $1.26
 claude    claude-opus-5-5           6            0%       $0.08        $0.09               $0.04           $0.00   $0.05  $0.25
 copilot   claude-sonnet-5-5         1          100%       $0.00        $0.11               $0.00           $0.00   $0.00  $0.12
+junie     claude-sonnet-5-5         2          100%       $0.00        $0.06               $0.00           $0.01   $0.01  $0.08
 pi        claude-sonnet-4-5         6            0%       $0.00        $0.02               $0.01           $0.00   $0.03  $0.07
+junie     gpt-6-astra               1          100%       $0.00        $0.00               $0.06           $0.01   $0.00  $0.07
 opencode  claude-sonnet-4-5         4            0%       $0.00        $0.01               $0.02           $0.01   $0.01  $0.05
+junie     claude-haiku-4-5          3           67%       $0.00        $0.00               $0.00           $0.01   $0.00  $0.01
 opencode  claude-haiku-4-5          2            0%       $0.00        $0.00               $0.00           $0.00   $0.00  $0.00
 
-Total priced: $1.75   avoidable on cache misses: $0.03 (1.5%)
+Total priced: $1.91   avoidable on cache misses: $0.08 (4.0%)
 Claude Code's own cost counter for 1 session: $0.42; tokprof for the same sessions: $0.25
 GitHub's billed credits for 1 session: $1.37; tokprof for the same sessions: $1.37
+Junie's reported cost for 1 session: $0.16; tokprof for the same sessions: $0.16
 OpenCode's own cost count for 1 session: $0.05; tokprof for the same sessions: $0.06
 pi's own cost count for 1 session: $0.07; tokprof for the same sessions: $0.07
 
 Spend by client: the program that ran the agent, as its log names it
 
 agent     client   sessions  requests   cost  share  avoidable
-copilot   unknown         1         7  $1.37  78.2%      $0.00
-claude    sdk-ts          1         5  $0.19  11.0%      $0.00
-pi        unknown         1         6  $0.07   4.1%      $0.01
-claude    unknown         1         1  $0.06   3.4%      $0.00
-opencode  unknown         1         6  $0.06   3.3%      $0.01
+copilot   unknown         1         7  $1.37  71.7%      $0.00
+claude    sdk-ts          1         5  $0.19  10.1%      $0.00
+junie     unknown         1         6  $0.16   8.3%      $0.05
+pi        unknown         1         6  $0.07   3.7%      $0.01
+claude    unknown         1         1  $0.06   3.1%      $0.00
+opencode  unknown         1         6  $0.06   3.0%      $0.01
 
 Spend by origin: the kind of work each request was part of
 
 origin         requests  tokens   cost  share
-prompt               23  678.0k  $1.63  93.1%
-agent:Explore         1   23.4k  $0.06   3.4%
-notification          1   23.4k  $0.06   3.4%
+prompt               29  769.0k  $1.79  93.7%
+agent:Explore         1   23.4k  $0.06   3.1%
+notification          1   23.4k  $0.06   3.1%
 
 Most expensive tasks: session titles, and what subagents were asked to do
 
 task                         origin         requests   cost  share
-Fix the parser               prompt                7  $1.37  78.2%
-Parser test                  prompt                5  $0.19  11.0%
-untitled 01a1b000-0000-7000  prompt                6  $0.07   4.1%
-Scan the parser              agent:Explore         1  $0.06   3.4%
-Add a mul function           prompt                4  $0.05   3.1%
+Fix the parser               prompt                7  $1.37  71.7%
+Parser test                  prompt                5  $0.19  10.1%
+Fix parser edge case         prompt                6  $0.16   8.3%
+untitled 01a1b000-0000-7000  prompt                6  $0.07   3.7%
+Scan the parser              agent:Explore         1  $0.06   3.1%
+Add a mul function           prompt                4  $0.05   2.8%
 List files                   prompt                2  $0.00   0.2%
 
 Spend by trigger: what made the agent send each request
 
 trigger       requests  avg prompt   cost  per request  share
-compaction           5       47.1k  $0.82        $0.16  46.7%
-prompt               5       57.9k  $0.70        $0.14  40.0%
-unknown             10        4.3k  $0.11        $0.01   6.2%
-run                  2       24.1k  $0.05        $0.03   2.9%
-continuation         1       48.0k  $0.03        $0.03   1.6%
-lookup               1       21.3k  $0.02        $0.02   1.3%
-subagent             1       23.5k  $0.02        $0.02   1.3%
+compaction           5       47.1k  $0.82        $0.16  42.8%
+prompt               7       44.8k  $0.76        $0.11  39.8%
+unknown             11        4.0k  $0.11        $0.01   5.8%
+edit                 1       32.0k  $0.07        $0.07   3.6%
+run                  2       24.1k  $0.05        $0.03   2.7%
+subagent             2       25.8k  $0.05        $0.02   2.6%
+continuation         1       48.0k  $0.03        $0.03   1.5%
+lookup               2       12.9k  $0.03        $0.01   1.4%
 
 Spend by activity: what the agent was doing before each request
 
 activity              requests  avg prompt   cost  per request  share
-compaction                   5       47.1k  $0.82        $0.16  46.7%
-prompt                       5       57.9k  $0.70        $0.14  40.0%
-unknown                     10        4.3k  $0.11        $0.01   6.2%
-building and testing         1       24.2k  $0.03        $0.03   1.7%
-continuation                 1       48.0k  $0.03        $0.03   1.6%
-reading                      1       21.3k  $0.02        $0.02   1.3%
-subagents                    1       23.5k  $0.02        $0.02   1.3%
-other tools                  1       23.9k  $0.02        $0.02   1.2%
+compaction                   5       47.1k  $0.82        $0.16  42.8%
+prompt                       7       44.8k  $0.76        $0.11  39.8%
+unknown                     11        4.0k  $0.11        $0.01   5.8%
+editing                      1       32.0k  $0.07        $0.07   3.6%
+subagents                    2       25.8k  $0.05        $0.02   2.6%
+building and testing         1       24.2k  $0.03        $0.03   1.6%
+continuation                 1       48.0k  $0.03        $0.03   1.5%
+reading                      2       12.9k  $0.03        $0.01   1.4%
+other tools                  1       23.9k  $0.02        $0.02   1.1%
 
 Setup: what every request carries before the work
 
-agent    source   cost  subagents  share  hint
-copilot  other   $0.02      $0.00   1.3%
+agent    source          cost  subagents  share  hint
+junie    tool schemas   $0.07      $0.00  42.9%
+junie    system prompt  $0.04      $0.00  27.3%
+junie    instructions   $0.01      $0.00   8.3%
+junie    skills         $0.01      $0.00   3.9%
+junie    agents         $0.00      $0.00   1.2%
+copilot  other          $0.02      $0.00   1.3%
 
+Junie setup: $0.13, 83.7% of its spend
 GitHub Copilot CLI setup: $0.02, 1.3% of its spend
 
 Cache misses by cause
 
 agent     cause            misses  re-processed  avoidable
+junie     model switch          1         28.0k      $0.05
 opencode  compaction call       1          5.3k      $0.01
 pi        compaction call       1          4.6k      $0.01
 --- stderr
-read claude 2 files (0.0 GB), codex 3 files (0.0 GB), pi 3 files (0.0 GB), opencode 4 files (0.0 GB), copilot 2 files (0.0 GB) in <time>
+read claude 2 files (0.0 GB), codex 3 files (0.0 GB), pi 3 files (0.0 GB), opencode 4 files (0.0 GB), copilot 2 files (0.0 GB), junie 2 files (0.0 GB) in <time>

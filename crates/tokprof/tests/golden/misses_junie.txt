@@ -1,0 +1,12 @@
+$ tokprof --prices tests/golden/prices.toml --agent junie misses --top 0 --expected
+--- stdout
+Cache misses by cause
+
+agent  cause         misses  re-processed  avoidable
+junie  model switch       1         28.0k      $0.05
+
+Most expensive misses
+
+when  agent  project  session  chain  context  re-processed  avoidable  cause
+--- stderr
+read junie 2 files (0.0 GB) in <time>

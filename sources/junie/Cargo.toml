@@ -1,0 +1,17 @@
+[package]
+name = "tokprof-source-junie"
+description = "tokprof's source of the session logs of Junie CLI"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+tokprof-core.workspace = true
+tokprof-logio.workspace = true
+anyhow.workspace = true
+foldhash.workspace = true
+
+[dev-dependencies]
+tokprof-core = { workspace = true, features = ["testkit"] }

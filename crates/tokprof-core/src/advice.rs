@@ -133,7 +133,7 @@ pub fn advise(i: &Inputs) -> Vec<Advice> {
         if list.is_empty() { format!("{head}: {hint}.") } else { format!("{head} ({list}): {hint}.") }
     };
 
-    if prompt >= 100_000.0 {
+    if prompt >= 100_000.0 && i.cache.known_ttl() {
         let setup = held(BlockKind::Tools) + held(BlockKind::System);
         // A session forked from another starts big, so the smaller of its first prompt and the
         // prompt after a compaction (the setup and a summary) stands for a fresh start.
@@ -546,6 +546,13 @@ mod tests {
         assert_eq!(cold[..2], ["Resuming writes the whole 950.0k context again.", results]);
         let warm = advice(&s, &live, &warm_cache(None), |i| i.price_at = &NO_PRICE);
         assert_eq!(warm[..2], ["Cache warm for 50m: keep going now.", results]);
+
+        // An API without a known cache lifetime must never claim "warm for 106751991167d".
+        let mut unknown = warm_cache(None);
+        unknown.ttl_ms = i64::MAX;
+        unknown.ttl_name = "unknown";
+        let lines = advice(&s, &live, &unknown, |i| i.price_at = &NO_PRICE);
+        assert!(!lines.iter().any(|l| l.starts_with("Cache warm for")), "{lines:?}");
     }
 
     #[test]
