@@ -31,7 +31,7 @@
 # in line with that page. .github/workflows/prices.yml compares them with the pages every night,
 # and a model that a page does not list gets no price.
 
-# Anthropic: platform.claude.com/docs/en/about-claude/pricing, checked 2026-11-10.
+# Anthropic: platform.claude.com/docs/en/about-claude/pricing, checked 2027-01-02.
 # Claude 4.6 and later, except Haiku 5.5, bill the full 1M context at these rates.
 
 [models."claude-fable-5-2"]
@@ -80,6 +80,14 @@ cache_write = 12.50
 cache_write_long = 20.00
 cache_read = 1.00
 output = 50.00
+context_window = 1_000_000
+
+[models."claude-opus-5-6"]
+input = 4.00
+cache_write = 5.00
+cache_write_long = 8.00
+cache_read = 0.20
+output = 20.00
 context_window = 1_000_000
 
 [models."claude-opus-5-5"]
@@ -145,6 +153,14 @@ cache_write_long = 30.00
 cache_read = 1.50
 output = 75.00
 context_window = 200_000
+
+[models."claude-sonnet-5-6"]
+input = 2.00
+cache_write = 2.50
+cache_write_long = 4.00
+cache_read = 0.10
+output = 10.00
+context_window = 1_000_000
 
 [models."claude-sonnet-5-5"]
 input = 2.00
